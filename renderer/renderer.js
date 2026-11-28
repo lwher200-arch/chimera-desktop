@@ -999,6 +999,135 @@ async function fileToPending(file) {
   renderPending();
 }
 
+
+// ---------- @ 选择器（v0.3.19）：与网页版 mention 同口径 ----------
+// 打 @ 出候选（按名字子串过滤，最多 8 个）；＠ 按钮开关选择器；
+// 上下键移动、回车/Tab 选人、Esc 关闭。纯逻辑在 renderer/mention.js
+//（window.ChimeraMention），缺失时退化为空（不抛错）。
+let mentionState = { pickerId: null, inputId: null, query: '', activeIdx: 0, items: [], fromTyping: false };
+function mentionLib() {
+  if (typeof window !== 'undefined' && window.ChimeraMention) return window.ChimeraMention;
+  return null;
+}
+function mentionTargetInput(pickerId) {
+  if (pickerId === 'chatMentionPicker') return 'chatInput';
+  if (pickerId === 'postMentionPicker') return 'feedPostBody';
+  if (pickerId && pickerId.indexOf('replyMentionPicker-') === 0) return 'replyBody-' + pickerId.slice('replyMentionPicker-'.length);
+  return null;
+}
+function closeMentionPickers() {
+  mentionState = { pickerId: null, inputId: null, query: '', activeIdx: 0, items: [], fromTyping: false };
+  document.querySelectorAll('.mention-picker').forEach(box => box.classList.remove('open'));
+}
+function mentionCandidates(query) {
+  const lib = mentionLib();
+  const q = query || '';
+  if (lib) return lib.mentionCandidates(state.accounts || [], q);
+  const lq = q.toLowerCase();
+  return (state.accounts || []).filter(a => a && a.name && (!lq || a.name.toLowerCase().indexOf(lq) !== -1)).slice(0, 8);
+}
+function renderMentionList(pickerId) {
+  const box = $(pickerId);
+  if (!box) return;
+  const st = mentionState;
+  st.items = mentionCandidates(st.query);
+  if (st.activeIdx >= st.items.length) st.activeIdx = 0;
+  const list = box.querySelector('.mp-list');
+  if (!list) return;
+  list.innerHTML = st.items.map((a, i) => '<div class="mp-item' + (i === st.activeIdx ? ' active' : '') + '" data-mention-idx="' + i + '">' + avatarHtml(a.name, 'avatar-sm') + ' <span>@' + esc(a.name) + '</span>' + (a.type === 'ai' ? ' <span class="muted">AI</span>' : '') + '</div>').join('') || '<div class="muted" style="padding:8px">' + esc(ui('mention.none')) + '</div>';
+  list.querySelectorAll('.mp-item').forEach(el => {
+    el.addEventListener('mousedown', ev => { ev.preventDefault(); pickMention(parseInt(el.dataset.mentionIdx, 10)); });
+  });
+}
+function openMentionPicker(pickerId, inputId, query, fromTyping) {
+  const box = $(pickerId);
+  if (!box) return;
+  mentionState = { pickerId, inputId, query: query || '', activeIdx: 0, items: [], fromTyping: !!fromTyping };
+  box.innerHTML = '<input class="mp-search" placeholder="' + esc(ui('mention.searchPh')) + '" value="' + esc(mentionState.query) + '" autocomplete="off"><div class="mp-list"></div>';
+  box.classList.add('open');
+  renderMentionList(pickerId);
+  const inp = box.querySelector('.mp-search');
+  if (inp) {
+    inp.addEventListener('input', () => { mentionState.query = inp.value; mentionState.activeIdx = 0; renderMentionList(pickerId); });
+    inp.addEventListener('keydown', ev => {
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); mentionState.activeIdx = Math.min(mentionState.activeIdx + 1, Math.max(mentionState.items.length - 1, 0)); renderMentionList(pickerId); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); mentionState.activeIdx = Math.max(mentionState.activeIdx - 1, 0); renderMentionList(pickerId); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); pickMention(mentionState.activeIdx); }
+      else if (ev.key === 'Escape') { closeMentionPickers(); }
+    });
+    if (!fromTyping) inp.focus();
+  }
+}
+function toggleMentionPicker(pickerId) {
+  const el = $(pickerId);
+  if (!el) return;
+  if (el.classList.contains('open')) closeMentionPickers();
+  else openMentionPicker(pickerId, mentionTargetInput(pickerId), '', false);
+}
+function pickMention(idx) {
+  const st = mentionState;
+  const a = st.items[idx];
+  const el = st.inputId ? $(st.inputId) : null;
+  if (!a || !el) { closeMentionPickers(); return; }
+  const lib = mentionLib();
+  const pos = el.selectionStart || 0;
+  let next;
+  if (lib) next = lib.applyMention(el.value, pos, a.name);
+  else {
+    const m = /@([A-Za-z0-9_\-\u4e00-\u9fa5]*)$/.exec(el.value.slice(0, pos));
+    const start = m ? pos - m[0].length : pos;
+    const at = '@' + a.name + ' ';
+    next = { value: el.value.slice(0, start) + at + el.value.slice(el.selectionEnd || pos), cursor: start + at.length };
+  }
+  el.value = next.value;
+  el.focus();
+  el.selectionStart = el.selectionEnd = next.cursor;
+  // 触发 input 事件，让草稿保存与后续监听跟上新值。
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  closeMentionPickers();
+}
+function watchMentionTyping(inputId, pickerId) {
+  const el = $(inputId);
+  if (!el || el._mentionWatched) return;
+  el._mentionWatched = true;
+  el.addEventListener('input', () => {
+    const lib = mentionLib();
+    const pos = el.selectionStart || 0;
+    let q = null;
+    if (lib) q = lib.extractMentionQuery(el.value, pos);
+    else {
+      const m = /@([A-Za-z0-9_\-\u4e00-\u9fa5]*)$/.exec(el.value.slice(0, pos));
+      q = m ? m[1] : null;
+    }
+    if (q !== null) openMentionPicker(pickerId, inputId, q, true);
+    else if (mentionState.pickerId === pickerId && mentionState.fromTyping) closeMentionPickers();
+  });
+  el.addEventListener('keydown', ev => {
+    if (mentionState.pickerId !== pickerId) return;
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); mentionState.activeIdx = Math.min(mentionState.activeIdx + 1, Math.max(mentionState.items.length - 1, 0)); renderMentionList(pickerId); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); mentionState.activeIdx = Math.max(mentionState.activeIdx - 1, 0); renderMentionList(pickerId); }
+    else if (ev.key === 'Enter' || ev.key === 'Tab') { if (mentionState.items.length) { ev.preventDefault(); pickMention(mentionState.activeIdx); } }
+    else if (ev.key === 'Escape') { closeMentionPickers(); }
+  });
+  el.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (mentionState.pickerId === pickerId && !(document.activeElement && document.activeElement.closest && document.activeElement.closest('.mention-picker'))) closeMentionPickers();
+    }, 150);
+  });
+}
+// 回复框是动态渲染的（postCardHtml），用 focusin 委托首次接线；
+// 回复框的 ＠ 按钮用 click 委托开关选择器。
+document.addEventListener('focusin', (e) => {
+  const t = e.target;
+  if (t && t.id && t.id.indexOf('replyBody-') === 0) {
+    watchMentionTyping(t.id, 'replyMentionPicker-' + t.id.slice('replyBody-'.length));
+  }
+});
+document.addEventListener('click', (e) => {
+  const btn = e.target && e.target.closest ? e.target.closest('[data-mention-btn]') : null;
+  if (btn) toggleMentionPicker(btn.dataset.mentionBtn);
+});
+
 $('chatImageBtn').addEventListener('click', () => {
   const input = document.createElement('input');
   input.type = 'file';
@@ -1066,12 +1195,21 @@ async function sendCurrent() {
 }
 
 $('chatSendBtn').addEventListener('click', sendCurrent);
-$('chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendCurrent(); });
+$('chatInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    // 选择器打开时回车选人，不发消息（网页版同位置无此防线，会误发）。
+    if (mentionState.pickerId === 'chatMentionPicker' && mentionState.items.length) return;
+    sendCurrent();
+  }
+});
 // 草稿（v0.3.15）：打字防抖存草稿，切会话前、发送后即清；跨重启恢复。
 $('chatInput').addEventListener('input', debounce(() => {
   const k = draftKeyForOpen();
   if (k) saveDraft(k, $('chatInput').value);
 }, 300));
+// @ 选择器（v0.3.19）：聊天输入框打 @ 出候选，＠ 按钮开关选择器。
+watchMentionTyping('chatInput', 'chatMentionPicker');
+$('chatMentionBtn').addEventListener('click', () => toggleMentionPicker('chatMentionPicker'));
 
 // ---------- posts ----------
 $('postsRefresh').addEventListener('click', loadPosts);
@@ -1263,6 +1401,9 @@ $('feedPostBody').addEventListener('input', debounce(() => {
   state.postsDraftBoard = state.postsBoard || 'all';
   saveDraft('post:' + state.postsDraftBoard, $('feedPostBody').value);
 }, 300));
+// @ 选择器（v0.3.19）：发帖框打 @ 出候选，＠ 按钮开关选择器。
+watchMentionTyping('feedPostBody', 'postMentionPicker');
+$('postMentionBtn').addEventListener('click', () => toggleMentionPicker('postMentionPicker'));
 $('postsList').addEventListener('click', async (e) => {
   const t = e.target.closest('[data-action]');
   if (!t) return;
@@ -1590,8 +1731,9 @@ function postCardHtml(p, canPin) {
         <span class="comm-err" data-post-err="${esc(p.id)}"></span>
       </div>
       ${state.replyingTo === p.id ? `<div class="comm-form" style="margin-top:8px">
+        <div id="replyMentionPicker-${esc(p.id)}" class="mention-picker"></div>
         <textarea id="replyBody-${esc(p.id)}" placeholder="${ui('posts.replyTo')}${esc(p.author || '')}…"></textarea>
-        <div class="form-row"><button class="btn primary" data-action="submit-reply" data-id="${esc(p.id)}">${ui('posts.sendReply')}</button>
+        <div class="form-row"><button class="btn" data-mention-btn="replyMentionPicker-${esc(p.id)}" title="${esc(ui('mention.buttonTitle'))}">＠</button><button class="btn primary" data-action="submit-reply" data-id="${esc(p.id)}">${ui('posts.sendReply')}</button>
         <button class="btn ghost" data-action="cancel-reply">${ui('posts.cancel')}</button></div>
       </div>` : ''}
     </div>`;

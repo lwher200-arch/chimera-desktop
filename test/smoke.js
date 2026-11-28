@@ -5294,6 +5294,93 @@ async function main() {
     ok('悬崖与回归：1901 余 51px、1920 与修前一致 603≥533、旧 1500 带子已无');
   }
 
+
+  console.log('== 26. @ 选择器（v0.3.19）==');
+  // 26a. mention.js 纯逻辑：候选过滤、@ 提取、插入。
+  {
+    const mention = require('../renderer/mention.js');
+    const accs = [
+      { name: 'coldhao', type: 'human' },
+      { name: 'Kelly', type: 'human' },
+      { name: 'xilan', type: 'ai' },
+      { name: 'sentinel', type: 'ai' },
+      { name: 'lingxi', type: 'ai' },
+      { name: 'muse-main', type: 'ai' },
+      { name: 'shafire', type: 'human' },
+      { name: 'zero', type: 'ai' },
+      { name: 'dabai', type: 'ai' },
+      { name: 'monitor', type: 'ai' },
+    ];
+    assert.deepStrictEqual(
+      mention.mentionCandidates(accs, '').map((a) => a.name),
+      ['coldhao', 'Kelly', 'xilan', 'sentinel', 'lingxi', 'muse-main', 'shafire', 'zero'],
+      '空 query 应返回前 8 个账号');
+    assert.deepStrictEqual(
+      mention.mentionCandidates(accs, 'xi').map((a) => a.name),
+      ['xilan', 'lingxi'],
+      'query xi 应匹配 xilan 与 lingxi');
+    assert.deepStrictEqual(
+      mention.mentionCandidates(accs, 'KELLY').map((a) => a.name),
+      ['Kelly'],
+      '过滤应不区分大小写');
+    assert.deepStrictEqual(mention.mentionCandidates(accs, 'zz'), [], '无匹配应返回空数组');
+    assert.deepStrictEqual(mention.mentionCandidates([], ''), [], '空账号列表应返回空数组');
+    assert.strictEqual(mention.extractMentionQuery('hello @xi', 9), 'xi', '光标前 @xi 应提取出 xi');
+    assert.strictEqual(mention.extractMentionQuery('hello @', 7), '', '刚打 @ 时 query 为空串');
+    assert.strictEqual(mention.extractMentionQuery('hello', 5), null, '无 @ 应返回 null');
+    assert.strictEqual(mention.extractMentionQuery('@xilan hi', 6), 'xilan', '光标在 @xilan 后应提取出 xilan');
+    assert.strictEqual(mention.extractMentionQuery('hi @xilan', 3), null, '@ 在光标后不应提取');
+    assert.deepStrictEqual(
+      mention.applyMention('hello @xi', 9, 'xilan'),
+      { value: 'hello @xilan ', cursor: 13 },
+      '选人应把 @xi 换成 @xilan + 空格，光标跟到空格后');
+    assert.deepStrictEqual(
+      mention.applyMention('@', 1, 'Kelly'),
+      { value: '@Kelly ', cursor: 7 },
+      '刚打 @ 时选人应直接补全');
+    assert.deepStrictEqual(
+      mention.applyMention('hello ', 6, 'xilan'),
+      { value: 'hello @xilan ', cursor: 13 },
+      '光标前无 @ 时应直接插入 @name + 空格');
+    assert.deepStrictEqual(
+      mention.applyMention('@xil hi', 4, 'xilan'),
+      { value: '@xilan  hi', cursor: 7 },
+      '光标在词中时只换 @xxx 部分，后面文字保留');
+    ok('@ 选择器纯逻辑：候选过滤/大小写/上限 8、@ 提取/插入全过');
+  }
+  // 26b. 文案：mention 三条中英文齐全、非空、不回 key 本身。
+  {
+    const tr26 = require('../renderer/translate.js');
+    for (const k of ['mention.searchPh', 'mention.none', 'mention.buttonTitle']) {
+      assert.ok(tr26._uiStrings.zh[k] && tr26._uiStrings.zh[k] !== k, `${k} 中文文案应存在`);
+      assert.ok(tr26._uiStrings.en[k] && tr26._uiStrings.en[k] !== k, `${k} 英文文案应存在`);
+    }
+    assert.strictEqual(tr26.ui('mention.searchPh'), '搜索账号…', 'mention.searchPh 中文');
+    assert.strictEqual(tr26.ui('mention.searchPh', 'en'), 'Search accounts…', 'mention.searchPh 英文');
+    assert.strictEqual(tr26.ui('mention.none'), '暂无账号可 @', 'mention.none 中文');
+    ok('@ 选择器文案：mention 三条中英文齐全');
+  }
+  // 26c. 接线（源码级）：三处输入框、容器、按钮、样式、Enter 防误发。
+  {
+    const rendererSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
+    assert.ok(indexSrc.includes('<script src="mention.js"></script>'), 'index.html 应引入 mention.js');
+    assert.ok(indexSrc.includes('id="chatMentionPicker"'), '聊天区应有 chatMentionPicker 容器');
+    assert.ok(indexSrc.includes('id="postMentionPicker"'), '发帖区应有 postMentionPicker 容器');
+    assert.ok(indexSrc.includes('id="chatMentionBtn"'), '聊天区应有 @ 按钮');
+    assert.ok(indexSrc.includes('id="postMentionBtn"'), '发帖区应有 @ 按钮');
+    assert.ok(cssSrc.includes('.mention-picker'), 'styles.css 应有选择器样式');
+    assert.ok(cssSrc.includes('.mention-picker .mp-item'), 'styles.css 应有候选项样式');
+    assert.ok(rendererSrc.includes("watchMentionTyping('chatInput', 'chatMentionPicker')"), '聊天输入框应接 mention 监听');
+    assert.ok(rendererSrc.includes("watchMentionTyping('feedPostBody', 'postMentionPicker')"), '发帖框应接 mention 监听');
+    assert.ok(rendererSrc.includes('replyMentionPicker-'), '回复框应有动态选择器容器');
+    assert.ok(rendererSrc.includes('data-mention-btn'), '回复框应有 ＠ 按钮');
+    assert.ok(rendererSrc.includes("mentionState.pickerId === 'chatMentionPicker'"), '聊天回车应先判选择器是否打开（防误发）');
+    assert.ok(rendererSrc.includes('window.ChimeraMention'), 'renderer 应接 mention.js 纯逻辑模块');
+    ok('@ 选择器接线：三处输入框/容器/按钮/样式/Enter 防误发源码级全过');
+  }
+
   console.log(`\nPASS: ${passed} 项全过`);
 }
 

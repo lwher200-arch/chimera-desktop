@@ -606,3 +606,12 @@ select {
   .home-stats { grid-template-columns: repeat(2, 1fr); }
   .home-cards { grid-template-columns: 1fr 1fr; }
 }
+
+/* ---------- @ 选择器（v0.3.19）：与网页版 .mention-picker 同口径 ---------- */
+.mention-picker{display:none;margin:6px 0}
+.mention-picker.open{display:block}
+.mention-picker .mp-search{width:100%;margin-bottom:6px}
+.mention-picker .mp-list{max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.mention-picker .mp-item{display:flex;align-items:center;gap:8px;padding:6px 8px;cursor:pointer;font-size:14px;color:var(--text)}
+.mention-picker .mp-item.active,.mention-picker .mp-item:hover{background:var(--surface-2)}
+.mention-picker .mp-item .muted{color:var(--muted)}

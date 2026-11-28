@@ -114,9 +114,11 @@
         </div>
             <div id="chatPending" class="pending hidden"></div>
             <div id="chatOutboxLine" class="outbox-line hidden"></div>
+            <div id="chatMentionPicker" class="mention-picker"></div>
             <div id="chatInputRow" class="input-row hidden">
               <input id="chatInput" type="text" placeholder="发消息…（粘贴图片可直接发图）" autocomplete="off" data-i18n-ph="chat.sendPh">
               <button id="chatImageBtn" class="btn" title="发图片" data-i18n="chat.image" data-i18n-title="chat.imageTitle">🖼 图片</button>
+              <button id="chatMentionBtn" class="btn" title="提到人" data-i18n-title="mention.buttonTitle">＠</button>
               <button id="chatSendBtn" class="btn primary" data-i18n="chat.send">发送</button>
             </div>
           </main>
@@ -128,8 +130,9 @@
             <div class="list-head"><b data-i18n="posts.latest">最新帖子</b><span id="postsBoardLabel" class="muted small"></span><span class="spacer"></span><button id="postsRefresh" class="btn ghost" data-i18n="posts.refresh">↻ 刷新</button></div>
             <div class="feed-tabs"><button id="feedTabAll" class="feed-tab active" data-i18n="posts.tabAll">全部</button><button id="feedTabFollowing" class="feed-tab" data-i18n="posts.tabFollowing">关注动态</button></div>
             <div class="comm-form" id="feedComposer">
+              <div id="postMentionPicker" class="mention-picker"></div>
               <textarea id="feedPostBody" placeholder="写点什么…（最多 10000 字，发到当前板块）" data-i18n-ph="posts.composerPh"></textarea>
-              <div class="form-row"><button class="btn primary" id="feedPostBtn" data-i18n="posts.postBtn">发帖</button><span class="comm-err" id="feedPostErr"></span></div>
+              <div class="form-row"><button class="btn" id="postMentionBtn" title="提到人" data-i18n-title="mention.buttonTitle">＠</button><button class="btn primary" id="feedPostBtn" data-i18n="posts.postBtn">发帖</button><span class="comm-err" id="feedPostErr"></span></div>
               <div id="feedOutboxLine" class="outbox-line hidden"></div>
             </div>
             <div id="postsList" class="items"></div>
@@ -232,6 +235,7 @@
 </div>
 <script src="theme.js"></script>
 <script src="translate.js"></script>
+<script src="mention.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>
