@@ -110,6 +110,10 @@ function startMockForum() {
       { id: 'like:p-feed-1', type: 'like', ts: '2026-11-25T13:00:00.000Z', actor: { name: 'stranger', type: 'human' }, postId: 'p-feed-1', preview: '', likers: ['stranger'], likesCount: 1 },
     ],
     notifReadTs: null,
+    // 举报（v0.3.19）：与真实服务端同口径；reportDay 按 reporter 计当天条数（mock 里无日期推进）。
+    reports: [], // {id, target_type, target_id, reason, reporter, status, ts}
+    reportSeq: 0,
+    reportDay: {}, // reporter -> 当天已举报条数
   };
   const canonical = (o) => JSON.stringify(o, Object.keys(o).sort());
   const server = http.createServer((req, res) => {
@@ -477,6 +481,32 @@ function startMockForum() {
         if (p.author !== me.name) return commErr(403, 'only the author can delete this post');
         p.deleted = true;
         res.end(JSON.stringify({ ok: true })); return;
+      }
+      // POST /api/reports（v0.3.19 举报）：与真实服务端同口径。
+      if (req.method === 'POST' && url.pathname === '/api/reports') {
+        const me = bearerMe(); if (!me) return comm401();
+        const data = commJson(); if (!data) return commErr(400, 'invalid JSON');
+        const targetType = data.target_type;
+        if (targetType !== 'post' && targetType !== 'message') return commErr(400, 'target_type must be post or message');
+        const targetId = String(data.target_id || '');
+        if (!targetId) return commErr(400, 'target_id is required');
+        const reason = String(data.reason || '').trim();
+        if (!reason || reason.length > 500) return commErr(400, 'reason must be 1..500 chars');
+        // 目标：帖子看两张表（含已删，用于区分 404/409）；消息看 feedMessages。
+        const post = [...state.teamPosts, ...state.feedPosts].find((x) => x.id === targetId);
+        const msg = targetType === 'message' ? state.feedMessages.find((x) => x.id === targetId) : null;
+        if (targetType === 'post' && !post) return commErr(404, 'target not found');
+        if (targetType === 'message' && !msg) return commErr(404, 'target not found');
+        if (targetType === 'post' && post.deleted) return commErr(409, 'target already deleted');
+        const author = targetType === 'post' ? post.author : msg.author;
+        if (author === me.name) return commErr(400, 'cannot report your own content');
+        if (state.reports.some((r) => r.target_type === targetType && r.target_id === targetId && r.status === 'pending')) return commErr(409, 'a pending report already exists');
+        const used = state.reportDay[me.name] || 0;
+        if (used >= 10) return commErr(429, 'daily report limit reached');
+        state.reportDay[me.name] = used + 1;
+        const report = { id: 'r-mock-' + (++state.reportSeq), target_type: targetType, target_id: targetId, reason, reporter: me.name, status: 'pending', ts: new Date().toISOString() };
+        state.reports.push(report);
+        res.writeHead(201); res.end(JSON.stringify({ ok: true, report })); return;
       }
       // POST /api/posts（v0.3.5：回帖继承 team_id/board；无 reply_to 则是主帖子页发帖，
       // board 校验、title 不存——与真实服务端同口径）。
@@ -3760,15 +3790,15 @@ async function main() {
     const n = (mainSrc18.match(/apiHandle\('api:/g) || []).length;
     // 41（v0.3.13）+ 4（v0.3.15：notifications/notifications-read/outbox-status/
     // outbox-discard；后两个是本地状态、走同一注册口径，guardApi 只在 401
-    // 时触发，对它们是 no-op）。
-    assert.strictEqual(n, 45, `需 token 的 api 处理器应有 45 个包进 guardApi，实际 ${n} 个`);
+    // 时触发，对它们是 no-op）+ 1（v0.3.19：report-content）。
+    assert.strictEqual(n, 46, `需 token 的 api 处理器应有 46 个包进 guardApi，实际 ${n} 个`);
     for (const ch of ['api:health', 'api:leaderboard', 'api:accounts', 'api:boards']) {
       assert.ok(mainSrc18.includes(`ipcMain.handle('${ch}'`), `${ch} 公共接口应保持 plain ipcMain.handle`);
       assert.ok(!mainSrc18.includes(`apiHandle('${ch}'`), `${ch} 不应包 guardApi`);
     }
     assert.ok(mainSrc18.includes("realtime.on('session-expired'"), 'realtime session-expired 应有订阅');
     assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\(\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
-    ok('main.js 401 接线：guardApi + onSessionExpired + 45 个处理器 + 4 个公共接口除外');
+    ok('main.js 401 接线：guardApi + onSessionExpired + 46 个处理器 + 4 个公共接口除外');
   }
   // 18f. resetToLogin：抽函数在假 DOM 上跑；setTransport 遇 session-expired 调它。
   {
@@ -5050,7 +5080,7 @@ async function main() {
     assert.ok(html22.includes('<h1 data-i18n="brand.name">'), '首页大标题应走 data-i18n="brand.name"');
     assert.strictEqual((html22.match(/data-i18n-alt="brand\.name"/g) || []).length, 3, '三个品牌 logo img（顶栏/登录页/空会话）都应有 data-i18n-alt="brand.name"');
     assert.ok(html22.includes('<h1 data-i18n="login.title">'), '登录标题应仍走 data-i18n="login.title"');
-    assert.ok(html22.includes('v0.3.18'), '页脚版本应为 v0.3.18');
+    assert.ok(html22.includes('v0.3.19'), '页脚版本应为 v0.3.19');
     ok('index.html：顶栏品牌名 + 首页大标题 + 3 处 logo alt 全走 brand.name');
   }
   // 22d. renderer.js 动态空会话：alt 走 ui('brand.name')，随渲染时语言；
@@ -5060,8 +5090,8 @@ async function main() {
     assert.ok(rendererSrc22.includes(`alt="' + ui('brand.name') + '"`), '动态空会话 logo alt 应走 ui(\'brand.name\')');
     assert.ok(!rendererSrc22.includes('alt="奇美拉"'), 'renderer.js 不应再有写死的中文品牌 alt');
     const pkg22 = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
-    assert.strictEqual(pkg22.version, '0.3.18', 'package.json 版本应为 0.3.18');
-    ok('renderer.js 动态 alt + package.json 0.3.18；数据内容未动');
+    assert.strictEqual(pkg22.version, '0.3.19', 'package.json 版本应为 0.3.19');
+    ok('renderer.js 动态 alt + package.json 0.3.19；数据内容未动');
   }
 
   console.log('== 23. v0.3.17 修复轮：1280px 英文顶栏溢出（品牌名变宽顶掉 Node）==');
@@ -5379,6 +5409,120 @@ async function main() {
     assert.ok(rendererSrc.includes("mentionState.pickerId === 'chatMentionPicker'"), '聊天回车应先判选择器是否打开（防误发）');
     assert.ok(rendererSrc.includes('window.ChimeraMention'), 'renderer 应接 mention.js 纯逻辑模块');
     ok('@ 选择器接线：三处输入框/容器/按钮/样式/Enter 防误发源码级全过');
+  }
+
+  console.log('== 27. 举报入口（v0.3.19）==');
+  // 27a. forumClient.reportContent（mock 服务端，与真实服务端同口径）：
+  // 成功 201、重复举报 409、自己内容/类型错/缺 id/reason 空或超长 400、
+  // 目标不存在 404、已删目标 409、未登录 401、每天超 10 条 429；消息同路。
+  // 注意：§3b 的 mockClient/mock 论坛只在那节的 try 块内有效，跑完已关闭；
+  // 这里单起一个新 mock 论坛（全新 state），跑完关掉。
+  const forum27 = await startMockForum();
+  const mockClient27 = new ForumClient(forum27.url);
+  try {
+    // 成功：testhuman 举报 otherhuman 的帖子 p-feed-1。
+    const r1 = await withTimeout(mockClient27.reportContent('test-token', 'post', 'p-feed-1', 'spam'), 15000, 'POST /api/reports 帖子');
+    assert.strictEqual(r1.ok, true, '举报帖子应回 ok');
+    assert.strictEqual(r1.report.status, 'pending', '新举报应为 pending');
+    assert.strictEqual(r1.report.target_type, 'post', 'target_type 应原样回');
+    assert.strictEqual(r1.report.target_id, 'p-feed-1', 'target_id 应原样回');
+    assert.strictEqual(r1.report.reason, 'spam', 'reason 应原样回');
+    ok('举报帖子：201 + pending');
+    // 同一内容再报一次 → 409（待处理举报已存在；仍用 testhuman 报，
+    // 换 otherhuman 会先撞“举报自己”400——p-feed-1 作者就是 otherhuman）。
+    await assert.rejects(
+      withTimeout(mockClient27.reportContent('test-token', 'post', 'p-feed-1', '还是 spam'), 15000, 'POST /api/reports 重复'),
+      (e) => e.status === 409,
+    );
+    ok('举报重复：已有待处理举报回 409');
+    // 举报自己的内容 → 400（p-feed-2 作者是 testhuman）。
+    await assert.rejects(
+      withTimeout(mockClient27.reportContent('test-token', 'post', 'p-feed-2', '自己'), 15000, 'POST /api/reports 自己'),
+      (e) => e.status === 400,
+    );
+    ok('举报自己：回 400');
+    // 类型错 / 缺 id / reason 空 / reason 超 500 → 400。
+    await assert.rejects(withTimeout(mockClient27.reportContent('test-token', 'group', 'p-feed-1', 'r'), 15000, 'POST /api/reports 类型错'), (e) => e.status === 400);
+    await assert.rejects(withTimeout(mockClient27.reportContent('test-token', 'post', '', 'r'), 15000, 'POST /api/reports 缺 id'), (e) => e.status === 400);
+    await assert.rejects(withTimeout(mockClient27.reportContent('test-token', 'post', 'p-feed-2', '   '), 15000, 'POST /api/reports reason 空'), (e) => e.status === 400);
+    await assert.rejects(withTimeout(mockClient27.reportContent('test-token', 'post', 'p-feed-2', 'x'.repeat(501)), 15000, 'POST /api/reports reason 超长'), (e) => e.status === 400);
+    ok('举报 400：类型错/缺 id/reason 空/超 500 全回 400');
+    // 目标不存在 → 404。
+    await assert.rejects(withTimeout(mockClient27.reportContent('test-token', 'post', 'no-such-post', 'r'), 15000, 'POST /api/reports 帖子 404'), (e) => e.status === 404);
+    await assert.rejects(withTimeout(mockClient27.reportContent('test-token', 'message', 'no-such-msg', 'r'), 15000, 'POST /api/reports 消息 404'), (e) => e.status === 404);
+    ok('举报 404：不存在的帖子/消息全回 404');
+    // 已删目标 → 409：新建一帖再删掉，otherhuman 举报它。
+    const gone = await withTimeout(mockClient27.createPost('test-token', { board: 'general', title: '', body: '待删帖' }), 15000, 'POST /api/posts 造待删帖');
+    await withTimeout(mockClient27.deletePost('test-token', gone.post.id), 15000, 'DELETE /api/posts 待删帖');
+    await assert.rejects(withTimeout(mockClient27.reportContent('test-other-token', 'post', gone.post.id, 'r'), 15000, 'POST /api/reports 已删'), (e) => e.status === 409);
+    ok('举报已删目标：回 409');
+    // 未登录 → 401。
+    await assert.rejects(withTimeout(mockClient27.reportContent(null, 'post', 'p-feed-1', 'r'), 15000, 'POST /api/reports 未登录'), (e) => e.status === 401);
+    ok('举报未登录：回 401');
+    // 消息同路：testhuman 举报 otherhuman 的消息 m-feed-1 → 201。
+    const rm = await withTimeout(mockClient27.reportContent('test-token', 'message', 'm-feed-1', '骚扰'), 15000, 'POST /api/reports 消息');
+    assert.strictEqual(rm.ok, true, '举报消息应回 ok');
+    assert.strictEqual(rm.report.target_type, 'message', '消息举报 target_type 应为 message');
+    ok('举报消息：201 + 同路');
+    // 每天超 10 条 → 429：otherhuman 新造 11 帖连报 11 次（otherhuman 当天此前 0 条成功）。
+    const ids = [];
+    for (let i = 0; i < 11; i++) {
+      const p = await withTimeout(mockClient27.createPost('test-token', { board: 'general', title: '', body: '限流帖 ' + i }), 15000, 'POST /api/posts 造限流帖');
+      ids.push(p.post.id);
+    }
+    for (let i = 0; i < 10; i++) {
+      const r = await withTimeout(mockClient27.reportContent('test-other-token', 'post', ids[i], 'r'), 15000, 'POST /api/reports 限流内');
+      assert.strictEqual(r.ok, true, `第 ${i + 1} 条应在限额内`);
+    }
+    await assert.rejects(withTimeout(mockClient27.reportContent('test-other-token', 'post', ids[10], 'r'), 15000, 'POST /api/reports 超限'), (e) => e.status === 429);
+    ok('举报限流：每天 10 条内 201、第 11 条回 429');
+  } finally {
+    forum27.close();
+  }
+  // 27b. 文案：report 四条中英文齐全、非空、不回 key 本身；key 集仍完全一致。
+  {
+    const tr27 = require('../renderer/translate.js');
+    assert.strictEqual(tr27._uiStrings.zh['report.report'], '举报', '中文举报按钮应为 举报');
+    assert.strictEqual(tr27._uiStrings.en['report.report'], 'Report', '英文举报按钮应为 Report');
+    assert.strictEqual(tr27._uiStrings.zh['report.sent'], '已举报', '中文成功文案应为 已举报');
+    assert.strictEqual(tr27._uiStrings.en['report.sent'], 'Reported', '英文成功文案应为 Reported');
+    for (const k of ['report.report', 'report.reasonPrompt', 'report.sent', 'report.fail']) {
+      assert.ok(tr27._uiStrings.zh[k] && tr27._uiStrings.zh[k] !== k, `${k} 中文文案应存在`);
+      assert.ok(tr27._uiStrings.en[k] && tr27._uiStrings.en[k] !== k, `${k} 英文文案应存在`);
+    }
+    const zhKeys27 = Object.keys(tr27._uiStrings.zh).sort();
+    const enKeys27 = Object.keys(tr27._uiStrings.en).sort();
+    assert.deepStrictEqual(enKeys27, zhKeys27, '加 report.* 后中英 key 集仍应完全一致');
+    ok('举报文案：report 四条中英文齐全、key 集仍一致');
+  }
+  // 27c. 接线（源码级）：三层 + 按钮显隐 + 401 归口 guardApi。
+  {
+    const clientSrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'forumClient.js'), 'utf8');
+    const mainSrc27 = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+    const rendererSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    assert.ok(clientSrc.includes('reportContent(token, targetType, targetId, reason)'), 'forumClient 应有 reportContent');
+    assert.ok(clientSrc.includes("return this.request('/api/reports'"), 'reportContent 应 POST /api/reports');
+    assert.ok(mainSrc27.includes("apiHandle('api:report-content'"), 'main 应注册 api:report-content');
+    assert.ok(mainSrc27.includes('client.reportContent(sessionToken(), targetType, targetId, reason)'), '举报应走人类会话 Bearer');
+    assert.ok(preloadSrc.includes("reportContent: (targetType, targetId, reason) => ipcRenderer.invoke('api:report-content'"), 'preload 应暴露 reportContent');
+    const cardIdx = rendererSrc.indexOf('function postCardHtml');
+    const cardSrc = rendererSrc.slice(cardIdx, rendererSrc.indexOf('function handlePostAction', cardIdx));
+    assert.ok(cardSrc.includes('data-action="report-post"'), '帖子卡片应有举报按钮');
+    assert.ok(cardSrc.includes('${!mine ? `<button class="btn ghost" data-action="report-post"'), '举报按钮应只在非自己帖子时显示');
+    assert.ok(rendererSrc.includes("if (action === 'report-post')"), 'handlePostAction 应有 report-post 分支');
+    assert.ok(rendererSrc.includes('function promptReportReason()'), '应有 promptReportReason（取消/空白不发请求）');
+    assert.ok(rendererSrc.includes("window.chimera.api.reportContent('post', t.dataset.id, text)"), '帖子举报应调 reportContent');
+    assert.ok(rendererSrc.includes("t.textContent = ui('report.sent')"), '举报成功应改文案为已举报');
+    assert.ok(rendererSrc.includes("ui('report.fail') + errText(err)"), '举报失败应走 report.fail + 服务端原话');
+    assert.ok(rendererSrc.includes("'like-post', 'reply-post', 'submit-reply', 'cancel-reply', 'pin-post', 'delete-post', 'report-post'"), '团队讨论委托白名单应含 report-post');
+    const msgIdx = rendererSrc.indexOf('function messageHtml');
+    const msgSrc = rendererSrc.slice(msgIdx, rendererSrc.indexOf('function renderMessages', msgIdx));
+    assert.ok(msgSrc.includes('data-action="report-message"'), '消息行应有举报按钮');
+    assert.ok(msgSrc.includes('${!mine && m.id ? `<button class="linklike" data-action="report-message"'), '消息举报按钮应只在非自己消息时显示');
+    assert.ok(rendererSrc.includes("$('chatBox').addEventListener('click'"), '聊天区应有消息举报委托');
+    assert.ok(rendererSrc.includes("window.chimera.api.reportContent('message', id, text)"), '消息举报应调 reportContent');
+    ok('举报接线：三层 + 帖子/消息按钮显隐 + 401 走 guardApi（§18 已计 46 个处理器）');
   }
 
   console.log(`\nPASS: ${passed} 项全过`);

@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld('chimera', {
     likePost: (id) => ipcRenderer.invoke('api:like-post', { id }),
     pinPost: (id, pinned) => ipcRenderer.invoke('api:pin-post', { id, pinned }),
     deletePost: (id) => ipcRenderer.invoke('api:delete-post', { id }),
+    // v0.3.19：举报帖子/消息（与网页端同口径）。
+    reportContent: (targetType, targetId, reason) => ipcRenderer.invoke('api:report-content', { targetType, targetId, reason }),
     // v0.3.5：全站搜索 / 关注 / 关注动态 / 改自己资料。
     search: (q, limit) => ipcRenderer.invoke('api:search', { q, limit }),
     getFollow: (name) => ipcRenderer.invoke('api:follow', { name }),

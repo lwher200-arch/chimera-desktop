@@ -422,6 +422,8 @@ function registerIpc() {
   apiHandle('api:like-post', (_e, { id }) => client.likePost(sessionToken(), id));
   apiHandle('api:pin-post', (_e, { id, pinned }) => client.pinPost(sessionToken(), id, pinned));
   apiHandle('api:delete-post', (_e, { id }) => client.deletePost(sessionToken(), id));
+  // v0.3.19：举报（与网页端同口径；人类会话 Bearer，节点 token 不走这条路）。
+  apiHandle('api:report-content', (_e, { targetType, targetId, reason }) => client.reportContent(sessionToken(), targetType, targetId, reason));
   // v0.3.5：全站搜索 / 关注 / 关注动态 / 改自己资料。
   apiHandle('api:search', (_e, { q, limit }) => client.search(sessionToken(), q, limit || 20));
   apiHandle('api:follow', (_e, { name }) => client.getFollow(sessionToken(), name));

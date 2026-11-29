@@ -890,7 +890,7 @@ function messageHtml(m) {
   const trFn = (typeof window !== 'undefined' && window.ChimeraTranslate) ? window.ChimeraTranslate.placeholder : null;
   const tr = trFn ? trFn(m.body || '') : '';
   // data-id 供窗口裁剪与向前翻页（before_id）找最老一条用。
-  return `<div class="msg${mine ? ' mine' : ''}" data-id="${esc(m.id || '')}">${avatarHtml(author)}<div class="bubble"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button><time>${esc(fmtTime(m.ts))}</time></div><div class="msg-body">${esc(m.body || '')}</div>${tr}${atts}</div></div>`;
+  return `<div class="msg${mine ? ' mine' : ''}" data-id="${esc(m.id || '')}">${avatarHtml(author)}<div class="bubble"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button><time>${esc(fmtTime(m.ts))}</time>${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}</div><div class="msg-body">${esc(m.body || '')}</div>${tr}${atts}</div></div>`;
 }
 
 function renderMessages(msgs) {
@@ -1414,6 +1414,31 @@ $('postsList').addEventListener('click', async (e) => {
   });
 });
 
+// ---------- 聊天消息举报（v0.3.19）：与帖子举报共用同一提交函数 ----------
+// 消息行没有逐条错误位：失败时在气泡内就地插一条 comm-err；成功后按钮
+// 变“已举报”并禁用（同一消息已有待处理举报时服务端回 409）。
+$('chatBox').addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-action="report-message"]');
+  if (!t) return;
+  const id = t.dataset.id;
+  if (!id) return;
+  const text = promptReportReason();
+  if (!text) return;
+  t.disabled = true;
+  try {
+    await window.chimera.api.reportContent('message', id, text);
+    t.textContent = ui('report.sent');
+  } catch (err) {
+    const bubble = t.closest('.bubble');
+    if (bubble) {
+      let el = bubble.querySelector('.msg-err');
+      if (!el) { el = document.createElement('div'); el.className = 'msg-err comm-err'; bubble.appendChild(el); }
+      el.textContent = ui('report.fail') + errText(err);
+    }
+    t.disabled = false;
+  }
+});
+
 // ---------- 全站搜索（v0.3.5）：GET /api/search?q=，帖子 + 群消息 ----------
 // 帖子卡片与主帖子页共用 postCardHtml；消息行点开对应群聊/私信（作者名点开资料卡）。
 async function runSearch(q) {
@@ -1728,6 +1753,7 @@ function postCardHtml(p, canPin) {
         <button class="btn ghost" data-action="reply-post" data-id="${esc(p.id)}">${ui('posts.reply')} ${p.replyCount || 0}</button>
         ${canPin ? `<button class="btn ghost" data-action="pin-post" data-id="${esc(p.id)}">${p.pinned ? ui('posts.unpin') : ui('posts.pin')}</button>` : ''}
         ${mine ? `<button class="btn ghost" data-action="delete-post" data-id="${esc(p.id)}">${ui('posts.delete')}</button>` : ''}
+        ${!mine ? `<button class="btn ghost" data-action="report-post" data-id="${esc(p.id)}">${ui('report.report')}</button>` : ''}
         <span class="comm-err" data-post-err="${esc(p.id)}"></span>
       </div>
       ${state.replyingTo === p.id ? `<div class="comm-form" style="margin-top:8px">
@@ -1739,7 +1765,16 @@ function postCardHtml(p, canPin) {
     </div>`;
 }
 
-// 帖子写操作共享处理器（v0.3.5）：点赞/回复/提交回复/取消回复/置顶/删帖。
+// 举报理由输入（v0.3.19）：与网页端 prompt 同口径；取消或空白都算放弃，不发请求。
+function promptReportReason() {
+  if (typeof window === 'undefined' || !window.prompt) return null;
+  const reason = window.prompt(ui('report.reasonPrompt'));
+  if (reason === null) return null;
+  const text = String(reason).trim();
+  return text || null;
+}
+
+// 帖子写操作共享处理器（v0.3.5）：点赞/回复/提交回复/取消回复/置顶/删帖/举报（v0.3.19）。
 // ctx = { render, load, findPost }：render 只重画本列表（保住输入框），
 // load 从服务端重拉（写完刷新）；服务端原话展示，不自己编理由。
 async function handlePostAction(action, t, ctx) {
@@ -1787,6 +1822,17 @@ async function handlePostAction(action, t, ctx) {
     try { await window.chimera.api.deletePost(t.dataset.id); await ctx.load(); }
     catch (err) { setPostErr(t.dataset.id, err.message || err); }
     finally { t.disabled = false; }
+    return;
+  }
+  if (action === 'report-post') {
+    const text = promptReportReason();
+    if (!text) return;
+    t.disabled = true;
+    try {
+      await window.chimera.api.reportContent('post', t.dataset.id, text);
+      // 成功后保持禁用并改文案：同一内容已有待处理举报，再点服务端也只会回 409。
+      t.textContent = ui('report.sent');
+    } catch (err) { setPostErr(t.dataset.id, ui('report.fail') + errText(err)); t.disabled = false; }
     return;
   }
 }
@@ -1913,8 +1959,8 @@ $('communityBody').addEventListener('click', async (e) => {
   try {
     if (action === 'toggle-create-team') { state.showCreateTeam = !state.showCreateTeam; renderCommunity(); return; }
     if (action === 'toggle-edit-groups') { state.editingGroups = !state.editingGroups; renderCommunity(); return; }
-    // 帖子写操作（点赞/回复/置顶/删帖）走共享处理器，刷新只重拉讨论列表。
-    if (['like-post', 'reply-post', 'submit-reply', 'cancel-reply', 'pin-post', 'delete-post'].includes(action)) {
+    // 帖子写操作（点赞/回复/置顶/删帖/举报）走共享处理器，刷新只重拉讨论列表。
+    if (['like-post', 'reply-post', 'submit-reply', 'cancel-reply', 'pin-post', 'delete-post', 'report-post'].includes(action)) {
       await handlePostAction(action, t, {
         render: renderTeamPosts,
         load: loadTeamPosts,
