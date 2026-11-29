@@ -5486,14 +5486,16 @@ async function main() {
     assert.strictEqual(tr27._uiStrings.en['report.report'], 'Report', '英文举报按钮应为 Report');
     assert.strictEqual(tr27._uiStrings.zh['report.sent'], '已举报', '中文成功文案应为 已举报');
     assert.strictEqual(tr27._uiStrings.en['report.sent'], 'Reported', '英文成功文案应为 Reported');
-    for (const k of ['report.report', 'report.reasonPrompt', 'report.sent', 'report.fail']) {
+    assert.strictEqual(tr27._uiStrings.zh['report.confirm'], '提交举报', '中文提交按钮应为 提交举报');
+    assert.strictEqual(tr27._uiStrings.en['report.confirm'], 'Submit report', '英文提交按钮应为 Submit report');
+    for (const k of ['report.report', 'report.reasonPrompt', 'report.confirm', 'report.sent', 'report.fail']) {
       assert.ok(tr27._uiStrings.zh[k] && tr27._uiStrings.zh[k] !== k, `${k} 中文文案应存在`);
       assert.ok(tr27._uiStrings.en[k] && tr27._uiStrings.en[k] !== k, `${k} 英文文案应存在`);
     }
     const zhKeys27 = Object.keys(tr27._uiStrings.zh).sort();
     const enKeys27 = Object.keys(tr27._uiStrings.en).sort();
     assert.deepStrictEqual(enKeys27, zhKeys27, '加 report.* 后中英 key 集仍应完全一致');
-    ok('举报文案：report 四条中英文齐全、key 集仍一致');
+    ok('举报文案：report 五条中英文齐全、key 集仍一致');
   }
   // 27c. 接线（源码级）：三层 + 按钮显隐 + 401 归口 guardApi。
   {
@@ -5512,6 +5514,8 @@ async function main() {
     assert.ok(cardSrc.includes('${!mine ? `<button class="btn ghost" data-action="report-post"'), '举报按钮应只在非自己帖子时显示');
     assert.ok(rendererSrc.includes("if (action === 'report-post')"), 'handlePostAction 应有 report-post 分支');
     assert.ok(rendererSrc.includes('function promptReportReason()'), '应有 promptReportReason（取消/空白不发请求）');
+    assert.ok(!rendererSrc.includes('window.prompt('), '渲染进程不应再调用 window.prompt（Electron 里抛错）');
+    assert.ok(rendererSrc.includes('await promptReportReason()'), '举报两处调用点应 await 输入框');
     assert.ok(rendererSrc.includes("window.chimera.api.reportContent('post', t.dataset.id, text)"), '帖子举报应调 reportContent');
     assert.ok(rendererSrc.includes("t.textContent = ui('report.sent')"), '举报成功应改文案为已举报');
     assert.ok(rendererSrc.includes("ui('report.fail') + errText(err)"), '举报失败应走 report.fail + 服务端原话');
@@ -5523,6 +5527,71 @@ async function main() {
     assert.ok(rendererSrc.includes("$('chatBox').addEventListener('click'"), '聊天区应有消息举报委托');
     assert.ok(rendererSrc.includes("window.chimera.api.reportContent('message', id, text)"), '消息举报应调 reportContent');
     ok('举报接线：三层 + 帖子/消息按钮显隐 + 401 走 guardApi（§18 已计 46 个处理器）');
+  }
+  // 27d. 举报理由输入框（v0.3.19 修）：window.prompt 已移除，应用内弹窗行为。
+  // 渲染器整文件无法在 node 里 require，取 promptReportReason 源码段，
+  // 以假 DOM 驱动：打开/确定带文本/取消/空白/点背景/Esc/缺元素。
+  {
+    const rendererSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    for (const id of ['reportModal', 'reportModalBackdrop', 'reportModalTitle', 'reportReasonInput', 'reportSubmitBtn', 'reportCancelBtn']) {
+      assert.ok(indexHtml.includes(`id="${id}"`), `index.html 应有 #${id}`);
+    }
+    assert.ok(!/id="reportReasonInput"[^>]*maxlength/.test(indexHtml), '理由输入不应截断（超长由服务端 400）');
+    // 按花括号配对取函数源码段。
+    const start = rendererSrc.indexOf('function promptReportReason()');
+    assert.ok(start >= 0, '应有 promptReportReason');
+    let depth = 0; let end = -1;
+    for (let i = rendererSrc.indexOf('{', start); i < rendererSrc.length; i++) {
+      if (rendererSrc[i] === '{') depth += 1;
+      else if (rendererSrc[i] === '}') { depth -= 1; if (depth === 0) { end = i + 1; break; } }
+    }
+    assert.ok(end > start, 'promptReportReason 源码段应能配对取到');
+    const fnSrc = rendererSrc.slice(start, end);
+    const ui27d = (k) => ({ 'report.reasonPrompt': '请填写举报理由（1–500 字）：', 'report.confirm': '提交举报', 'common.cancel': '取消' }[k] || k);
+    const fakeEl = () => {
+      const listeners = {};
+      const classes = new Set(['hidden']);
+      return {
+        value: '', textContent: '',
+        classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) },
+        focus: () => {},
+        addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
+        removeEventListener: (t, fn) => { listeners[t] = (listeners[t] || []).filter((f) => f !== fn); },
+        fire: (t, arg) => { (listeners[t] || []).slice().forEach((fn) => fn(arg)); },
+      };
+    };
+    const drive = async (setup) => {
+      const els = {
+        reportModal: fakeEl(), reportReasonInput: fakeEl(), reportSubmitBtn: fakeEl(),
+        reportCancelBtn: fakeEl(), reportModalBackdrop: fakeEl(), reportModalTitle: fakeEl(),
+      };
+      const $ = (id) => els[id] || null;
+      const ui = ui27d;
+      const promptReportReason = eval(`(${fnSrc})`);
+      const p = promptReportReason();
+      assert.ok(!els.reportModal.classList.contains('hidden'), '打开后弹窗应可见');
+      assert.strictEqual(els.reportReasonInput.value, '', '打开时应清空上次输入');
+      assert.strictEqual(els.reportModalTitle.textContent, '请填写举报理由（1–500 字）：', '标题应用当前语言文案');
+      assert.strictEqual(els.reportSubmitBtn.textContent, '提交举报', '提交按钮应用当前语言文案');
+      setup(els);
+      const result = await withTimeout(p, 5000, 'promptReportReason 应 resolve');
+      assert.ok(els.reportModal.classList.contains('hidden'), '结束后弹窗应隐藏');
+      return result;
+    };
+    assert.strictEqual(await drive((els) => { els.reportReasonInput.value = '  骚扰内容  '; els.reportSubmitBtn.fire('click'); }), '骚扰内容', '确定应带 trim 后文本提交');
+    assert.strictEqual(await drive((els) => { els.reportCancelBtn.fire('click'); }), null, '取消不应提交');
+    assert.strictEqual(await drive((els) => { els.reportReasonInput.value = '   '; els.reportSubmitBtn.fire('click'); }), null, '空白不应提交');
+    assert.strictEqual(await drive((els) => { els.reportModalBackdrop.fire('click'); }), null, '点背景不应提交');
+    assert.strictEqual(await drive((els) => { els.reportModal.fire('keydown', { key: 'Escape' }); }), null, 'Esc 不应提交');
+    // 缺元素时不抛错、直接放弃。
+    {
+      const $ = () => null;
+      const ui = ui27d;
+      const promptReportReason = eval(`(${fnSrc})`);
+      assert.strictEqual(await withTimeout(promptReportReason(), 5000, '缺元素应 resolve'), null, '缺弹窗元素时应直接放弃');
+    }
+    ok('举报输入框：打开/确定带文本/取消/空白/点背景/Esc/缺元素全路');
   }
 
   console.log(`\nPASS: ${passed} 项全过`);

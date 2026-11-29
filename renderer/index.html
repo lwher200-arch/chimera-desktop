@@ -232,6 +232,22 @@
     <div class="modal-backdrop" data-action="close-profile"></div>
     <div class="modal-card" id="profileBody"></div>
   </div>
+
+  <!-- 举报理由输入（v0.3.19 修）：window.prompt 在 Electron 渲染进程里不支持，
+       改应用内弹窗；标题与按钮文案由 promptReportReason 打开时按当前语言填 -->
+  <div id="reportModal" class="modal hidden">
+    <div class="modal-backdrop" id="reportModalBackdrop"></div>
+    <div class="modal-card">
+      <h3 id="reportModalTitle"></h3>
+      <div class="comm-form">
+        <textarea id="reportReasonInput" rows="4"></textarea>
+        <div class="form-row" style="justify-content:flex-end">
+          <button class="btn ghost" id="reportCancelBtn"></button>
+          <button class="btn primary" id="reportSubmitBtn"></button>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 <script src="theme.js"></script>
 <script src="translate.js"></script>

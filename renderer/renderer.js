@@ -1422,7 +1422,7 @@ $('chatBox').addEventListener('click', async (e) => {
   if (!t) return;
   const id = t.dataset.id;
   if (!id) return;
-  const text = promptReportReason();
+  const text = await promptReportReason();
   if (!text) return;
   t.disabled = true;
   try {
@@ -1765,13 +1765,44 @@ function postCardHtml(p, canPin) {
     </div>`;
 }
 
-// 举报理由输入（v0.3.19）：与网页端 prompt 同口径；取消或空白都算放弃，不发请求。
+// 举报理由输入（v0.3.19；修：window.prompt 在 Electron 渲染进程里不支持，
+// 直接抛错，改应用内弹窗）：返回 Promise；取消/点背景/Esc/空白都算放弃，
+// resolve(null)，不发请求；确定且有内容时 resolve(trim 后的文本)。
+// 超长不截断：桌面只做 trim + 非空，超 500 字由服务端 400（与原来一致）。
 function promptReportReason() {
-  if (typeof window === 'undefined' || !window.prompt) return null;
-  const reason = window.prompt(ui('report.reasonPrompt'));
-  if (reason === null) return null;
-  const text = String(reason).trim();
-  return text || null;
+  return new Promise((resolve) => {
+    const modal = $('reportModal');
+    const input = $('reportReasonInput');
+    const submitBtn = $('reportSubmitBtn');
+    const cancelBtn = $('reportCancelBtn');
+    const backdrop = $('reportModalBackdrop');
+    const title = $('reportModalTitle');
+    if (!modal || !input || !submitBtn || !cancelBtn || !backdrop) { resolve(null); return; }
+    if (title) title.textContent = ui('report.reasonPrompt');
+    submitBtn.textContent = ui('report.confirm');
+    cancelBtn.textContent = ui('common.cancel');
+    input.value = '';
+    modal.classList.remove('hidden');
+    input.focus();
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      submitBtn.removeEventListener('click', onSubmit);
+      cancelBtn.removeEventListener('click', onCancel);
+      backdrop.removeEventListener('click', onCancel);
+      modal.removeEventListener('keydown', onKey);
+      modal.classList.add('hidden');
+      resolve(value);
+    };
+    const onSubmit = () => { const text = input.value.trim(); finish(text || null); };
+    const onCancel = () => finish(null);
+    const onKey = (e) => { if (e && e.key === 'Escape') finish(null); };
+    submitBtn.addEventListener('click', onSubmit);
+    cancelBtn.addEventListener('click', onCancel);
+    backdrop.addEventListener('click', onCancel);
+    modal.addEventListener('keydown', onKey);
+  });
 }
 
 // 帖子写操作共享处理器（v0.3.5）：点赞/回复/提交回复/取消回复/置顶/删帖/举报（v0.3.19）。
@@ -1825,7 +1856,7 @@ async function handlePostAction(action, t, ctx) {
     return;
   }
   if (action === 'report-post') {
-    const text = promptReportReason();
+    const text = await promptReportReason();
     if (!text) return;
     t.disabled = true;
     try {
