@@ -6050,6 +6050,162 @@ async function main() {
     ok('字典：v0.3.20 新增文案中英文齐全');
   }
 
+  // 28h. D 首次水位主层播种（v0.3.20）：api:notifications 处理函数本身
+  // （main.js 内联 handler，electron 主进程跑不了 require main，取源码
+  // 抽出 handler 跑行为测试，与 28e/19f 抽函数同款做法）。
+  // 首跑播种一次且只播种一次、已有水位时不覆盖、播种值为当前时间附近。
+  {
+    const mainSrc28h = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    const anchor28h = "apiHandle('api:notifications', async () => {";
+    const start28h = mainSrc28h.indexOf(anchor28h);
+    assert.ok(start28h >= 0, 'main 应注册 api:notifications');
+    let brace28h = 0; let end28h = -1;
+    for (let i = mainSrc28h.indexOf('{', start28h); i < mainSrc28h.length; i++) {
+      if (mainSrc28h[i] === '{') brace28h += 1;
+      else if (mainSrc28h[i] === '}') { brace28h -= 1; if (brace28h === 0) { end28h = i + 1; break; } }
+    }
+    assert.ok(end28h > start28h, '应能取到 api:notifications 处理函数体');
+    const arrow28h = mainSrc28h.slice(mainSrc28h.indexOf('async () =>', start28h), end28h);
+    const handler28h = new Function('client', 'sessionToken', 'store', `return (${arrow28h})();`);
+    let gotToken28h = null;
+    const fakeClient28h = {
+      getNotifications: async (t) => { gotToken28h = t; return { ok: true, notifications: [{ id: 'n1', type: 'mention' }] }; },
+    };
+    const tmp28h = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-notif-seed-'));
+    try {
+      const st28h = new Store(path.join(tmp28h, 'state.json'));
+      assert.strictEqual(st28h.state.notif.readTs, null, '新 Store 水位应为 null');
+      const before28h = Date.now();
+      const r1 = await handler28h(fakeClient28h, () => 'test-token', st28h);
+      const after28h = Date.now();
+      assert.strictEqual(gotToken28h, 'test-token', '通知应走人类会话 Bearer');
+      assert.strictEqual(r1.ok, true, '返回应透传服务端数据');
+      assert.deepStrictEqual(r1.notifications, [{ id: 'n1', type: 'mention' }], '返回应透传通知列表');
+      assert.strictEqual(r1.mentionEnabled, true, '默认 @提醒应为开');
+      const t1 = Date.parse(r1.readTs);
+      assert.ok(Number.isFinite(t1), '首跑应种出合法 ISO 时间');
+      assert.ok(t1 >= before28h - 1000 && t1 <= after28h + 1000, '播种值应在当前时间附近');
+      assert.strictEqual(st28h.state.notif.readTs, r1.readTs, '播种值应写进 Store');
+      const reloaded28h = new Store(path.join(tmp28h, 'state.json'));
+      assert.strictEqual(reloaded28h.state.notif.readTs, r1.readTs, '播种值应持久化到磁盘');
+      const r2 = await handler28h(fakeClient28h, () => 'test-token', st28h);
+      assert.strictEqual(r2.readTs, r1.readTs, '已有水位时第二次调用应回同一值（只播种一次）');
+      assert.strictEqual(st28h.state.notif.readTs, r1.readTs, '第二次调用不应改写水位');
+      ok('D 主层播种：首跑种当前时间并持久化、只播种一次');
+      const stOld28h = new Store(path.join(tmp28h, 'old.json'));
+      stOld28h.update((s) => { s.notif.readTs = '2026-01-01T00:00:00.000Z'; });
+      const r3 = await handler28h(fakeClient28h, () => 'test-token', stOld28h);
+      assert.strictEqual(r3.readTs, '2026-01-01T00:00:00.000Z', '已有旧水位时应原样返回、不覆盖');
+      assert.strictEqual(stOld28h.state.notif.readTs, '2026-01-01T00:00:00.000Z', '已有旧水位时 Store 不应改写');
+      ok('D 已有水位：旧水位原样返回、Store 不改写');
+    } finally {
+      fs.rmSync(tmp28h, { recursive: true, force: true });
+    }
+  }
+  // 28i. (12) 通知拉取失败保留旧列表（失败注入）：先成功拉一次，再注入
+  // 失败、再成功恢复；另覆从未拉到过就失败的占位分支。抽 loadNotifications
+  // 跑行为测试（假 window/document/$，与 20j 同款做法）。
+  {
+    const rendererSrc28i = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    const extractFn28i = (name) => {
+      const m = rendererSrc28i.match(new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?\\n\\}`));
+      assert.ok(m, `renderer.js 应包含 ${name}`);
+      return m[0];
+    };
+    const tr28i = require('../renderer/translate.js');
+    tr28i.setViewerLang('zh');
+    const ui28i = (k) => tr28i.ui(k);
+    const esc28i = new Function(`${extractFn28i('esc')}; return esc;`)();
+    const filterMention28i = new Function(`${extractFn28i('filterMentionNotifications')}; return filterMentionNotifications;`)();
+    const unreadCount28i = new Function(`${extractFn28i('notifUnreadCount')}; return notifUnreadCount;`)();
+    const loadNotif28i = new Function(`${extractFn28i('loadNotifications')}; return loadNotifications;`)();
+    const errEl28i = { textContent: '' };
+    const listEl28i = { innerHTML: '' };
+    const paneEl28i = { classList: { contains: () => false } };
+    let renderCalls28i = 0;
+    let notifStub28i = async () => ({ notifications: [], readTs: null });
+    const prevWin28i = globalThis.window;
+    const prevDoc28i = globalThis.document;
+    const prevDollar28i = globalThis.$;
+    const prevUi28i = globalThis.ui;
+    const prevEsc28i = globalThis.esc;
+    const prevFilter28i = globalThis.filterMentionNotifications;
+    const prevUnread28i = globalThis.notifUnreadCount;
+    const prevBadge28i = globalThis.paintNotifBadge;
+    const prevRender28i = globalThis.renderNotifList;
+    const prevState28i = globalThis.state;
+    try {
+      globalThis.window = { chimera: { api: { notifications: (...a) => notifStub28i(...a) } } };
+      globalThis.document = { getElementById: () => null, querySelectorAll: () => [] };
+      globalThis.$ = (id) => ({ notifErr: errEl28i, notifList: listEl28i, 'pane-notif': paneEl28i }[id] || null);
+      globalThis.ui = ui28i;
+      globalThis.esc = esc28i;
+      globalThis.filterMentionNotifications = filterMention28i;
+      globalThis.notifUnreadCount = unreadCount28i;
+      globalThis.paintNotifBadge = () => {};
+      globalThis.renderNotifList = () => { renderCalls28i += 1; };
+      const items28i = [
+        { id: 'mention:p1', type: 'mention', ts: '2026-11-25T10:00:00.000Z', actor: { name: 'a', type: 'human' }, postId: 'p1', preview: '@你' },
+        { id: 'reply:p1', type: 'reply', ts: '2026-11-25T11:00:00.000Z', actor: { name: 'b', type: 'human' }, postId: 'p1' },
+      ];
+      globalThis.state = {
+        me: { name: 'testhuman' },
+        notif: { items: [], mentions: [], unread: 0, readTs: null, mentionEnabled: true, loaded: false },
+      };
+      // 先成功拉一次：列表落袋、错误位清空、渲染一次。
+      notifStub28i = async () => ({ notifications: items28i, readTs: '2026-12-01T00:00:00.000Z', mentionEnabled: true });
+      await loadNotif28i();
+      assert.strictEqual(globalThis.state.notif.items.length, 2, '首次成功应拉到 2 条');
+      assert.strictEqual(globalThis.state.notif.loaded, true, '首次成功后 loaded 应为 true');
+      assert.strictEqual(errEl28i.textContent, '', '首次成功后错误位应为空');
+      assert.strictEqual(renderCalls28i, 1, '首次成功应渲染一次列表');
+      const keptItems28i = globalThis.state.notif.items;
+      const keptHtml28i = listEl28i.innerHTML;
+      // 注入失败：旧列表不动、错误提示出现、不重渲染、不写失败占位。
+      notifStub28i = async () => { throw new Error('net down'); };
+      await loadNotif28i();
+      assert.strictEqual(globalThis.state.notif.items, keptItems28i, '失败后旧列表引用应不动');
+      assert.strictEqual(globalThis.state.notif.items.length, 2, '失败后旧列表条数应不动');
+      assert.strictEqual(globalThis.state.notif.loaded, true, '失败后 loaded 应保持 true');
+      assert.ok(errEl28i.textContent.includes('通知加载失败'), '失败后错误位应有加载失败提示');
+      assert.ok(errEl28i.textContent.includes('net down'), '失败后错误位应带服务端原话');
+      assert.strictEqual(renderCalls28i, 1, '失败不应重渲染列表');
+      assert.strictEqual(listEl28i.innerHTML, keptHtml28i, '已拉到过时失败不应写失败占位');
+      ok('(12) 拉取失败：旧列表保留、错误提示出现、不重渲染');
+      // 再成功恢复：列表换成新数据、错误位清空、再渲染一次。
+      const fresh28i = [{ id: 'mention:p2', type: 'mention', ts: '2026-12-01T10:00:00.000Z', actor: { name: 'c', type: 'human' }, postId: 'p2' }];
+      notifStub28i = async () => ({ notifications: fresh28i, readTs: '2026-12-01T01:00:00.000Z', mentionEnabled: true });
+      await loadNotif28i();
+      assert.strictEqual(globalThis.state.notif.items.length, 1, '恢复后应只剩新拉的 1 条');
+      assert.strictEqual(globalThis.state.notif.items[0].id, 'mention:p2', '恢复后应是新数据');
+      assert.strictEqual(errEl28i.textContent, '', '恢复成功后错误位应清空');
+      assert.strictEqual(renderCalls28i, 2, '恢复成功应再渲染一次');
+      // 从未拉到过就失败：应写失败占位（面板可见时）。
+      globalThis.state.notif = { items: [], mentions: [], unread: 0, readTs: null, mentionEnabled: true, loaded: false };
+      errEl28i.textContent = '';
+      listEl28i.innerHTML = '';
+      notifStub28i = async () => { throw new Error('first fail'); };
+      await loadNotif28i();
+      assert.strictEqual(globalThis.state.notif.items.length, 0, '从未拉到过失败后列表仍应为空');
+      assert.strictEqual(globalThis.state.notif.loaded, false, '从未拉到过失败后 loaded 仍为 false');
+      assert.ok(errEl28i.textContent.includes('通知加载失败'), '从未拉到过失败后错误位也应有提示');
+      assert.ok(listEl28i.innerHTML.includes('通知加载失败'), '从未拉到过失败应写失败占位');
+      assert.ok(listEl28i.innerHTML.includes('first fail'), '失败占位应带服务端原话');
+      ok('(12) 恢复与首败：成功恢复正常刷新、从未拉到过失败写占位');
+    } finally {
+      if (prevWin28i === undefined) delete globalThis.window; else globalThis.window = prevWin28i;
+      if (prevDoc28i === undefined) delete globalThis.document; else globalThis.document = prevDoc28i;
+      if (prevDollar28i === undefined) delete globalThis.$; else globalThis.$ = prevDollar28i;
+      if (prevUi28i === undefined) delete globalThis.ui; else globalThis.ui = prevUi28i;
+      if (prevEsc28i === undefined) delete globalThis.esc; else globalThis.esc = prevEsc28i;
+      if (prevFilter28i === undefined) delete globalThis.filterMentionNotifications; else globalThis.filterMentionNotifications = prevFilter28i;
+      if (prevUnread28i === undefined) delete globalThis.notifUnreadCount; else globalThis.notifUnreadCount = prevUnread28i;
+      if (prevBadge28i === undefined) delete globalThis.paintNotifBadge; else globalThis.paintNotifBadge = prevBadge28i;
+      if (prevRender28i === undefined) delete globalThis.renderNotifList; else globalThis.renderNotifList = prevRender28i;
+      if (prevState28i === undefined) delete globalThis.state; else globalThis.state = prevState28i;
+    }
+  }
+
   console.log(`\nPASS: ${passed} 项全过`);
 }
 
