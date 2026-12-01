@@ -73,7 +73,7 @@
           <h3 data-i18n="side.boards">板块</h3>
           <div id="boardList"><p class="muted small" style="padding:0 10px" data-i18n="common.loading">加载中…</p></div>
         </div>
-        <div class="sidebar-foot muted small">v0.3.19</div>
+        <div class="sidebar-foot muted small">v0.3.20</div>
       </aside>
       <main id="main">
         <!-- 首页（简版落地页）：与网页版首页同构的精简版，完整版见论坛网页 -->
@@ -167,7 +167,8 @@
         <!-- 通知中心（v0.3.15，只做 @提醒） -->
         <div id="pane-notif" class="pane hidden">
           <div class="posts-wrap">
-            <div class="list-head"><b data-i18n="notif.title">通知</b><span class="muted small" data-i18n="notif.mentionOnly">只显示 @提醒</span><span class="spacer"></span><button id="notifRefresh" class="btn ghost" data-i18n="notif.refresh">↻ 刷新</button><button id="notifMarkReadBtn" class="btn" data-i18n="notif.markRead">全部已读</button></div>
+            <div class="list-head"><b data-i18n="notif.title">通知</b><span class="muted small" data-i18n="notif.mentionOnly">全部类型，未读徽标只计 @</span><span class="spacer"></span><button id="notifRefresh" class="btn ghost" data-i18n="notif.refresh">↻ 刷新</button><button id="notifMarkReadBtn" class="btn" data-i18n="notif.markRead">全部已读</button></div>
+            <div id="notifErr" class="muted small" style="padding:0 16px"></div>
             <div id="notifList" class="items"></div>
           </div>
         </div>
@@ -175,7 +176,7 @@
         <!-- 设置（v0.3.15，只读） -->
         <div id="pane-settings" class="pane hidden">
           <div class="posts-wrap">
-            <div class="list-head"><b data-i18n="settings.title">设置</b><span class="muted small" data-i18n="settings.readonlyNote">本页只读，不做任何修改操作。</span><span class="spacer"></span><button id="settingsRefresh" class="btn ghost" data-i18n="settings.refresh">↻ 刷新</button></div>
+            <div class="list-head"><b data-i18n="settings.title">设置</b><span class="muted small" data-i18n="settings.readonlyNote">账号与地址可在本页修改。</span><span class="spacer"></span><button id="settingsRefresh" class="btn ghost" data-i18n="settings.refresh">↻ 刷新</button></div>
             <div id="settingsBody"></div>
           </div>
         </div>
@@ -233,18 +234,17 @@
     <div class="modal-card" id="profileBody"></div>
   </div>
 
-  <!-- 举报理由输入（v0.3.19 修）：window.prompt 在 Electron 渲染进程里不支持，
-       改应用内弹窗；标题与按钮文案由 promptReportReason 打开时按当前语言填 -->
-  <div id="reportModal" class="modal hidden">
+  <!-- 举报/申诉理由输入（v0.3.19 修）：window.prompt 在 Electron 渲染进程里不支持，
+       改应用内弹窗；标题与按钮文案由 promptReportReason/promptAppealNote 打开时按当前语言填；
+       v0.3.20：role=dialog + aria-modal + 字数计数，关闭后焦点返回触发按钮 -->
+  <div id="reportModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="reportModalTitle">
     <div class="modal-backdrop" id="reportModalBackdrop"></div>
     <div class="modal-card">
       <h3 id="reportModalTitle"></h3>
       <div class="comm-form">
-        <textarea id="reportReasonInput" rows="4"></textarea>
-        <div class="form-row" style="justify-content:flex-end">
-          <button class="btn ghost" id="reportCancelBtn"></button>
-          <button class="btn primary" id="reportSubmitBtn"></button>
-        </div>
+        <textarea id="reportReasonInput" rows="4" aria-label="reason"></textarea>
+        <div class="form-row" style="justify-content:space-between"><span id="reportReasonCount" class="muted small"></span><span><button class="btn ghost" id="reportCancelBtn"></button>
+          <button class="btn primary" id="reportSubmitBtn"></button></span></div>
       </div>
     </div>
   </div>

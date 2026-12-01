@@ -9,7 +9,10 @@
  */
 (function (root) {
   var MAX_ITEMS = 8;
-  var MENTION_RE = /@([A-Za-z0-9_\-\u4e00-\u9fa5]*)$/;
+  // v0.3.20 (8)：放宽——账号名里可能有点号（a.b）、扩展汉字（Ext A
+  // \u3400-\u4dbf、兼容汉字 \uf900-\ufaff）与 \u9fa6-\u9fff 段；
+  // 仍只认“光标前紧贴的 @xxx”，空格/标点即断开。
+  var MENTION_RE = /@([A-Za-z0-9_\-\.\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]*)$/;
 
   // 候选：按名字子串过滤（不区分大小写），空 query 返回前 8 个，最多 8 个。
   function mentionCandidates(accounts, query) {

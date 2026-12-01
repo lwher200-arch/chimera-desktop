@@ -504,9 +504,40 @@ function startMockForum() {
         const used = state.reportDay[me.name] || 0;
         if (used >= 10) return commErr(429, 'daily report limit reached');
         state.reportDay[me.name] = used + 1;
-        const report = { id: 'r-mock-' + (++state.reportSeq), target_type: targetType, target_id: targetId, reason, reporter: me.name, status: 'pending', ts: new Date().toISOString() };
+        const report = { id: 'r-mock-' + (++state.reportSeq), target_type: targetType, target_id: targetId, reason, reporter: me.name, author, status: 'pending', ts: new Date().toISOString(), appeal_count: 0, appeal_note: null, appealed_by: null, appealed_ts: null };
         state.reports.push(report);
         res.writeHead(201); res.end(JSON.stringify({ ok: true, report })); return;
+      }
+      // GET /api/reports/:id（v0.3.20 申诉）：单条 + can_appeal/can_resolve。
+      // can_appeal = 作者 + removed + 次数<3（与真实服务端同口径）。
+      const repIdM = /^\/api\/reports\/([^/]+)$/.exec(url.pathname);
+      if (req.method === 'GET' && repIdM) {
+        const me = bearerMe(); if (!me) return comm401();
+        const r = state.reports.find((x) => x.id === repIdM[1]);
+        if (!r) return commErr(404, 'report not found');
+        const canAppeal = r.author === me.name && r.status === 'removed' && r.appeal_count < 3;
+        res.end(JSON.stringify({ ok: true, report: { ...r, can_appeal: canAppeal, can_resolve: false } })); return;
+      }
+      // POST /api/reports/:id/appeal（v0.3.20）：note 1..500 字；仅作者、
+      // 仅 removed、最多 3 次；成功 200，状态变 appealed，appeal_count+1。
+      // 申诉接口没有 429（与真实服务端同口径）。
+      const appealM = /^\/api\/reports\/([^/]+)\/appeal$/.exec(url.pathname);
+      if (req.method === 'POST' && appealM) {
+        const me = bearerMe(); if (!me) return comm401();
+        const r = state.reports.find((x) => x.id === appealM[1]);
+        if (!r) return commErr(404, 'report not found');
+        if (r.author !== me.name) return commErr(403, 'only the author can appeal');
+        if (r.status !== 'removed') return commErr(409, 'report is not removed');
+        if (r.appeal_count >= 3) return commErr(409, 'appeal limit reached');
+        const data = commJson(); if (!data) return commErr(400, 'invalid JSON');
+        const note = String(data.note || '').trim();
+        if (!note || note.length > 500) return commErr(400, 'note must be 1..500 chars');
+        r.status = 'appealed';
+        r.appeal_count += 1;
+        r.appeal_note = note;
+        r.appealed_by = me.name;
+        r.appealed_ts = new Date().toISOString();
+        res.end(JSON.stringify({ ok: true, report: { ...r, can_appeal: false, can_resolve: false } })); return;
       }
       // POST /api/posts（v0.3.5：回帖继承 team_id/board；无 reply_to 则是主帖子页发帖，
       // board 校验、title 不存——与真实服务端同口径）。
@@ -2255,7 +2286,7 @@ async function main() {
   // 8a. probe：通的回 true，挂的回 false；默认主/备地址常量正确。
   {
     assert.strictEqual(PRIMARY_BASE, 'https://forum.coldhao.win', '主地址应为公网域名');
-    assert.strictEqual(FALLBACK_BASE, 'http://100.79.244.3:8899', '备地址应为尾网 het');
+    assert.strictEqual(FALLBACK_BASE, 'http://100.101.240.65:8899', '备地址应为尾网新 het（v0.3.20：旧 het 已死）');
     const state = { primary: true, fallback: false };
     const r = new ServerResolver({
       primary: 'http://127.0.0.1:9', fallback: 'http://127.0.0.1:10',
@@ -3552,7 +3583,7 @@ async function main() {
     try {
       delete process.env.CHIMERA_L2_RPC;
       assert.strictEqual(resolveL2Rpc(), DEFAULT_L2_RPC, '未配时应走默认 het 副本');
-      assert.strictEqual(DEFAULT_L2_RPC, 'http://100.79.244.3:9545', '默认地址应为 het 尾网副本 9545');
+      assert.strictEqual(DEFAULT_L2_RPC, 'http://100.101.240.65:9545', '默认地址应为新 het 尾网副本 9545（v0.3.20：旧 het 已死）');
       process.env.CHIMERA_L2_RPC = 'http://127.0.0.1:9999';
       assert.strictEqual(resolveL2Rpc(), 'http://127.0.0.1:9999', '配了环境变量应优先');
       process.env.CHIMERA_L2_RPC = '   ';
@@ -3790,15 +3821,17 @@ async function main() {
     const n = (mainSrc18.match(/apiHandle\('api:/g) || []).length;
     // 41（v0.3.13）+ 4（v0.3.15：notifications/notifications-read/outbox-status/
     // outbox-discard；后两个是本地状态、走同一注册口径，guardApi 只在 401
-    // 时触发，对它们是 no-op）+ 1（v0.3.19：report-content）。
-    assert.strictEqual(n, 46, `需 token 的 api 处理器应有 46 个包进 guardApi，实际 ${n} 个`);
+    // 时触发，对它们是 no-op）+ 1（v0.3.19：report-content）
+    // + 5（v0.3.20：appeal-report/get-report/change-password/outbox-retry/
+    // outbox-clear-dead）。
+    assert.strictEqual(n, 51, `需 token 的 api 处理器应有 51 个包进 guardApi，实际 ${n} 个`);
     for (const ch of ['api:health', 'api:leaderboard', 'api:accounts', 'api:boards']) {
       assert.ok(mainSrc18.includes(`ipcMain.handle('${ch}'`), `${ch} 公共接口应保持 plain ipcMain.handle`);
       assert.ok(!mainSrc18.includes(`apiHandle('${ch}'`), `${ch} 不应包 guardApi`);
     }
     assert.ok(mainSrc18.includes("realtime.on('session-expired'"), 'realtime session-expired 应有订阅');
     assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\(\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
-    ok('main.js 401 接线：guardApi + onSessionExpired + 46 个处理器 + 4 个公共接口除外');
+    ok('main.js 401 接线：guardApi + onSessionExpired + 51 个处理器 + 4 个公共接口除外');
   }
   // 18f. resetToLogin：抽函数在假 DOM 上跑；setTransport 遇 session-expired 调它。
   {
@@ -3823,10 +3856,12 @@ async function main() {
     let chipCalls = 0;
     let stopNotifCalls = 0;
     let paintBadgeCalls = 0;
+    let saveDraftCalls = 0;
     const shown = [];
-    const resetToLogin = new Function('state', '$', 'setMeChip', 'show', 'stopNotifTimer', 'paintNotifBadge',
-      `${extractFn18('resetToLogin')}; return resetToLogin;`)(fakeState, (id) => els[id], () => { chipCalls += 1; }, (v) => shown.push(v), () => { stopNotifCalls += 1; }, () => { paintBadgeCalls += 1; });
+    const resetToLogin = new Function('state', '$', 'setMeChip', 'show', 'stopNotifTimer', 'paintNotifBadge', 'saveOpenDrafts',
+      `${extractFn18('resetToLogin')}; return resetToLogin;`)(fakeState, (id) => els[id], () => { chipCalls += 1; }, (v) => shown.push(v), () => { stopNotifCalls += 1; }, () => { paintBadgeCalls += 1; }, () => { saveDraftCalls += 1; });
     resetToLogin();
+    assert.strictEqual(saveDraftCalls, 1, '登出应先刷一次草稿防丢（v0.3.20 (9)）');
     assert.strictEqual(fakeState.me, null, '应清 me');
     assert.strictEqual(fakeState.open, null, '应清 open');
     assert.strictEqual(stopNotifCalls, 1, '登出应停通知轮询（v0.3.15）');
@@ -4259,20 +4294,24 @@ async function main() {
         },
       };
       const fakeWin19d = { ChimeraTranslate: { observeTranslations: () => { observed19d += 1; }, observeNameTranslations: () => {} } };
-      const insertFeedCards = new Function('postCardHtml', 'state', '$', 'window', 'isForumOwner',
+      let trimCalls19d = 0;
+      const insertFeedCards = new Function('postCardHtml', 'state', '$', 'window', 'isForumOwner', 'trimFeedDom',
         `${extractFn18('insertFeedCards')}; return insertFeedCards;`)(
         (p) => `<div class="post-card" data-post="${p.id}">${p.id}</div>`,
         { me: { username: 'coldhao' } },
         () => fakeBox19d,
         fakeWin19d,
-        () => true);
+        () => true,
+        () => { trimCalls19d += 1; });
       insertFeedCards([{ id: 'x' }, { id: 'y' }], 'b');
       assert.ok(calls19d.some((c) => c[0] === 'anchor' && c[1] === 'beforebegin' && c[2].includes('data-post="x"') && c[2].includes('data-post="y"')), '更早一页应插到第一张流卡之前');
       assert.strictEqual(emptyRemoved19d, true, '插卡时应清掉空态提示');
       assert.strictEqual(observed19d, 1, '插卡后应只给新卡入队翻译');
+      assert.strictEqual(trimCalls19d, 1, '插卡后应裁剪 DOM（v0.3.20 (14)）');
       insertFeedCards([{ id: 'z' }], null);
       assert.ok(calls19d.some((c) => c[0] === 'box' && c[1] === 'beforeend' && c[2].includes('data-post="z"')), '新帖应追加到列表末尾');
       assert.strictEqual(observed19d, 2, '每次插卡都应入队一次翻译扫描');
+      assert.strictEqual(trimCalls19d, 2, '每次插卡都应裁剪一次 DOM');
       ok('insertFeedCards：更早插锚点前/新帖追加末尾/清空态/只扫新卡');
     } finally {
       if (prevDoc19d === undefined) delete globalThis.document; else globalThis.document = prevDoc19d;
@@ -4427,8 +4466,10 @@ async function main() {
     const mergeNewerFeed19 = new Function(`${extractFn18('mergeNewerFeed')}; return mergeNewerFeed;`)();
     const feedNewestTsOf19 = new Function(`${extractFn18('feedNewestTsOf')}; return feedNewestTsOf;`)();
     const filterPostsByBoard19 = new Function(`${extractFn18('filterPostsByBoard')}; return filterPostsByBoard;`)();
-    const fetchNewFeedPosts = (st, fetchStub, insertStub, loadStub) => new Function('state', 'fetchFeedPage', 'filterPostsByBoard', 'feedNewestTsOf', 'mergeNewerFeed', 'insertFeedCards', 'loadPosts',
-      `${extractFn18('fetchNewFeedPosts')}; return fetchNewFeedPosts;`)(st, fetchStub, filterPostsByBoard19, feedNewestTsOf19, mergeNewerFeed19, insertStub, loadStub);
+    let trimCalls19f = 0;
+    let refreshCalls19f = 0;
+    const fetchNewFeedPosts = (st, fetchStub, insertStub, loadStub) => new Function('state', 'fetchFeedPage', 'filterPostsByBoard', 'feedNewestTsOf', 'mergeNewerFeed', 'insertFeedCards', 'loadPosts', 'trimFeedDom', 'refreshReportButtons', 'refreshAppealButtons',
+      `${extractFn18('fetchNewFeedPosts')}; return fetchNewFeedPosts;`)(st, fetchStub, filterPostsByBoard19, feedNewestTsOf19, mergeNewerFeed19, insertStub, loadStub, () => { trimCalls19f += 1; }, () => { refreshCalls19f += 1; }, async () => { refreshCalls19f += 1; });
     const p19 = (id, ts, board) => ({ id, ts, board: board || 'general' });
     // 新帖追加末尾并去重，水位推进；重复卡不重复插。
     {
@@ -4446,6 +4487,8 @@ async function main() {
       assert.deepStrictEqual(inserted.map((x) => x.id), ['b'], '重复卡不应重复插入 DOM');
       assert.strictEqual(st.feedNewestTs, '2026-11-26T02:00:00Z', '水位应推进到最新帖');
       assert.strictEqual(reloaded, 0, '有新帖时不应全量重拉');
+      assert.strictEqual(trimCalls19f, 1, '插卡后应裁剪 DOM（v0.3.20 (14)）');
+      assert.strictEqual(refreshCalls19f, 2, '插卡后应刷新举报/申诉按钮（v0.3.20 A/(7)）');
       ok('fetchNewFeedPosts：增量追加末尾、去重、水位推进');
     }
     // raw 为空：全量重拉一次（防同毫秒撞 ts 漏帖）。
@@ -4601,12 +4644,16 @@ async function main() {
     assert.strictEqual(notifUnreadCount([{ type: 'mention', ts: 'not-a-date' }], '2026-11-25T11:00:00.000Z'), 1, '时间戳坏的 @ 应计未读');
     assert.strictEqual(notifUnreadCount(mentions, 'not-a-date'), 2, '水位坏时应全计未读');
     assert.strictEqual(notifVerb({ type: 'mention' }), '@ 了你', '@动词应与网页版同口径');
-    assert.strictEqual(notifVerb({ type: 'like' }), '', '非 @ 类型不动词');
+    assert.strictEqual(notifVerb({ type: 'reply' }), '回复了你', 'v0.3.20 C：reply 应有动词（列表列全部类型）');
+    assert.strictEqual(notifVerb({ type: 'like' }), '赞了你的内容', 'v0.3.20 C：like 应有动词');
+    assert.strictEqual(notifVerb({ type: 'follow' }), '关注了你', 'v0.3.20 C：follow 应有动词');
+    assert.strictEqual(notifVerb({ type: 'unknown' }), '', '未知类型不动词');
+    assert.strictEqual(notifVerb(null), '', '空条目不动词');
     assert.deepStrictEqual(notifTarget(mixed[0]), { kind: 'post', id: 'p1' }, '有 postId 应跳帖子');
     assert.deepStrictEqual(notifTarget(mixed[2]), { kind: 'group', id: 'g1' }, '有 groupId 应进群聊');
     assert.deepStrictEqual(notifTarget(mixed[4]), { kind: 'profile', name: 'e' }, '无 postId/groupId 应看 @人资料卡');
     assert.deepStrictEqual(notifTarget(null), { kind: 'profile', name: '' }, '空条目应回空资料卡目标');
-    ok('通知纯函数：@过滤只留 mention / 未读水位边界 / 动词 / 跳转目标');
+    ok('通知纯函数：@过滤（徽标用）/ 未读水位边界 / 全类型动词 / 跳转目标');
   }
   // 20j. 帖子目标 @提醒（v0.3.15 修复轮）：mock 一条帖子 @，列表应渲染出
   // post 目标，跳转判定应是帖子页。走查 live 数据里 20 条 @ 全是群聊提醒、
@@ -5080,7 +5127,7 @@ async function main() {
     assert.ok(html22.includes('<h1 data-i18n="brand.name">'), '首页大标题应走 data-i18n="brand.name"');
     assert.strictEqual((html22.match(/data-i18n-alt="brand\.name"/g) || []).length, 3, '三个品牌 logo img（顶栏/登录页/空会话）都应有 data-i18n-alt="brand.name"');
     assert.ok(html22.includes('<h1 data-i18n="login.title">'), '登录标题应仍走 data-i18n="login.title"');
-    assert.ok(html22.includes('v0.3.19'), '页脚版本应为 v0.3.19');
+    assert.ok(html22.includes('v0.3.20'), '页脚版本应为 v0.3.20');
     ok('index.html：顶栏品牌名 + 首页大标题 + 3 处 logo alt 全走 brand.name');
   }
   // 22d. renderer.js 动态空会话：alt 走 ui('brand.name')，随渲染时语言；
@@ -5090,8 +5137,8 @@ async function main() {
     assert.ok(rendererSrc22.includes(`alt="' + ui('brand.name') + '"`), '动态空会话 logo alt 应走 ui(\'brand.name\')');
     assert.ok(!rendererSrc22.includes('alt="奇美拉"'), 'renderer.js 不应再有写死的中文品牌 alt');
     const pkg22 = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
-    assert.strictEqual(pkg22.version, '0.3.19', 'package.json 版本应为 0.3.19');
-    ok('renderer.js 动态 alt + package.json 0.3.19；数据内容未动');
+    assert.strictEqual(pkg22.version, '0.3.20', 'package.json 版本应为 0.3.20');
+    ok('renderer.js 动态 alt + package.json 0.3.20；数据内容未动');
   }
 
   console.log('== 23. v0.3.17 修复轮：1280px 英文顶栏溢出（品牌名变宽顶掉 Node）==');
@@ -5518,15 +5565,16 @@ async function main() {
     assert.ok(rendererSrc.includes('await promptReportReason()'), '举报两处调用点应 await 输入框');
     assert.ok(rendererSrc.includes("window.chimera.api.reportContent('post', t.dataset.id, text)"), '帖子举报应调 reportContent');
     assert.ok(rendererSrc.includes("t.textContent = ui('report.sent')"), '举报成功应改文案为已举报');
-    assert.ok(rendererSrc.includes("ui('report.fail') + errText(err)"), '举报失败应走 report.fail + 服务端原话');
-    assert.ok(rendererSrc.includes("'like-post', 'reply-post', 'submit-reply', 'cancel-reply', 'pin-post', 'delete-post', 'report-post'"), '团队讨论委托白名单应含 report-post');
+    assert.ok(rendererSrc.includes("ui('report.fail') + reportErrText(err, false)"), '举报失败应走 report.fail + reportErrText（400/409/429 翻字典，v0.3.20 (7)）');
+    assert.ok(rendererSrc.includes("ui('appeal.fail') + reportErrText(err, true)"), '申诉失败应走 appeal.fail + reportErrText（v0.3.20 A）');
+    assert.ok(rendererSrc.includes("'like-post', 'reply-post', 'submit-reply', 'cancel-reply', 'pin-post', 'delete-post', 'report-post', 'appeal-post'"), '团队讨论委托白名单应含 report-post 与 appeal-post（v0.3.20 A）');
     const msgIdx = rendererSrc.indexOf('function messageHtml');
     const msgSrc = rendererSrc.slice(msgIdx, rendererSrc.indexOf('function renderMessages', msgIdx));
     assert.ok(msgSrc.includes('data-action="report-message"'), '消息行应有举报按钮');
     assert.ok(msgSrc.includes('${!mine && m.id ? `<button class="linklike" data-action="report-message"'), '消息举报按钮应只在非自己消息时显示');
     assert.ok(rendererSrc.includes("$('chatBox').addEventListener('click'"), '聊天区应有消息举报委托');
     assert.ok(rendererSrc.includes("window.chimera.api.reportContent('message', id, text)"), '消息举报应调 reportContent');
-    ok('举报接线：三层 + 帖子/消息按钮显隐 + 401 走 guardApi（§18 已计 46 个处理器）');
+    ok('举报接线：三层 + 帖子/消息按钮显隐 + 401 走 guardApi（§18 已计 51 个处理器）');
   }
   // 27d. 举报理由输入框（v0.3.19 修）：window.prompt 已移除，应用内弹窗行为。
   // 渲染器整文件无法在 node 里 require，取 promptReportReason 源码段，
@@ -5534,21 +5582,35 @@ async function main() {
   {
     const rendererSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
     const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
-    for (const id of ['reportModal', 'reportModalBackdrop', 'reportModalTitle', 'reportReasonInput', 'reportSubmitBtn', 'reportCancelBtn']) {
+    for (const id of ['reportModal', 'reportModalBackdrop', 'reportModalTitle', 'reportReasonInput', 'reportSubmitBtn', 'reportCancelBtn', 'reportReasonCount']) {
       assert.ok(indexHtml.includes(`id="${id}"`), `index.html 应有 #${id}`);
     }
+    // v0.3.20 (7)：弹窗 ARIA（role=dialog/aria-modal/labelledby）。
+    assert.ok(/id="reportModal"[^>]*role="dialog"/.test(indexHtml), '举报弹窗应有 role=dialog');
+    assert.ok(/id="reportModal"[^>]*aria-modal="true"/.test(indexHtml), '举报弹窗应有 aria-modal');
+    assert.ok(/id="reportModal"[^>]*aria-labelledby="reportModalTitle"/.test(indexHtml), '举报弹窗应有 aria-labelledby');
     assert.ok(!/id="reportReasonInput"[^>]*maxlength/.test(indexHtml), '理由输入不应截断（超长由服务端 400）');
-    // 按花括号配对取函数源码段。
-    const start = rendererSrc.indexOf('function promptReportReason()');
-    assert.ok(start >= 0, '应有 promptReportReason');
-    let depth = 0; let end = -1;
-    for (let i = rendererSrc.indexOf('{', start); i < rendererSrc.length; i++) {
-      if (rendererSrc[i] === '{') depth += 1;
-      else if (rendererSrc[i] === '}') { depth -= 1; if (depth === 0) { end = i + 1; break; } }
-    }
-    assert.ok(end > start, 'promptReportReason 源码段应能配对取到');
-    const fnSrc = rendererSrc.slice(start, end);
-    const ui27d = (k) => ({ 'report.reasonPrompt': '请填写举报理由（1–500 字）：', 'report.confirm': '提交举报', 'common.cancel': '取消' }[k] || k);
+    // 按花括号配对取函数源码段。v0.3.20：举报与申诉共用 promptReasonModal，
+    // 两个 wrapper 各自一小段；三段一起取，eval 时拼进同一作用域。
+    const extractBraceFn27d = (sig) => {
+      const s = rendererSrc.indexOf(sig);
+      assert.ok(s >= 0, `应有 ${sig}`);
+      let d = 0; let e = -1;
+      for (let i = rendererSrc.indexOf('{', s); i < rendererSrc.length; i++) {
+        if (rendererSrc[i] === '{') d += 1;
+        else if (rendererSrc[i] === '}') { d -= 1; if (d === 0) { e = i + 1; break; } }
+      }
+      assert.ok(e > s, `${sig} 源码段应能配对取到`);
+      return rendererSrc.slice(s, e);
+    };
+    const modalSrc = extractBraceFn27d('function promptReasonModal(opts)');
+    const fnSrc = extractBraceFn27d('function promptReportReason()');
+    const appealFnSrc = extractBraceFn27d('function promptAppealNote()');
+    assert.ok(modalSrc.includes('prevFocus'), '弹窗关闭后焦点应返回触发按钮');
+    assert.ok(modalSrc.includes("uiFmt('report.count'"), '弹窗应有 500 字计数');
+    assert.ok(modalSrc.includes('n > 500'), '超 500 字时提交按钮应禁用');
+    const ui27d = (k) => ({ 'report.reasonPrompt': '请填写举报理由（1–500 字）：', 'report.confirm': '提交举报', 'appeal.reasonPrompt': '请填写申诉理由（1–500 字）：', 'appeal.confirm': '提交申诉', 'common.cancel': '取消' }[k] || k);
+    const uiFmt27d = (k, v) => (k === 'report.count' ? `${v}/500 字` : k);
     const fakeEl = () => {
       const listeners = {};
       const classes = new Set(['hidden']);
@@ -5565,10 +5627,30 @@ async function main() {
       const els = {
         reportModal: fakeEl(), reportReasonInput: fakeEl(), reportSubmitBtn: fakeEl(),
         reportCancelBtn: fakeEl(), reportModalBackdrop: fakeEl(), reportModalTitle: fakeEl(),
+        reportReasonCount: fakeEl(),
       };
       const $ = (id) => els[id] || null;
       const ui = ui27d;
-      const promptReportReason = eval(`(${fnSrc})`);
+      const uiFmt = uiFmt27d;
+      const promptReportReason = eval(`(function () { ${modalSrc} ${fnSrc} return promptReportReason; })()`);
+      const promptAppealNote = eval(`(function () { ${modalSrc} ${appealFnSrc} return promptAppealNote; })()`);
+      // v0.3.20 (7)：打开时计数应为 0/500 字（promptReportReason 内 syncCount 跑过）。
+      const _openProbe = promptReportReason();
+      assert.strictEqual(els.reportReasonCount.textContent, '0/500 字', '打开时计数应为 0/500 字');
+      assert.strictEqual(els.reportSubmitBtn.disabled, true, '空理由时提交按钮应禁用');
+      els.reportReasonInput.value = 'abc';
+      els.reportReasonInput.fire('input');
+      assert.strictEqual(els.reportReasonCount.textContent, '3/500 字', '输入 3 字后计数应为 3/500 字');
+      assert.strictEqual(els.reportSubmitBtn.disabled, false, '有内容且不超长时提交按钮应可用');
+      // 申诉弹窗共用同一 modal：标题与确认文案换成申诉版。
+      els.reportCancelBtn.fire('click');
+      await withTimeout(_openProbe, 5000, '计数探针应 resolve');
+      const ap = promptAppealNote();
+      assert.strictEqual(els.reportModalTitle.textContent, '请填写申诉理由（1–500 字）：', '申诉弹窗标题应为申诉理由');
+      assert.strictEqual(els.reportSubmitBtn.textContent, '提交申诉', '申诉弹窗确认按钮应为提交申诉');
+      els.reportReasonInput.value = '请复核';
+      els.reportSubmitBtn.fire('click');
+      assert.strictEqual(await withTimeout(ap, 5000, 'promptAppealNote 应 resolve'), '请复核', '申诉弹窗确定应带 trim 后文本提交');
       const p = promptReportReason();
       assert.ok(!els.reportModal.classList.contains('hidden'), '打开后弹窗应可见');
       assert.strictEqual(els.reportReasonInput.value, '', '打开时应清空上次输入');
@@ -5580,6 +5662,7 @@ async function main() {
       return result;
     };
     assert.strictEqual(await drive((els) => { els.reportReasonInput.value = '  骚扰内容  '; els.reportSubmitBtn.fire('click'); }), '骚扰内容', '确定应带 trim 后文本提交');
+    assert.strictEqual(await drive((els) => { els.reportReasonInput.value = 'x'.repeat(501); els.reportSubmitBtn.fire('click'); }), null, '超 500 字不应提交');
     assert.strictEqual(await drive((els) => { els.reportCancelBtn.fire('click'); }), null, '取消不应提交');
     assert.strictEqual(await drive((els) => { els.reportReasonInput.value = '   '; els.reportSubmitBtn.fire('click'); }), null, '空白不应提交');
     assert.strictEqual(await drive((els) => { els.reportModalBackdrop.fire('click'); }), null, '点背景不应提交');
@@ -5588,10 +5671,383 @@ async function main() {
     {
       const $ = () => null;
       const ui = ui27d;
-      const promptReportReason = eval(`(${fnSrc})`);
+      const uiFmt = uiFmt27d;
+      const promptReportReason = eval(`(function () { ${modalSrc} ${fnSrc} return promptReportReason; })()`);
       assert.strictEqual(await withTimeout(promptReportReason(), 5000, '缺元素应 resolve'), null, '缺弹窗元素时应直接放弃');
     }
-    ok('举报输入框：打开/确定带文本/取消/空白/点背景/Esc/缺元素全路');
+    ok('举报/申诉输入框：计数 0/500→3/500/超长禁用/确定带文本/取消/空白/点背景/Esc/缺元素全路');
+  }
+
+
+  console.log('== 28. v0.3.20 审计七项 + 小项 ==');
+  // 28a. 申诉（mock 服务端，与真实服务端同口径）：note 字段、仅作者、
+  // 仅 removed、最多 3 次、成功变 appealed + appeal_count+1、没有 429。
+  {
+    const forum28 = await startMockForum();
+    const c28 = new ForumClient(forum28.url);
+    try {
+      const rep = await withTimeout(c28.reportContent('test-token', 'post', 'p-feed-1', 'spam'), 15000, 'POST /api/reports 造举报');
+      const rid = rep.report.id;
+      assert.strictEqual(rep.report.author, 'otherhuman', '举报应记下被举报内容的作者');
+      assert.strictEqual(rep.report.appeal_count, 0, '新举报 appeal_count 应为 0');
+      // 未登录 401 / 不存在 404。
+      await assert.rejects(withTimeout(c28.getReport(null, rid), 15000, 'GET /api/reports/:id 未登录'), (e) => e.status === 401);
+      await assert.rejects(withTimeout(c28.getReport('test-token', 'no-such-report'), 15000, 'GET /api/reports/:id 404'), (e) => e.status === 404);
+      ok('申诉前置：查单条未登录 401 / 不存在 404');
+      // 非作者查单条：can_appeal false；申诉 → 403。
+      const asReporter = await withTimeout(c28.getReport('test-token', rid), 15000, 'GET /api/reports/:id 举报人');
+      assert.strictEqual(asReporter.report.can_appeal, false, '举报人（非作者）can_appeal 应为 false');
+      await assert.rejects(withTimeout(c28.appealReport('test-token', rid, '我是举报人'), 15000, 'POST appeal 非作者'), (e) => e.status === 403);
+      ok('申诉 403：非作者不能申诉');
+      // 作者在 pending 时申诉 → 409（状态不是 removed）。
+      await assert.rejects(withTimeout(c28.appealReport('test-other-token', rid, '还没删'), 15000, 'POST appeal pending'), (e) => e.status === 409);
+      ok('申诉 409：pending 状态不可申诉');
+      // 置为 removed：作者 can_appeal true；note 空/超长 → 400。
+      forum28.state.reports[0].status = 'removed';
+      const asAuthor = await withTimeout(c28.getReport('test-other-token', rid), 15000, 'GET /api/reports/:id 作者');
+      assert.strictEqual(asAuthor.report.can_appeal, true, '作者 + removed 时 can_appeal 应为 true');
+      await assert.rejects(withTimeout(c28.appealReport('test-other-token', rid, '   '), 15000, 'POST appeal note 空'), (e) => e.status === 400);
+      await assert.rejects(withTimeout(c28.appealReport('test-other-token', rid, 'x'.repeat(501)), 15000, 'POST appeal note 超长'), (e) => e.status === 400);
+      ok('申诉 400：note 空/超 500 字回 400');
+      // 成功：200，状态变 appealed，appeal_count 1，note/人/时间都写上。
+      const a1 = await withTimeout(c28.appealReport('test-other-token', rid, '请复核，我没违规'), 15000, 'POST appeal 成功');
+      assert.strictEqual(a1.ok, true, '申诉成功应回 ok');
+      assert.strictEqual(a1.report.status, 'appealed', '申诉后状态应为 appealed');
+      assert.strictEqual(a1.report.appeal_count, 1, '申诉后 appeal_count 应为 1');
+      assert.strictEqual(a1.report.appeal_note, '请复核，我没违规', 'appeal_note 应原样存');
+      assert.strictEqual(a1.report.appealed_by, 'otherhuman', 'appealed_by 应为作者');
+      assert.ok(a1.report.appealed_ts, 'appealed_ts 应写上');
+      ok('申诉成功：200 + appealed + appeal_count 1');
+      // 再申诉 → 409（已不是 removed）；复位 removed 后可再申，第 2、3 次成功，
+      // 第 3 次后再复位 removed 也只能 409（次数上限）。
+      await assert.rejects(withTimeout(c28.appealReport('test-other-token', rid, '再申'), 15000, 'POST appeal appealed'), (e) => e.status === 409);
+      forum28.state.reports[0].status = 'removed';
+      const a2 = await withTimeout(c28.appealReport('test-other-token', rid, '第二次'), 15000, 'POST appeal 第 2 次');
+      assert.strictEqual(a2.report.appeal_count, 2, '第 2 次 appeal_count 应为 2');
+      forum28.state.reports[0].status = 'removed';
+      const a3 = await withTimeout(c28.appealReport('test-other-token', rid, '第三次'), 15000, 'POST appeal 第 3 次');
+      assert.strictEqual(a3.report.appeal_count, 3, '第 3 次 appeal_count 应为 3');
+      forum28.state.reports[0].status = 'removed';
+      await assert.rejects(withTimeout(c28.appealReport('test-other-token', rid, '第四次'), 15000, 'POST appeal 超 3 次'), (e) => e.status === 409);
+      const after3 = await withTimeout(c28.getReport('test-other-token', rid), 15000, 'GET 3 次后');
+      assert.strictEqual(after3.report.can_appeal, false, '3 次后 can_appeal 应为 false');
+      ok('申诉上限：3 次成功、第 4 次 409，can_appeal 随之变 false');
+    } finally {
+      forum28.close();
+    }
+  }
+  // 28b. 发件箱（v0.3.20 B）：401/403 不标 dead、保持 pending 并停表；
+  // 409 视为已落库成功；逐条重试沿用原 clientId；一键清空死信；条数上限。
+  {
+    const { Outbox, MAX_OUTBOX_ENTRIES } = require('../lib/outbox');
+    const { ForumApiError } = require('../lib/forumClient');
+    const mkStore = () => ({ state: { outbox: [] }, save() {} });
+    const mkOutbox = (send) => new Outbox({ store: mkStore(), send, onChange: null });
+    // 401：第一条 401，第二条不发（停表），两条都保持 pending。
+    {
+      const calls = [];
+      const ob = mkOutbox(async (e) => { calls.push(e.clientId); throw new ForumApiError('session expired', 401); });
+      ob.enqueue({ kind: 'post', body: 'a' });
+      ob.enqueue({ kind: 'post', body: 'b' });
+      const r = await ob.flush();
+      assert.strictEqual(calls.length, 1, '401 应停表，只发第一条');
+      assert.strictEqual(r.flushed, 0, '401 不应算发出');
+      assert.strictEqual(ob.entries.length, 2, '401 后两条都应留着');
+      assert.ok(ob.entries.every((e) => !e.dead), '401 不应标 dead');
+      ok('发件箱 401：不标 dead、保持 pending、停表');
+    }
+    // 403 同理（单条）。
+    {
+      const ob = mkOutbox(async () => { throw new ForumApiError('forbidden', 403); });
+      ob.enqueue({ kind: 'post', body: 'c' });
+      await ob.flush();
+      assert.strictEqual(ob.entries.length, 1, '403 后条目应留着');
+      assert.strictEqual(ob.entries[0].dead, false, '403 不应标 dead');
+      ok('发件箱 403：不标 dead、保持 pending');
+    }
+    // 409：视为已落库成功，删条目、计发出。
+    {
+      const ob = mkOutbox(async () => { throw new ForumApiError('already stored', 409); });
+      ob.enqueue({ kind: 'post', body: 'd' });
+      const r = await ob.flush();
+      assert.strictEqual(r.flushed, 1, '409 应计发出');
+      assert.strictEqual(ob.entries.length, 0, '409 后条目应删掉');
+      ok('发件箱 409：视为已落库成功，直接删条目');
+    }
+    // 重试：500 标 dead 后 retry 摘 dead、立即重发成功，clientId 不变。
+    {
+      let n = 0;
+      const ob = mkOutbox(async () => { n += 1; if (n === 1) throw new ForumApiError('boom', 500); });
+      const e = ob.enqueue({ kind: 'post', body: 'e' });
+      await ob.flush();
+      assert.strictEqual(ob.entries[0].dead, true, '500 应标 dead');
+      const okRetry = await ob.retry(e.clientId);
+      assert.strictEqual(okRetry, true, 'retry 应回 true');
+      assert.strictEqual(ob.entries.length, 0, '重试成功后条目应删掉');
+      assert.strictEqual(n, 2, '重试应只发一次（沿用原 clientId，不造新条目）');
+      assert.strictEqual(await ob.retry(e.clientId), false, '没有这条时 retry 应回 false');
+      ok('发件箱重试：dead 摘掉即重发，沿用原 clientId');
+    }
+    // 一键清空死信：只清 dead，待发不动。
+    {
+      const ob = mkOutbox(async () => { throw new ForumApiError('boom', 500); });
+      ob.enqueue({ kind: 'post', body: 'f1' });
+      ob.enqueue({ kind: 'post', body: 'f2' });
+      await ob.flush();
+      assert.strictEqual(ob.entries.filter((e) => e.dead).length, 2, '两条都应 dead');
+      ob.enqueue({ kind: 'post', body: 'f3' });
+      const cleared = ob.clearDead();
+      assert.strictEqual(cleared, 2, '应清掉 2 条死信');
+      assert.strictEqual(ob.entries.length, 1, '待发那条应留着');
+      assert.strictEqual(ob.entries[0].body, 'f3', '留下的应是待发那条');
+      ok('发件箱一键清空死信：只清 dead，待发不动');
+    }
+    // 条数上限 100：先清最旧死信，仍超再丢最旧待发。
+    {
+      assert.strictEqual(MAX_OUTBOX_ENTRIES, 100, '上限应为 100 条');
+      const ob = mkOutbox(async () => {});
+      for (let i = 0; i < 100; i++) ob.enqueue({ kind: 'post', body: 'dead-' + i });
+      ob.entries.forEach((e) => { e.dead = true; });
+      ob.enqueue({ kind: 'post', body: 'new-1' });
+      assert.strictEqual(ob.entries.length, 100, '超上限后仍应为 100 条');
+      assert.strictEqual(ob.entries.some((e) => e.body === 'dead-0'), false, '应先丢最旧的死信');
+      assert.strictEqual(ob.entries.some((e) => e.body === 'new-1'), true, '新条目应留着');
+      for (let i = 0; i < 101; i++) ob.enqueue({ kind: 'post', body: 'p-' + i });
+      assert.strictEqual(ob.entries.length, 100, '全待发时超上限也应卡在 100 条');
+      ok('发件箱上限 100：先清最旧死信、再丢最旧待发');
+    }
+  }
+  // 28c. @ 选择器纯逻辑（v0.3.20 (8)）：点号、扩展汉字；旧行为不变。
+  {
+    const m28 = require('../renderer/mention.js');
+    assert.strictEqual(m28.extractMentionQuery('hello @zhang.san', 16), 'zhang.san', '点号应在 @ 查询里');
+    assert.strictEqual(m28.extractMentionQuery('hi @\u3400abc', 8), '\u3400abc', '扩展汉字（Ext A）应在 @ 查询里');
+    assert.strictEqual(m28.extractMentionQuery('hi @\u9fff\u4e2d', 6), '\u9fff\u4e2d', '兼容段汉字应在 @ 查询里');
+    assert.strictEqual(m28.extractMentionQuery('hi @abc', 7), 'abc', '普通英文 @ 查询不变');
+    assert.strictEqual(m28.extractMentionQuery('hi @abc ', 8), null, '空格后 @ 查询应断开');
+    assert.strictEqual(m28.extractMentionQuery('no mention', 10), null, '无 @ 应回 null');
+    assert.deepStrictEqual(m28.mentionCandidates([{ name: 'a.b' }, { name: 'a-c' }, { name: 'x' }], 'a.'), [{ name: 'a.b' }], '候选应按带点子串过滤');
+    assert.strictEqual(m28.mentionCandidates([{ name: 'a' }, { name: 'b' }, { name: 'c' }, { name: 'd' }, { name: 'e' }, { name: 'f' }, { name: 'g' }, { name: 'h' }, { name: 'i' }], '').length, 8, '候选最多 8 个');
+    const applied = m28.applyMention('hi @zh', 6, 'zhang.san');
+    assert.strictEqual(applied.value, 'hi @zhang.san ', '选人后应换成 @全名 + 空格');
+    assert.strictEqual(applied.cursor, 14, '光标应在 @全名 + 空格之后');
+    ok('@ 选择器：点号/扩展汉字/兼容段可 @，旧行为不变');
+  }
+  // 28d. 地址配置（v0.3.20 E）：默认值新 het、环境变量 > 设置页 > 默认、
+  // resolver setFallback、Store 持久化、NodeManager 占位标记与换源。
+  {
+    const prev = process.env.CHIMERA_L2_RPC;
+    try {
+      delete process.env.CHIMERA_L2_RPC;
+      assert.strictEqual(resolveL2Rpc(), DEFAULT_L2_RPC, '未配时应走默认新 het');
+      assert.strictEqual(resolveL2Rpc('http://127.0.0.1:9545'), 'http://127.0.0.1:9545', '设置页存的地址应优先于默认');
+      process.env.CHIMERA_L2_RPC = 'http://127.0.0.1:9999';
+      assert.strictEqual(resolveL2Rpc('http://127.0.0.1:9545'), 'http://127.0.0.1:9999', '环境变量应优先于设置页');
+      process.env.CHIMERA_L2_RPC = '   ';
+      assert.strictEqual(resolveL2Rpc('http://127.0.0.1:9545'), 'http://127.0.0.1:9545', '环境变量配空应回落设置页');
+    } finally {
+      if (prev === undefined) delete process.env.CHIMERA_L2_RPC;
+      else process.env.CHIMERA_L2_RPC = prev;
+    }
+    assert.strictEqual(FALLBACK_BASE, 'http://100.101.240.65:8899', '论坛 fallback 默认应为新 het 8899');
+    const r28 = new ServerResolver({ primary: 'http://127.0.0.1:9', fallback: 'http://127.0.0.1:10' });
+    assert.strictEqual(r28.setFallback('http://127.0.0.1:11'), 'http://127.0.0.1:11', 'setFallback 应回新备地址');
+    assert.strictEqual(r28.getBase(), 'http://127.0.0.1:9', '主地址在用时改备地址不应切当前连接');
+    r28.current = r28.fallback;
+    r28.setFallback('http://127.0.0.1:12');
+    assert.strictEqual(r28.getBase(), 'http://127.0.0.1:12', '当前正走备地址时改备地址应一并切过去');
+    r28.stop();
+    const tmp28 = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-store-28-'));
+    try {
+      const st28 = new Store(path.join(tmp28, 'state.json'));
+      assert.deepStrictEqual(st28.state.endpoints, { l2Rpc: null, apiFallback: null }, '新 Store 地址配置默认应全 null');
+      assert.strictEqual(st28.state.updater.stagedVersion, null, '新 Store 暂存版本默认应为 null');
+      st28.update((s) => { s.endpoints.l2Rpc = 'http://127.0.0.1:9545'; s.endpoints.apiFallback = 'http://127.0.0.1:8899'; s.updater.stagedVersion = '0.3.21'; });
+      const st28b = new Store(path.join(tmp28, 'state.json'));
+      assert.strictEqual(st28b.state.endpoints.l2Rpc, 'http://127.0.0.1:9545', 'L2 地址应持久化');
+      assert.strictEqual(st28b.state.endpoints.apiFallback, 'http://127.0.0.1:8899', '备用地址应持久化');
+      assert.strictEqual(st28b.state.updater.stagedVersion, '0.3.21', '暂存版本应持久化');
+      fs.writeFileSync(path.join(tmp28, 'old.json'), JSON.stringify({ version: 1 }));
+      const st28c = new Store(path.join(tmp28, 'old.json'));
+      assert.deepStrictEqual(st28c.state.endpoints, { l2Rpc: null, apiFallback: null }, '老 state 文件缺 endpoints 时应补默认值');
+      ok('地址配置：默认值/优先级/setFallback/Store 持久化全过');
+    } finally {
+      fs.rmSync(tmp28, { recursive: true, force: true });
+    }
+    // NodeManager：默认源即占位源；换源后占位标记消失；日志文件轮转。
+    const tmp28n = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-node-28-'));
+    try {
+      delete process.env.CHIMERA_L2_RPC;
+      const nm28 = new NodeManager({ nodeDir: path.join(tmp28n, 'node'), apiBase: 'http://127.0.0.1:9', config: { enabled: false, port: 0, seeds: [] }, onLog: () => {} });
+      assert.strictEqual(nm28.getL2Rpc(), DEFAULT_L2_RPC, '未配时节点应用默认新 het');
+      assert.strictEqual(nm28.status().l2Placeholder, true, '默认源应标占位源');
+      assert.strictEqual(nm28.status().l2Rpc, DEFAULT_L2_RPC, 'status 应带当前 L2 地址');
+      nm28.setL2Rpc('http://127.0.0.1:9545');
+      assert.strictEqual(nm28.getL2Rpc(), 'http://127.0.0.1:9545', 'setL2Rpc 应换地址');
+      assert.strictEqual(nm28.status().l2Placeholder, false, '换源后不应再标占位源');
+      // 日志轮转：先写 600 行 × 600 字符（约 360KB），再记 50 行触发一次检查。
+      const logFile = path.join(tmp28n, 'node', 'node.log');
+      fs.mkdirSync(path.join(tmp28n, 'node'), { recursive: true });
+      fs.writeFileSync(logFile, Array.from({ length: 600 }, () => 'x'.repeat(600)).join('\n') + '\n');
+      for (let i = 0; i < 50; i++) nm28.log('probe-' + i);
+      const kept = fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean);
+      assert.ok(kept.length <= 500, `日志轮转后应只留末 500 行，实得 ${kept.length}`);
+      ok('节点地址与日志：占位标记/换源/文件轮转全过');
+    } finally {
+      fs.rmSync(tmp28n, { recursive: true, force: true });
+      if (prev === undefined) delete process.env.CHIMERA_L2_RPC;
+      else process.env.CHIMERA_L2_RPC = prev;
+    }
+  }
+  // 28e. 渲染层纯函数（v0.3.20）：错误码映射、举报/申诉持久化、草稿清理、L2 头文案。
+  {
+    const tr28 = require('../renderer/translate.js');
+    tr28.setViewerLang('zh');
+    const ui28 = (k) => tr28.ui(k);
+    const uiFmt28 = (...a) => tr28.uiFmt(...a);
+    const rendererSrc28 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    const extractFn28 = (name) => {
+      const m = rendererSrc28.match(new RegExp(`(?:async )?function ${name}\\([\\s\\S]*?\\n\\}`));
+      assert.ok(m, `renderer.js 应包含 ${name}`);
+      return m[0];
+    };
+    const errText28 = new Function('ui', 'uiFmt', `${extractFn28('errText')}; return errText;`)(ui28, uiFmt28);
+    const reportErrText = new Function('ui', 'errText', `${extractFn28('reportErrText')}; return reportErrText;`)(ui28, errText28);
+    assert.strictEqual(reportErrText(new Error('HTTP_400: reason must be 1..500'), false), '理由须为 1–500 字，请检查后重试', '400 应翻字典');
+    assert.strictEqual(reportErrText(new Error('HTTP_409: pending'), false), '该内容已有待处理举报', '举报 409 应翻字典');
+    assert.strictEqual(reportErrText(new Error('HTTP_409: not removed'), true), '该举报已不在可申诉状态，或申诉次数已达 3 次上限', '申诉 409 应翻另一条字典');
+    assert.strictEqual(reportErrText(new Error('HTTP_429: limit'), false), '今天举报已达 10 条上限，请明天再试', '429 应翻字典');
+    assert.strictEqual(reportErrText(new Error('boom'), false), 'boom', '无状态头时应回服务端原话');
+    assert.strictEqual(reportErrText(new Error('ERR_NEED_LOGIN'), false), '请先登录人类账号', 'ERR 码仍走 errText');
+    const draftStorage28 = new Function(`${extractFn28('draftStorage')}; return draftStorage;`)();
+    const reportStorageKey = new Function(`${extractFn28('reportStorageKey')}; return reportStorageKey;`)();
+    const markReported = new Function('draftStorage', 'reportStorageKey', `${extractFn28('markReported')}; return markReported;`)(draftStorage28, reportStorageKey);
+    const isReported = new Function('draftStorage', 'reportStorageKey', `${extractFn28('isReported')}; return isReported;`)(draftStorage28, reportStorageKey);
+    const appealStorageKey = new Function(`${extractFn28('appealStorageKey')}; return appealStorageKey;`)();
+    const markAppealed = new Function('draftStorage', 'appealStorageKey', `${extractFn28('markAppealed')}; return markAppealed;`)(draftStorage28, appealStorageKey);
+    const appealCountStored = new Function('draftStorage', 'appealStorageKey', `${extractFn28('appealCountStored')}; return appealCountStored;`)(draftStorage28, appealStorageKey);
+    const clearAllDrafts = new Function('draftStorage', `${extractFn28('clearAllDrafts')}; return clearAllDrafts;`)(draftStorage28);
+    const fakeLS28 = {
+      _m: new Map(),
+      getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
+      setItem(k, v) { this._m.set(k, String(v)); },
+      removeItem(k) { this._m.delete(k); },
+      key(i) { const ks = [...this._m.keys()]; return i < ks.length ? ks[i] : null; },
+      get length() { return this._m.size; },
+    };
+    const fakeWin28 = { localStorage: fakeLS28 };
+    assert.strictEqual(isReported('post', 'p1', fakeWin28), false, '没举报过应为 false');
+    markReported('post', 'p1', fakeWin28);
+    assert.strictEqual(isReported('post', 'p1', fakeWin28), true, '举报后应持久化为 true');
+    assert.strictEqual(isReported('message', 'p1', fakeWin28), false, '类型不同不应串');
+    assert.strictEqual(appealCountStored('r1', fakeWin28), 0, '没申诉过次数应为 0');
+    markAppealed('r1', 2, fakeWin28);
+    assert.strictEqual(appealCountStored('r1', fakeWin28), 2, '申诉次数应持久化');
+    fakeLS28.setItem('chimera_draft:conv:group:g1', 'hi');
+    fakeLS28.setItem('chimera_draft:team:com-1', 'hello');
+    fakeLS28.setItem('other-key', 'x');
+    assert.strictEqual(clearAllDrafts(fakeWin28), 2, '应清掉 2 条草稿');
+    assert.strictEqual(fakeLS28.getItem('other-key'), 'x', '非草稿键不应动');
+    assert.strictEqual(fakeLS28.getItem('chimera_draft:conv:group:g1'), null, '草稿键应清掉');
+    const l2HeadText = new Function('ui', `${extractFn28('l2HeadText')}; return l2HeadText;`)(ui28);
+    assert.strictEqual(l2HeadText({ l2Head: null }), 'L2 链头不可达', '无头时应报不可达');
+    assert.ok(l2HeadText({ l2Head: { height: 277 }, l2Syncing: false, l2Placeholder: true }).includes('277'), '占位源应显示块高');
+    assert.ok(l2HeadText({ l2Head: { height: 277 }, l2Syncing: false, l2Placeholder: true }).includes('同步中'), '占位源应标同步中/落后');
+    assert.ok(l2HeadText({ l2Head: { height: 100 }, l2Syncing: true, l2Placeholder: false }).includes('同步中'), '实测同步中应标落后');
+    assert.strictEqual(l2HeadText({ l2Head: { height: 553515 }, l2Syncing: false, l2Placeholder: false }), 'L2 高度 553515', '健康源应只显示块高、不标落后');
+    ok('渲染纯函数：错误码映射/举报申诉持久化/草稿清理/L2 头文案全过');
+  }
+  // 28f. 接线（源码级）：三层 + 设置页写操作 + 小项。
+  {
+    const clientSrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'forumClient.js'), 'utf8');
+    const mainSrc28 = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+    const rendererSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    const indexHtml28 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    assert.ok(clientSrc.includes('appealReport(token, reportId, note)'), 'forumClient 应有 appealReport');
+    assert.ok(clientSrc.includes("return this.request(`/api/reports/${encodeURIComponent(reportId)}/appeal`"), 'appealReport 应 POST /api/reports/:id/appeal');
+    assert.ok(clientSrc.includes('body: { note }'), '申诉 body 字段应是 note（不是 reason）');
+    assert.ok(clientSrc.includes('getReport(token, reportId)'), 'forumClient 应有 getReport');
+    assert.ok(mainSrc28.includes("apiHandle('api:appeal-report'"), 'main 应注册 api:appeal-report');
+    assert.ok(mainSrc28.includes('client.appealReport(sessionToken(), reportId, note)'), '申诉应走人类会话 Bearer');
+    assert.ok(mainSrc28.includes("apiHandle('api:get-report'"), 'main 应注册 api:get-report');
+    assert.ok(mainSrc28.includes("apiHandle('api:change-password'"), 'main 应注册 api:change-password');
+    assert.ok(mainSrc28.includes('client.changePassword(sessionToken(), currentPassword, newPassword)'), '改密码应走人类会话 Bearer');
+    assert.ok(mainSrc28.includes("apiHandle('api:outbox-retry'"), 'main 应注册 api:outbox-retry');
+    assert.ok(mainSrc28.includes('outbox.retry(clientId)'), '重试应调 outbox.retry');
+    assert.ok(mainSrc28.includes("apiHandle('api:outbox-clear-dead'"), 'main 应注册 api:outbox-clear-dead');
+    assert.ok(mainSrc28.includes('outbox.clearDead()'), '清空死信应调 outbox.clearDead');
+    assert.ok(mainSrc28.includes("ipcMain.handle('settings:endpoints'"), 'main 应注册 settings:endpoints');
+    assert.ok(mainSrc28.includes("ipcMain.handle('settings:set-endpoints'"), 'main 应注册 settings:set-endpoints');
+    assert.ok(mainSrc28.includes("ipcMain.handle('api:update-staged'"), 'main 应注册 api:update-staged');
+    assert.ok(mainSrc28.includes("ipcMain.handle('node:activate', guardApi("), 'node:activate 应包 guardApi（401 走 session:expired）');
+    assert.ok(mainSrc28.includes("sendToRenderer('sse:gap'"), 'main 应把 gap 转发给渲染进程');
+    assert.ok(mainSrc28.includes('D 首次水位'), 'main 通知接口应有首次水位播种');
+    assert.ok(preloadSrc.includes("appealReport: (reportId, note) => ipcRenderer.invoke('api:appeal-report'"), 'preload 应暴露 appealReport');
+    assert.ok(preloadSrc.includes("getReport: (reportId) => ipcRenderer.invoke('api:get-report'"), 'preload 应暴露 getReport');
+    assert.ok(preloadSrc.includes("changePassword: (currentPassword, newPassword) => ipcRenderer.invoke('api:change-password'"), 'preload 应暴露 changePassword');
+    assert.ok(preloadSrc.includes("getEndpoints: () => ipcRenderer.invoke('settings:endpoints'"), 'preload 应暴露 getEndpoints');
+    assert.ok(preloadSrc.includes("setEndpoints: (endpoints) => ipcRenderer.invoke('settings:set-endpoints'"), 'preload 应暴露 setEndpoints');
+    assert.ok(preloadSrc.includes("updateStaged: () => ipcRenderer.invoke('api:update-staged'"), 'preload 应暴露 updateStaged');
+    assert.ok(preloadSrc.includes("outboxRetry: (clientId) => ipcRenderer.invoke('api:outbox-retry'"), 'preload 应暴露 outboxRetry');
+    assert.ok(preloadSrc.includes("outboxClearDead: () => ipcRenderer.invoke('api:outbox-clear-dead'"), 'preload 应暴露 outboxClearDead');
+    assert.ok(preloadSrc.includes('onSseGap: (fn)'), 'preload 应暴露 onSseGap');
+    assert.ok(rendererSrc.includes("window.chimera.api.appealReport(reportId, note)"), '帖子申诉应调 appealReport');
+    assert.ok(rendererSrc.includes("window.chimera.api.getReport(reportId)"), '申诉前应先查 can_appeal');
+    assert.ok(rendererSrc.includes("data-action=\"appeal-post\""), '帖子卡片应有申诉按钮');
+    assert.ok(rendererSrc.includes("data-action=\"appeal-message\""), '消息行应有申诉按钮');
+    assert.ok(rendererSrc.includes("'report-post', 'appeal-post'"), '团队讨论委托白名单应含 appeal-post');
+    assert.ok(rendererSrc.includes("window.chimera.api.changePassword(cur, nw)"), '设置页改密码应调 changePassword');
+    assert.ok(rendererSrc.includes("window.chimera.api.workspaceUnlink(id)"), '设置页解绑应调 workspaceUnlink');
+    assert.ok(rendererSrc.includes("window.chimera.api.setEndpoints({ l2Rpc, apiFallback })"), '设置页保存地址应调 setEndpoints');
+    assert.ok(rendererSrc.includes("watchMentionTyping('newPostBody', 'teamMentionPicker')"), '团队讨论编辑器应接 @ 选择器');
+    assert.ok(rendererSrc.includes("saveDraft('team:' + state.community.id"), '团队讨论应按 team:<id> 存草稿');
+    assert.ok(rendererSrc.includes('captureCommunityInputs()'), 'renderCommunity 重建前应捕获正在输入的文字');
+    assert.ok(rendererSrc.includes('restoreCommunityInputs(savedInputs)'), 'renderCommunity 重建后应恢复正在输入的文字');
+    assert.ok(rendererSrc.includes("data-mention-retry"), '@ 选择器加载失败应给重试');
+    assert.ok(rendererSrc.includes("setAttribute('role', 'listbox')"), '@ 选择器应有 listbox ARIA');
+    assert.ok(rendererSrc.includes('aria-activedescendant'), '@ 选择器应有 aria-activedescendant');
+    assert.ok(rendererSrc.includes('trimFeedDom()'), '帖子列表应设 DOM 上限并裁剪');
+    assert.ok(rendererSrc.includes('NODE_LOG_MAX_LINES'), '节点日志面板应设 DOM 行上限');
+    assert.ok(rendererSrc.includes('window.chimera.onSseGap('), '渲染进程应接 sse:gap 增量拉取');
+    assert.ok(rendererSrc.includes('saveOpenDrafts()'), '会话过期前应先刷草稿防丢');
+    assert.ok(rendererSrc.includes('l2HeadText(st)'), '节点面板 L2 头应走 l2HeadText（落后标注）');
+    assert.ok(rendererSrc.includes('clearAllDrafts()'), '设置页应有清理草稿入口');
+    const syncStart = rendererSrc.indexOf('function syncChrome()');
+    let syncEnd = -1; let syncDepth = 0;
+    for (let i = rendererSrc.indexOf('{', syncStart); i < rendererSrc.length; i++) {
+      if (rendererSrc[i] === '{') syncDepth += 1;
+      else if (rendererSrc[i] === '}') { syncDepth -= 1; if (syncDepth === 0) { syncEnd = i + 1; break; } }
+    }
+    assert.ok(syncEnd > syncStart, '应能取到 syncChrome 函数体');
+    assert.ok(rendererSrc.slice(syncStart, syncEnd).includes('refreshNodePanel();'), 'syncChrome 应调一次 refreshNodePanel（P2）');
+    assert.ok(indexHtml28.includes('v0.3.20'), '侧栏版本脚应为 v0.3.20');
+    assert.ok(indexHtml28.includes('id="notifErr"'), '通知页应有失败提示位（拉取失败保留旧列表）');
+    ok('接线：申诉三层 + 设置页写操作 + 团队草稿/@ + 小项源码级全过');
+  }
+  // 28g. 字典：新增文案中英文齐全（key 集已由 §27b 全量比对兜底，这里抽查新键）。
+  {
+    const tr28g = require('../renderer/translate.js');
+    for (const [k, zh, en] of [
+      ['appeal.appeal', '申诉', 'Appeal'],
+      ['appeal.confirm', '提交申诉', 'Submit appeal'],
+      ['appeal.count', '已申诉 %s/3 次', 'Appealed %s/3'],
+      ['report.err409Appeal', '该举报已不在可申诉状态，或申诉次数已达 3 次上限', 'This report can no longer be appealed, or the 3-appeal limit is reached'],
+      ['report.err429', '今天举报已达 10 条上限，请明天再试', 'Daily report limit (10) reached, please try tomorrow'],
+      ['settings.changePassBtn', '修改密码', 'Change password'],
+      ['settings.endpointsSave', '保存地址', 'Save addresses'],
+      ['settings.clearDrafts', '清理全部草稿', 'Clear all drafts'],
+      ['outbox.retry', '重试', 'Retry'],
+      ['outbox.clearDead', '清空死信', 'Clear failed'],
+      ['node.l2Lagging', '（同步中，大幅落后，仅供参考）', ' (syncing, far behind, reference only)'],
+      ['notif.verbReply', '回复了你', 'replied to you'],
+      ['mention.loadFail', '账号列表加载失败，点击重试', 'Failed to load accounts, click to retry'],
+      ['err.endpointBadUrl', '地址须以 http:// 或 https:// 开头', 'Address must start with http:// or https://'],
+    ]) {
+      assert.strictEqual(tr28g._uiStrings.zh[k], zh, `${k} 中文应为 ${zh}`);
+      assert.strictEqual(tr28g._uiStrings.en[k], en, `${k} 英文应为 ${en}`);
+    }
+    ok('字典：v0.3.20 新增文案中英文齐全');
   }
 
   console.log(`\nPASS: ${passed} 项全过`);
