@@ -861,6 +861,11 @@ async function openConv(kind, id) {
     ? (state.groups.find((g) => g.id === id)?.name || id)
     : id;
   state.open = { kind, id, name };
+  // 私聊里没有 @ 对象：隐藏 ＠ 按钮，打 @ 也不出选择器（2026-12-02 Kelly 报的 bug）。
+  // 群聊恢复显示；切会话时若选择器开着，先关掉，免得群里的选择器带到私聊。
+  const mentionBtn = $('chatMentionBtn');
+  if (mentionBtn) mentionBtn.style.display = kind === 'dm' ? 'none' : '';
+  if (kind === 'dm') closeMentionPickers();
   $('chatInput').value = loadDraft(draftKeyForOpen()); // 草稿跨重启恢复（v0.3.15）
   state.lastTs = null;
   state.renderedIds = new Set();
@@ -1211,6 +1216,8 @@ async function reloadMentionAccounts() {
 function openMentionPicker(pickerId, inputId, query, fromTyping) {
   const box = $(pickerId);
   if (!box) return;
+  // 私聊里没有 @ 对象：聊天选择器在私聊会话中一律不开（按钮已隐藏，这里防打 @ 触发）。
+  if (pickerId === 'chatMentionPicker' && state.open && state.open.kind === 'dm') return;
   mentionState = { pickerId, inputId, query: query || '', activeIdx: 0, items: [], fromTyping: !!fromTyping };
   box.innerHTML = '<input class="mp-search" placeholder="' + esc(ui('mention.searchPh')) + '" value="' + esc(mentionState.query) + '" autocomplete="off"><div class="mp-list"></div>';
   box.classList.add('open');
