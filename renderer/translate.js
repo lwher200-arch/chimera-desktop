@@ -1124,6 +1124,23 @@
     return segs;
   }
 
+  // 拼回补空格（2026-12-03 空格问题）：原文中文里 CJK 与数字之间本无空格，
+  // 逐段直拼会把英文译文挤成 continuously3inspections。目标为拉丁文字时，
+  // 段边界处补一个空格，当且仅当：下一段以字母/数字开头，且上一段以字母/
+  // 数字或句末标点（.,;:!?）结尾。目标为中文（及日韩）时不补，中文不以空
+  // 格分词。只看边界两侧字符，标识（L2、v0.3.22、seq=1、2026-12-02）各自
+  // 成段、内部不动；已有空白、连字符、括号等边界不补、不多补。
+  function joinTranslatedParts(parts, target) {
+    if (target !== 'en') return parts.join('');
+    var out = '';
+    parts.forEach(function (p) {
+      if (out && /^[A-Za-z0-9]/.test(p) &&
+          (/[A-Za-z0-9]$/.test(out) || /[.,;:!?]$/.test(out))) out += ' ';
+      out += p;
+    });
+    return out;
+  }
+
   // 生成翻译占位 HTML。散文过短、与观看者同语言、或源语言无法判定时返回 ''（不译）。
   function placeholder(text) {
     var prose = proseOf(text);
@@ -1395,8 +1412,9 @@
           scheduleRateLimitRetry(job, target);
           return;
         }
-        var out = outParts.join('');
-        if (out === text) {
+        // 拼回先按原文直拼判回显（回显判定不受补空格影响），真译出才补空格。
+        var outRaw = outParts.join('');
+        if (outRaw === text) {
           if (allSame) {
             // 各段服务端都判同语言：静默只显示原文（旧行为）
             renderSame(job, target);
@@ -1408,6 +1426,7 @@
           }
           return;
         }
+        var out = joinTranslatedParts(outParts, target);
         delete retries[job.id];
         cacheSet(text + '\n' + target, out);
         renderJob(job, text, out, target);
@@ -1491,6 +1510,7 @@
     detectLang: detectLang,
     proseOf: proseOf,
     splitMixedSegments: splitMixedSegments,
+    joinTranslatedParts: joinTranslatedParts,
     placeholder: placeholder,
     observeTranslations: observeTranslations,
     observeNameTranslations: observeNameTranslations,
