@@ -11,6 +11,7 @@
  */
 (function (root) {
   var BATCH_MAX = 10; // 网页版 2026-11-22：20 条一批要等最慢的上游，改小后首批更快出
+  var SEG_BATCH_MAX = 20; // 分段后一批最多段数：与服务端 /api/translate/batch 上限一致
   var MAX_IN_FLIGHT = 2; // 最多两批并行，首屏多批不再严格串行等
   var FLUSH_MS = 250;
   var QUEUE_TRIGGER = 10;
@@ -1078,6 +1079,51 @@
       .replace(/\s+/g, ' ').trim();
   }
 
+  // CJK（含全角标点）判定：与 detectLang 的 CJK 档同口径。
+  var CJK_RUN_RE = /[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff\uac00-\ud7a3\uff01-\uff5e\u3000-\u303f]/;
+
+  // 混合语言保护（2026-12-02 Kelly 翻译问题）：整段混合文本直送上游翻译记忆时，
+  // 引擎会“重译”其中已是目标语言的片段（[分叉告警] → [分叉兄弟]，服务端缓存
+  // 里 11-23、12-02 各有多次），且结果随 TM 模糊匹配每次不同；单发技术词无
+  // 上下文更会翻错（batcher → 配料机）。只把源语言的散文片段送译，已是目标
+  // 语言的片段与技术标识（单 token、路径、编号）原样保留，分段拼回。
+  // 一段可译当且仅当：段语言等于整段源语言，且（CJK 段直接可译；非 CJK 段
+  // 去空白后含至少两个纯字母词——短语才译，单个标识不译）。
+  function splitMixedSegments(text, target) {
+    var s = String(text || '');
+    var src = detectLang(s);
+    if (!s || src === 'unknown' || src === target) return [{ text: s, translate: false }];
+    var segs = [];
+    var i = 0;
+    while (i < s.length) {
+      var isCjk = CJK_RUN_RE.test(s[i]);
+      var j = i + 1;
+      while (j < s.length && CJK_RUN_RE.test(s[j]) === isCjk) j++;
+      var run = s.slice(i, j);
+      var translatable = false;
+      if (detectLang(run) === src) {
+        if (isCjk) translatable = true;
+        else {
+          var words = run.trim().split(/\s+/).filter(function (t) {
+            return /^[A-Za-z]+(?:['’\-][A-Za-z]+)*[.,:;!?]?$/.test(t);
+          });
+          if (words.length >= 2) translatable = true;
+        }
+      }
+      if (translatable) {
+        // 可译段去掉首尾空白再送译，空白另成一段原样保留——拼回不断词、不丢空格。
+        var m = /^(\s*)([\s\S]*?)(\s*)$/.exec(run);
+        if (m[1]) segs.push({ text: m[1], translate: false });
+        segs.push({ text: m[2], translate: true });
+        if (m[3]) segs.push({ text: m[3], translate: false });
+      } else {
+        segs.push({ text: run, translate: false });
+      }
+      i = j;
+    }
+    return segs;
+  }
+
   // 生成翻译占位 HTML。散文过短、与观看者同语言、或源语言无法判定时返回 ''（不译）。
   function placeholder(text) {
     var prose = proseOf(text);
@@ -1275,15 +1321,51 @@
       if (queue.length) flush();
       return;
     }
+    // 分段再送批：混合文本只把源语言散文段送上游（见 splitMixedSegments），
+    // 已是目标语言的段与技术标识不送；段结果拼回整段译文。段数超服务端
+    // 每批 20 条时整 job 顺延到下一批，不拆半送；单个 job 可译段超 20
+    // 时退回整段直送（旧行为），不死循环。
+    var segJobs = [];
+    var flatItems = [];
+    var deferred = [];
+    todo.forEach(function (job) {
+      var text = texts[job.id];
+      var segs = splitMixedSegments(text, target);
+      var nTrans = 0;
+      segs.forEach(function (sg) { if (sg.translate) nTrans++; });
+      if (nTrans === 0) {
+        // 无可译段：等同同语言，静默只显示原文
+        delete queuedIds[job.id];
+        renderSame(job, target);
+        delete texts[job.id];
+        return;
+      }
+      if (nTrans > SEG_BATCH_MAX) {
+        if (flatItems.length > 0) { deferred.push(job); return; }
+        segJobs.push({ job: job, segs: [{ text: text, translate: true }], trans: [{ seg: 0, flat: 0 }] });
+        flatItems.push({ text: text });
+        return;
+      }
+      if (flatItems.length + nTrans > SEG_BATCH_MAX) { deferred.push(job); return; }
+      var trans = [];
+      segs.forEach(function (seg, si) {
+        if (!seg.translate) return;
+        trans.push({ seg: si, flat: flatItems.length });
+        flatItems.push({ text: seg.text });
+      });
+      segJobs.push({ job: job, segs: segs, trans: trans });
+    });
+    if (deferred.length) queue.unshift.apply(queue, deferred);
+    if (!segJobs.length) { if (queue.length) flush(); return; }
     inFlight++;
     var promise;
     try {
-      promise = batchFn(todo.map(function (job) { return { text: texts[job.id] }; }), target);
+      promise = batchFn(flatItems, target);
     } catch (err) {
       inFlight--;
-      todo.forEach(function (job) {
-        delete queuedIds[job.id];
-        renderFail(job, target);
+      segJobs.forEach(function (sj) {
+        delete queuedIds[sj.job.id];
+        renderFail(sj.job, target);
       });
       if (queue.length) flush();
       return;
@@ -1291,42 +1373,51 @@
     Promise.resolve(promise).then(function (res) {
       inFlight--;
       var results = Array.isArray(res) ? res : [];
-      todo.forEach(function (job, i) {
-        var r = results[i] || { error: 'translation failed' };
+      segJobs.forEach(function (sj) {
+        var job = sj.job;
         var text = texts[job.id];
         delete queuedIds[job.id];
-        if (r.translated) {
-          delete retries[job.id];
-          if (r.same) {
-            // 同语言：不需要翻译，静默只显示原文（名字类只记已完成，不删元素）
+        var outParts = sj.segs.map(function (sg) { return sg.text; });
+        var rateLimited = false;
+        var allSame = sj.trans.length > 0;
+        sj.trans.forEach(function (t) {
+          var r = results[t.flat] || { error: 'translation failed' };
+          var segText = sj.segs[t.seg].text;
+          if (r.translated && r.translated !== segText) {
+            outParts[t.seg] = r.translated;
+            allSame = false;
+          } else if (r.error === 'rate_limited') rateLimited = true;
+          else if (!r.same) allSame = false;
+          // 段失败/回显/不明：该段留原文，不拖垮整段（整段回显才走重试）
+        });
+        if (rateLimited) {
+          // 段撞节流：整 job 自动延迟重试（65 秒，最多 2 次，之后留重试按钮）
+          scheduleRateLimitRetry(job, target);
+          return;
+        }
+        var out = outParts.join('');
+        if (out === text) {
+          if (allSame) {
+            // 各段服务端都判同语言：静默只显示原文（旧行为）
             renderSame(job, target);
-            // 名字类 same 也进缓存（原文即译文）：下次名字 pass 再入队时走缓存命中，
-            // 不再调接口。正文框不缓存——缓存会把“应静默删框”变成无意义的切换框。
             if (job.kind === 'name') cacheSet(text + '\n' + target, text);
             delete texts[job.id];
-          } else if (r.translated === text) {
-            // 服务端漏网的回显：不渲染、不缓存，走重试（名字类无重试按钮，记已完成）
-            renderFail(job, target);
           } else {
-            cacheSet(text + '\n' + target, r.translated);
-            renderJob(job, text, r.translated, target);
-            delete texts[job.id];
+            // 全段回显：不渲染、不缓存，走重试（名字类无重试按钮，记已完成）
+            renderFail(job, target);
           }
-        } else if (r.error === 'source language unclear' || r.error === 'text must be 1..5000 chars') {
-          delete retries[job.id];
-          renderSame(job, target); // 无法判定/不合法：静默只显示原文
-          delete texts[job.id];
-        } else if (r.error === 'rate_limited') {
-          // 节流：自动延迟重试，不用用户点按钮；重试最多 2 次，之后留重试按钮。
-          scheduleRateLimitRetry(job, target);
-        } else {
-          renderFail(job, target); // 429 / 上游失败：留原文+重试按钮，文本保留
+          return;
         }
+        delete retries[job.id];
+        cacheSet(text + '\n' + target, out);
+        renderJob(job, text, out, target);
+        delete texts[job.id];
       });
       if (queue.length) flush();
     }).catch(function (err) {
       inFlight--;
-      todo.forEach(function (job) {
+      segJobs.forEach(function (sj) {
+        var job = sj.job;
         delete queuedIds[job.id];
         // 整批抛错：429（服务端 HTTP 429）按节流走 65 秒自动重试；
         // 网络失败等其他错留重试按钮，文本保留。401 走主进程的登出
@@ -1399,6 +1490,7 @@
     _uiStrings: UI_STRINGS,
     detectLang: detectLang,
     proseOf: proseOf,
+    splitMixedSegments: splitMixedSegments,
     placeholder: placeholder,
     observeTranslations: observeTranslations,
     observeNameTranslations: observeNameTranslations,
