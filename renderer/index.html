@@ -116,10 +116,13 @@
             <div id="chatOutboxLine" class="outbox-line hidden"></div>
             <div id="chatMentionPicker" class="mention-picker"></div>
             <div id="chatInputRow" class="input-row hidden">
-              <input id="chatInput" type="text" placeholder="发消息…（粘贴图片可直接发图）" autocomplete="off" data-i18n-ph="chat.sendPh">
-              <button id="chatImageBtn" class="btn" title="发图片" data-i18n="chat.image" data-i18n-title="chat.imageTitle">🖼 图片</button>
-              <button id="chatMentionBtn" class="btn" title="提到人" data-i18n-title="mention.buttonTitle">＠</button>
-              <button id="chatSendBtn" class="btn primary" data-i18n="chat.send">发送</button>
+              <div class="input-pill">
+                <input id="chatInput" type="text" placeholder="发消息…（粘贴图片可直接发图）" autocomplete="off" data-i18n-ph="chat.sendPh">
+                <button id="chatMentionBtn" class="icon-btn" type="button" title="提到人" data-i18n-title="mention.buttonTitle">＠</button>
+                <button id="chatImageBtn" class="icon-btn" type="button" title="发图片" data-i18n-title="chat.imageTitle">🖼</button>
+                <button id="chatAttachBtn" class="icon-btn" type="button" data-i18n-title="upload.attach" aria-label="图片/文件">＋</button>
+              </div>
+              <button id="chatSendBtn" class="send-btn" type="button" data-i18n-title="chat.send" aria-label="发送">↑</button>
             </div>
           </main>
         </div>
