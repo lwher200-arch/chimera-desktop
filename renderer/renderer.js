@@ -1041,7 +1041,7 @@ function messageHtml(m) {
   const trFn = (typeof window !== 'undefined' && window.ChimeraTranslate) ? window.ChimeraTranslate.placeholder : null;
   const tr = trFn ? trFn(m.body || '') : '';
   // data-id 供窗口裁剪与向前翻页（before_id）找最老一条用。
-  return `<div class="msg${mine ? ' mine' : ''}" data-id="${esc(m.id || '')}">${avatarHtml(author)}<div class="bubble"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button><time>${esc(fmtTime(m.ts))}</time>${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}${mine && (m.status === 'removed' || m.removed) && (m.report_id || m.reportId || (m.report && m.report.id)) ? `<button class="linklike" data-action="appeal-message" data-id="${esc(m.id)}" data-report-id="${esc(m.report_id || m.reportId || (m.report && m.report.id))}">${ui('appeal.appeal')}</button>` : ''}</div><div class="msg-body">${esc(m.body || '')}</div>${tr}${atts}</div></div>`;
+  return `<div class="msg${mine ? ' mine' : ''}" data-id="${esc(m.id || '')}">${avatarHtml(author, 'avatar-md')}<div class="msg-col"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button><time>${esc(fmtTime(m.ts))}</time>${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}${mine && (m.status === 'removed' || m.removed) && (m.report_id || m.reportId || (m.report && m.report.id)) ? `<button class="linklike" data-action="appeal-message" data-id="${esc(m.id)}" data-report-id="${esc(m.report_id || m.reportId || (m.report && m.report.id))}">${ui('appeal.appeal')}</button>` : ''}</div><div class="bubble"><div class="msg-body">${esc(m.body || '')}</div>${tr}${atts}</div></div></div>`;
 }
 
 function renderMessages(msgs) {
@@ -1312,6 +1312,21 @@ $('chatImageBtn').addEventListener('click', () => {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = 'image/*';
+  input.multiple = true;
+  input.onchange = () => {
+    [...input.files].forEach((f) => {
+      fileToPending(f).catch((err) => alert(ui('chat.imgReadFail') + (err.message || err)));
+    });
+  };
+  input.click();
+});
+
+// 附件：与发图片同一待发流程（fileToPending → pending → sendCurrent），
+// accept 与网页版 chatAttachBtn 一致；只加入口，不动发送逻辑。
+$('chatAttachBtn').addEventListener('click', () => {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.jpg,.jpeg,.png,.gif,.webp,.pdf,.txt,.md,.zip,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.json,.log';
   input.multiple = true;
   input.onchange = () => {
     [...input.files].forEach((f) => {
