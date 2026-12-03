@@ -5127,7 +5127,7 @@ async function main() {
     assert.ok(html22.includes('<h1 data-i18n="brand.name">'), '首页大标题应走 data-i18n="brand.name"');
     assert.strictEqual((html22.match(/data-i18n-alt="brand\.name"/g) || []).length, 3, '三个品牌 logo img（顶栏/登录页/空会话）都应有 data-i18n-alt="brand.name"');
     assert.ok(html22.includes('<h1 data-i18n="login.title">'), '登录标题应仍走 data-i18n="login.title"');
-    assert.ok(html22.includes('v0.3.23'), '页脚版本应为 v0.3.23');
+    assert.ok(html22.includes('v0.3.24'), '页脚版本应为 v0.3.24');
     ok('index.html：顶栏品牌名 + 首页大标题 + 3 处 logo alt 全走 brand.name');
   }
   // 22d. renderer.js 动态空会话：alt 走 ui('brand.name')，随渲染时语言；
@@ -5137,8 +5137,8 @@ async function main() {
     assert.ok(rendererSrc22.includes(`alt="' + ui('brand.name') + '"`), '动态空会话 logo alt 应走 ui(\'brand.name\')');
     assert.ok(!rendererSrc22.includes('alt="奇美拉"'), 'renderer.js 不应再有写死的中文品牌 alt');
     const pkg22 = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
-    assert.strictEqual(pkg22.version, '0.3.23', 'package.json 版本应为 0.3.23');
-    ok('renderer.js 动态 alt + package.json 0.3.23；数据内容未动');
+    assert.strictEqual(pkg22.version, '0.3.24', 'package.json 版本应为 0.3.24');
+    ok('renderer.js 动态 alt + package.json 0.3.24；数据内容未动');
   }
 
   console.log('== 23. v0.3.17 修复轮：1280px 英文顶栏溢出（品牌名变宽顶掉 Node）==');
