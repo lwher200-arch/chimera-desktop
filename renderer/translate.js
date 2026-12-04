@@ -557,6 +557,9 @@
       'node.uptimeMins': '%s 分 %s 秒',
       'node.uptimeSecs': '%s 秒',
       'common.listSep': '、',
+      'confirm.deletePost.title': '删除这条帖子？',
+      'confirm.deleteAnn.title': '删除这条公告？',
+      'confirm.delete.body': '删除后无法恢复，确定要继续吗？',
     },
     en: {
       'brand.name': 'Chimera',
@@ -1006,6 +1009,9 @@
       'node.uptimeMins': '%sm %ss',
       'node.uptimeSecs': '%ss',
       'common.listSep': ', ',
+      'confirm.deletePost.title': 'Delete this post?',
+      'confirm.deleteAnn.title': 'Delete this announcement?',
+      'confirm.delete.body': 'This cannot be undone. Are you sure?',
     },
   };
 

@@ -251,6 +251,20 @@
       </div>
     </div>
   </div>
+
+  <!-- 删除确认（v0.3.25）：此前点删除直接发请求、无确认，误触即删；
+       网页端原生 confirm 会冻住页面，故桌面端同样走应用内弹窗；
+       标题与正文由 confirmDeleteModal 打开时按当前语言填；
+       role=dialog + aria-modal，关闭后焦点返回触发按钮 -->
+  <div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+    <div class="modal-backdrop" id="confirmModalBackdrop"></div>
+    <div class="modal-card">
+      <h3 id="confirmModalTitle"></h3>
+      <p id="confirmModalBody" class="muted"></p>
+      <div class="form-row" style="justify-content:flex-end"><button class="btn ghost" id="confirmCancelBtn"></button>
+        <button class="btn danger" id="confirmSubmitBtn"></button></div>
+    </div>
+  </div>
 </div>
 <script src="theme.js"></script>
 <script src="translate.js"></script>
