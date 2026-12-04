@@ -2068,6 +2068,55 @@ function promptAppealNote() {
   return promptReasonModal({ titleKey: 'appeal.reasonPrompt', confirmKey: 'appeal.confirm' });
 }
 
+// 删除确认（v0.3.25；修：此前点删除直接发请求、无确认，误触即删；
+// 网页端原生 confirm 会冻住页面，故桌面端同样走应用内弹窗）：返回 Promise<boolean>；
+// 点“删除” resolve(true)，取消/点背景/Esc resolve(false)，不发请求。
+// 删帖与删公告共用同一弹窗，只换标题与正文；关闭后焦点返回触发按钮。
+// 默认焦点放取消键上：删除是破坏性操作，回车误触也不应直接删。
+function confirmDeleteModal(opts) {
+  return new Promise((resolve) => {
+    const modal = $('confirmModal');
+    const title = $('confirmModalTitle');
+    const body = $('confirmModalBody');
+    const submitBtn = $('confirmSubmitBtn');
+    const cancelBtn = $('confirmCancelBtn');
+    const backdrop = $('confirmModalBackdrop');
+    if (!modal || !title || !body || !submitBtn || !cancelBtn || !backdrop) { resolve(false); return; }
+    const prevFocus = (typeof document !== 'undefined' && document.activeElement) || null;
+    title.textContent = ui(opts.titleKey);
+    body.textContent = ui(opts.bodyKey);
+    submitBtn.textContent = ui('common.delete');
+    cancelBtn.textContent = ui('common.cancel');
+    modal.classList.remove('hidden');
+    cancelBtn.focus();
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      submitBtn.removeEventListener('click', onSubmit);
+      cancelBtn.removeEventListener('click', onCancel);
+      backdrop.removeEventListener('click', onCancel);
+      modal.removeEventListener('keydown', onKey);
+      modal.classList.add('hidden');
+      if (prevFocus && prevFocus.focus) { try { prevFocus.focus(); } catch { /* 焦点返回失败不挡流程 */ } }
+      resolve(value);
+    };
+    const onSubmit = () => finish(true);
+    const onCancel = () => finish(false);
+    const onKey = (e) => { if (e && e.key === 'Escape') finish(false); };
+    submitBtn.addEventListener('click', onSubmit);
+    cancelBtn.addEventListener('click', onCancel);
+    backdrop.addEventListener('click', onCancel);
+    modal.addEventListener('keydown', onKey);
+  });
+}
+function confirmDeletePost() {
+  return confirmDeleteModal({ titleKey: 'confirm.deletePost.title', bodyKey: 'confirm.delete.body' });
+}
+function confirmDeleteAnn() {
+  return confirmDeleteModal({ titleKey: 'confirm.deleteAnn.title', bodyKey: 'confirm.delete.body' });
+}
+
 // 帖子写操作共享处理器（v0.3.5）：点赞/回复/提交回复/取消回复/置顶/删帖/举报（v0.3.19）。
 // ctx = { render, load, findPost }：render 只重画本列表（保住输入框），
 // load 从服务端重拉（写完刷新）；服务端原话展示，不自己编理由。
@@ -2112,6 +2161,8 @@ async function handlePostAction(action, t, ctx) {
     return;
   }
   if (action === 'delete-post') {
+    const ok = await confirmDeletePost();
+    if (!ok) return;
     t.disabled = true;
     try { await window.chimera.api.deletePost(t.dataset.id); await ctx.load(); }
     catch (err) { setPostErr(t.dataset.id, err.message || err); }
@@ -2378,6 +2429,8 @@ $('communityBody').addEventListener('click', async (e) => {
       return;
     }
     if (action === 'delete-ann') {
+      const ok = await confirmDeleteAnn();
+      if (!ok) return;
       t.disabled = true;
       try {
         await window.chimera.api.deleteCommunityAnnouncement(c.id, t.dataset.id);
