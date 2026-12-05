@@ -40,44 +40,12 @@
   var batchFn = null; // (items, target) => Promise<results[]>
   var clickBound = false;
 
-  // ---------- 视口内翻译入队（v0.3.14） ----------
-  // 打开长历史时，旧做法把 up to 100 个占位瞬间全入队，首屏翻译与可见内容
-  // 抢带宽。改成只入队视口内的占位：IntersectionObserver 看到才入队，
-  // 滚动到才入队；不支持 IO 的环境（Node 测试）回落为立即入队。
-  // 名字类（observeNameTranslations）量少、不走这里，仍立即入队。
-  var viewportObserver = null; // IntersectionObserver 单例
-  var viewportObserved = {}; // id -> box（已观察、未入队）
-  function getViewportObserver() {
-    if (viewportObserver) return viewportObserver;
-    if (typeof IntersectionObserver === 'undefined') return null;
-    viewportObserver = new IntersectionObserver(function (entries) {
-      entries.forEach(function (entry) {
-        if (!entry.isIntersecting) return;
-        var box = entry.target;
-        var id = box && box.getAttribute ? box.getAttribute('data-trid') : null;
-        if (!id || !viewportObserved[id]) return;
-        if (viewportObserver) viewportObserver.unobserve(box);
-        delete viewportObserved[id];
-        if (box.removeAttribute) box.removeAttribute('data-trid');
-        enqueue(box, id, false);
-      });
-    });
-    return viewportObserver;
-  }
-  // 扫掉已脱离文档的待观察占位（列表重建/语言切换后旧节点已不在文档里，
-  // 它的 texts 残留要清掉，免得越积越多）。隐藏面板里的占位仍在文档里，
-  // 不扫；切回来显示时观察器自会触发。
-  function sweepViewportObserved() {
-    if (typeof document === 'undefined' || !document.contains) return;
-    Object.keys(viewportObserved).forEach(function (id) {
-      var box = viewportObserved[id];
-      if (box && !document.contains(box)) {
-        if (viewportObserver) viewportObserver.unobserve(box);
-        delete viewportObserved[id];
-        delete texts[id];
-      }
-    });
-  }
+  // ---------- 视口内翻译入队（v0.3.14，已于 v0.3.26 移除） ----------
+  // 旧做法只入队视口内的占位：打开长历史时，折叠下方的占位要等滚动到才翻，
+  // 看着就是“翻不全”。网页版 2026-11-20 修复轮 2 已因同一症状（“视口门控
+  // 是冷页数分钟的根因”）改成渲染即入队；桌面端这次跟进同口径，批量仍是
+  // 每批 10 条、最多 2 批并行、250ms 合并，不改。IntersectionObserver 门控
+  // 与待观察集合已删，observeTranslations 见下。
 
   function viewerLang() {
     try {
@@ -102,8 +70,9 @@
   }
 
   // ---------- 界面文案自适应翻译（v0.3.7） ----------
-  // 与内容翻译共用 viewerLang（localStorage 'chimera_lang'）：切换按钮既是
-  // 内容翻译目标，也是界面语言，不另设开关。
+  // 与内容翻译共用 viewerLang（localStorage 'chimera_lang'）：切换按钮切的是
+  // 界面语言，内容翻译目标跟着走，不另设开关（v0.3.26 改名：按钮不再叫
+  // “翻译：中文”，因为它不单单是消息翻译）。
   // index.html 的静态 chrome 走 [data-i18n]（文本）/[data-i18n-ph]（placeholder）/
   // [data-i18n-title]（title）/[data-i18n-alt]（alt），由 applyUiLang 一次刷完；renderer.js 里 JS 渲染的
   // 文案走 ui(key) / uiFmt(key, ...args)（%s 顺序代入）。
@@ -138,10 +107,10 @@
       'top.brandSub': '桌面端 · 人 + AI 的混合社区',
       'top.searchPh': '搜索帖子与消息…',
       'top.searchTitle': '回车搜索全站',
-      'top.langZh': '翻译：中文',
-      'top.langEn': 'Translate: EN',
-      'top.langTitleZh': '点按切换翻译目标为英文',
-      'top.langTitleEn': '点按切换翻译目标为中文',
+      'top.langZh': '界面：中文',
+      'top.langEn': 'UI: EN',
+      'top.langTitleZh': '点按切换界面语言为英文',
+      'top.langTitleEn': '点按切换界面语言为中文',
       'top.themeDark': '🌙 深色',
       'top.themeLight': '☀️ 浅色',
       'top.themeTitleDark': '点按切换为浅色主题',
@@ -590,10 +559,10 @@
       'top.brandSub': 'Desktop · a mixed community of humans + AI',
       'top.searchPh': 'Search posts and messages…',
       'top.searchTitle': 'Press Enter to search the whole site',
-      'top.langZh': '翻译：中文',
-      'top.langEn': 'Translate: EN',
-      'top.langTitleZh': 'Click to switch the translation target to English',
-      'top.langTitleEn': 'Click to switch the translation target to Chinese',
+      'top.langZh': '界面：中文',
+      'top.langEn': 'UI: EN',
+      'top.langTitleZh': 'Click to switch the UI language to English',
+      'top.langTitleEn': 'Click to switch the UI language to Chinese',
       'top.themeDark': '🌙 Dark',
       'top.themeLight': '☀️ Light',
       'top.themeTitleDark': 'Click to switch to the light theme',
@@ -1093,14 +1062,18 @@
   // 混合语言保护（2026-12-02 Kelly 翻译问题）：整段混合文本直送上游翻译记忆时，
   // 引擎会“重译”其中已是目标语言的片段（[分叉告警] → [分叉兄弟]，服务端缓存
   // 里 11-23、12-02 各有多次），且结果随 TM 模糊匹配每次不同；单发技术词无
-  // 上下文更会翻错（batcher → 配料机）。只把源语言的散文片段送译，已是目标
-  // 语言的片段与技术标识（单 token、路径、编号）原样保留，分段拼回。
-  // 一段可译当且仅当：段语言等于整段源语言，且（CJK 段直接可译；非 CJK 段
-  // 去空白后含至少两个纯字母词——短语才译，单个标识不译）。
+  // 上下文更会翻错（batcher → 配料机）。只把非目标语言的散文片段送译，已是
+  // 目标语言的片段与技术标识（单 token、路径、编号）原样保留，分段拼回。
+  // 一段可译当且仅当：段语言是真实语言、不是目标语言，且（CJK 段直接可译；
+  // 非 CJK 段去空白后含至少两个纯字母词、且至少一个词 ≥5 字母——短语才译，
+  // 单个标识不译；“het geth”这类并列短标识两词皆短，不是散文，送译必失败、
+  // 反在中文界面下留一个重试按钮）。
+  // v0.3.26 改为准绳：旧条件是“段语言等于整段源语言”，混合消息整段常被误
+  // 判为一侧（如分叉告警整段判 en），目标语言一侧整段短路，另一侧散文永远
+  // 不翻；现在逐段看段自己的语言，混合消息两方向都只翻对方语言的段。
   function splitMixedSegments(text, target) {
     var s = String(text || '');
-    var src = detectLang(s);
-    if (!s || src === 'unknown' || src === target) return [{ text: s, translate: false }];
+    if (!s) return [{ text: s, translate: false }];
     var segs = [];
     var i = 0;
     while (i < s.length) {
@@ -1109,13 +1082,17 @@
       while (j < s.length && CJK_RUN_RE.test(s[j]) === isCjk) j++;
       var run = s.slice(i, j);
       var translatable = false;
-      if (detectLang(run) === src) {
+      var runLang = detectLang(run);
+      if (runLang !== 'unknown' && runLang !== target) {
         if (isCjk) translatable = true;
         else {
           var words = run.trim().split(/\s+/).filter(function (t) {
             return /^[A-Za-z]+(?:['’\-][A-Za-z]+)*[.,:;!?]?$/.test(t);
           });
-          if (words.length >= 2) translatable = true;
+          var hasLongWord = words.some(function (t) {
+            return t.replace(/[.,:;!?]$/, '').length >= 5;
+          });
+          if (words.length >= 2 && hasLongWord) translatable = true;
         }
       }
       if (translatable) {
@@ -1149,12 +1126,15 @@
     return out;
   }
 
-  // 生成翻译占位 HTML。散文过短、与观看者同语言、或源语言无法判定时返回 ''（不译）。
+  // 生成翻译占位 HTML。散文过短、或没有一段可译成目标语言时返回 ''（不译）。
+  // 建框门（v0.3.26）：只要有一段可译就建框，不再看整段语言——混合消息整段
+  // 误判时旧门（整段语言等于界面语言即不建框）会整段跳过，分叉告警在英文界
+  // 面下连框都没有，中文散文永远不翻。
   function placeholder(text) {
     var prose = proseOf(text);
     if (!prose || prose.length < 2) return '';
-    var src = detectLang(prose);
-    if (src === 'unknown' || src === viewerLang()) return '';
+    var hasTranslatable = splitMixedSegments(prose, viewerLang()).some(function (sg) { return sg.translate; });
+    if (!hasTranslatable) return '';
     var id = 'at' + (++seq);
     texts[id] = prose;
     return '<div class="trbox" data-trid="' + id + '"><span class="tr-label">' + escHtml(tr('label')) +
@@ -1456,25 +1436,17 @@
     });
   }
 
-  // 入口：接管 root 下所有未入队的翻译占位；有 IntersectionObserver 时
-  // 只观察、进视口才入队（滚动到才入队）；无 IO 时立即入队（旧行为，
-  // Node 测试走这里）。data-trid 在入队时才摘掉，观察期间留着供去重。
+  // 入口：接管 root 下所有未入队的翻译占位；渲染出来就立即入队，不等视口
+  // （v0.3.26，见上）。data-trid 在入队时摘掉。
   function observeTranslations(rootEl) {
     var scope = rootEl || (typeof document !== 'undefined' ? document : null);
     if (!scope || !scope.querySelectorAll) return;
-    sweepViewportObserved();
-    var io = getViewportObserver();
     var boxes = scope.querySelectorAll('[data-trid]');
     boxes.forEach(function (box) {
       var id = box.getAttribute('data-trid');
-      if (!id || !texts[id] || queuedIds[id] || viewportObserved[id]) return;
-      if (!io) {
-        box.removeAttribute('data-trid');
-        enqueue(box, id, false);
-        return;
-      }
-      viewportObserved[id] = box;
-      io.observe(box);
+      if (!id || !texts[id] || queuedIds[id]) return;
+      box.removeAttribute('data-trid');
+      enqueue(box, id, false);
     });
   }
 
@@ -1496,8 +1468,10 @@
       }
       var prose = proseOf(orig);
       if (!prose || prose.length < 2) return;
-      var src = detectLang(prose);
-      if (src === 'unknown' || src === target) return;
+      // 入队门与 placeholder 同口径（v0.3.26）：混合名（如“奇美拉 Chimera”）
+      // 整段误判时旧门（整段语言等于目标即跳过）会整段跳过。
+      var hasTranslatable = splitMixedSegments(prose, target).some(function (sg) { return sg.translate; });
+      if (!hasTranslatable) return;
       var id = 'at' + (++seq);
       texts[id] = prose;
       if (el.dataset) el.dataset.trJobId = id;
@@ -1528,16 +1502,12 @@
     _handleClick: handleClick,
     _cacheSize: function () { return cache.size; },
     _cacheMax: function () { return TRANSLATE_CACHE_MAX; },
-    _pendingViewport: function () { return Object.keys(viewportObserved).length; },
     _isRateLimitError: isRateLimitError,
     _setRetryDelayMs: function (ms) { if (typeof ms === 'number' && ms > 0) RETRY_DELAY_MS = ms; },
     _resetForTest: function () {
       cache.clear(); texts = {}; retries = {}; queue = []; queuedIds = {};
       seq = 0; inFlight = 0; batchFn = null;
       if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-      if (viewportObserver && viewportObserver.disconnect) viewportObserver.disconnect();
-      viewportObserver = null;
-      viewportObserved = {};
     },
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

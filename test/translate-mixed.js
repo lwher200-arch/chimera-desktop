@@ -102,7 +102,8 @@ function ok(cond, msg) { assert.ok(cond, msg); passed++; console.log('ok - ' + m
     ok(bodyEl.textContent.includes('batcher 距上笔'), '拼回译文里 batcher 原样保留');
     ok(box._html.includes('显示原文'), '换显后框应剩“显示原文”口子');
   }
-  // 7. 无可译段：不调接口，静默删框只留原文
+  // 7. 无可译段：不建框、不调接口（v0.3.26 新门：无可译段 placeholder 即返回 ''，
+  // 不再建了又静默删框）
   {
     tr._resetForTest();
     tr.setViewerLang('zh');
@@ -110,14 +111,9 @@ function ok(cond, msg) { assert.ok(cond, msg); passed++; console.log('ok - ' + m
     tr.setBatchFn(async (items) => { calls++; return items.map((it) => ({ translated: 'X' + it.text })); });
     const orig = 'deriv_widening sequencer:8547';
     const html = tr.placeholder(orig);
-    const id = html.match(/data-trid="(at\d+)"/)[1];
-    const bodyEl = makeBodyEl(orig, 'msg-body');
-    const box = makeBox(id, bodyEl);
-    tr.observeTranslations({ querySelectorAll: () => [box] });
-    tr.flushNow();
-    await sleep(100);
+    assert.strictEqual(html, '', '无可译段不应建框');
     assert.strictEqual(calls, 0, '无可译段不应调接口');
-    ok(box._removed === true, '无可译段应静默删框只留原文');
+    ok(true, '无可译段不建框、不调接口');
   }
   // 8. 段撞节流：自动重试一次，重试后换显
   {
