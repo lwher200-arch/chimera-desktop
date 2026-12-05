@@ -3029,7 +3029,7 @@ async function main() {
   {
     assert.strictEqual(tr.ui('nav.home'), '首页', 'Node 下无 localStorage 默认中文');
     assert.strictEqual(tr.ui('nav.home', 'en'), 'Home', '显式 en 应取英文');
-    assert.strictEqual(tr.ui('top.langZh'), '翻译：中文', '语言按钮中文文案');
+    assert.strictEqual(tr.ui('top.langZh'), '界面：中文', '语言按钮中文文案');
     assert.strictEqual(tr.ui('top.themeDark', 'en'), '🌙 Dark', '主题按钮英文文案');
     assert.strictEqual(tr.ui('no.such.key'), 'no.such.key', '缺 key 应回 key 本身');
     assert.strictEqual(tr.uiFmt('search.postsSec', 5), '帖子（5）', 'uiFmt 应顺序代入 %s');
@@ -4317,25 +4317,14 @@ async function main() {
       if (prevDoc19d === undefined) delete globalThis.document; else globalThis.document = prevDoc19d;
     }
   }
-  // 19e. 视口内入队：屏外不入队、进视口才入队；缓存/429/名字/重试语义不变。
+  // 19e. 立即入队（v0.3.26）：视口门控已删，渲染出来就入队；有/无
+  // IntersectionObserver 都一样；缓存/429/名字/重试语义不变。
   {
     const sleep19 = sleep18;
     const prevIO19 = globalThis.IntersectionObserver;
     const prevDoc19 = globalThis.document;
-    // 假 IntersectionObserver：记录观察目标，测试手动触发进视口。
-    const observers19 = [];
-    class FakeIO19 {
-      constructor(cb) { this.cb = cb; this.targets = new Set(); observers19.push(this); }
-      observe(t) { this.targets.add(t); }
-      unobserve(t) { this.targets.delete(t); }
-      disconnect() { this.targets.clear(); }
-      trigger(ids) {
-        const entries = [...this.targets].filter((t) => ids.includes(t.getAttribute('data-trid'))).map((t) => ({ isIntersecting: true, target: t }));
-        if (entries.length) this.cb(entries);
-      }
-    }
     try {
-      // e1. 无 IO 时回落立即入队（旧行为）。
+      // e1. 无 IO 时立即入队。
       if ('IntersectionObserver' in globalThis) delete globalThis.IntersectionObserver;
       if (typeof globalThis.document === 'undefined') globalThis.document = { contains: () => true };
       tr._resetForTest();
@@ -4347,9 +4336,15 @@ async function main() {
       await sleep19(600);
       assert.strictEqual(callsE1, 1, '无 IO 时应立即入队并调接口');
       assert.ok(boxE1._html.includes('译：English viewport fallback'), '无 IO 时应渲染译文');
-      ok('视口回落：无 IntersectionObserver 时立即入队（旧行为）');
-      // e2-e3. 有 IO：屏外不入队、进视口才入队；缓存命中不调接口。
-      globalThis.IntersectionObserver = FakeIO19;
+      ok('立即入队：无 IntersectionObserver 时立即入队');
+      // e2-e3. 有 IO 也立即入队：3 个占位一次全入队、同一批调接口；缓存命中不调接口。
+      let ioObserved = 0;
+      globalThis.IntersectionObserver = class FakeIO19 {
+        constructor() { ioObserved += 1; }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
       tr._resetForTest();
       let calls = 0;
       tr.setBatchFn(async (items) => { calls += 1; return items.map((it) => ({ translated: `译：${it.text}`, same: false })); });
@@ -4360,28 +4355,19 @@ async function main() {
       }
       tr.observeTranslations(root);
       await sleep19(600);
-      assert.strictEqual(calls, 0, '屏外占位不应入队、不应调接口');
-      assert.strictEqual(tr._pendingViewport(), 3, '3 个占位应都在待观察');
-      observers19[observers19.length - 1].trigger([boxes[0].getAttribute('data-trid')]);
-      await sleep19(600);
-      assert.strictEqual(calls, 1, '进视口 1 个应只调一次接口');
-      assert.ok(boxes[0]._html.includes('译：English viewport message number 0'), '进视口的应渲染译文');
-      assert.strictEqual(tr._pendingViewport(), 2, '剩下 2 个仍待观察');
-      assert.ok(!boxes[1]._html.includes('译：'), '未进视口的不应渲染');
-      observers19[observers19.length - 1].trigger([boxes[1].getAttribute('data-trid'), boxes[2].getAttribute('data-trid')]);
-      await sleep19(600);
-      assert.strictEqual(calls, 2, '剩下 2 个进视口应再调一次（同一批）');
-      assert.strictEqual(tr._pendingViewport(), 0, '全部进视口后待观察应清零');
-      ok('视口入队：屏外不入队、进视口才入队、逐个触发');
+      assert.strictEqual(ioObserved, 0, '不应再建 IntersectionObserver');
+      assert.strictEqual(calls, 1, '有 IO 时 3 个占位也应立即入队、同一批调接口');
+      for (let i = 0; i < 3; i++) {
+        assert.ok(boxes[i]._html.includes(`译：English viewport message number ${i}`), `第 ${i} 个占位应立即渲染译文`);
+      }
+      ok('立即入队：有 IO 时也不等视口，3 个占位同一批');
       const cacheBox = makeBox18(tr.placeholder('English viewport message number 0 for test.').match(/data-trid="(at\d+)"/)[1]);
       tr.observeTranslations({ querySelectorAll: () => [cacheBox] });
-      assert.strictEqual(tr._pendingViewport(), 1, '缓存文本的占位也应先观察');
-      observers19[observers19.length - 1].trigger([cacheBox.getAttribute('data-trid')]);
       await sleep19(500);
-      assert.strictEqual(calls, 2, '缓存命中不应再调接口');
-      assert.ok(cacheBox._html.includes('译：English viewport message number 0'), '缓存命中进视口应直接渲染');
-      ok('视口入队 + 缓存：缓存命中不调接口，进视口即渲染');
-      // e4. 429 分流仍走：进视口后 rate_limited，50ms 后自动重试成功。
+      assert.strictEqual(calls, 1, '缓存命中不应再调接口');
+      assert.ok(cacheBox._html.includes('译：English viewport message number 0'), '缓存命中应立即渲染');
+      ok('立即入队 + 缓存：缓存命中不调接口，立即渲染');
+      // e4. 429 分流仍走：rate_limited，50ms 后自动重试成功。
       tr._resetForTest();
       tr._setRetryDelayMs(50);
       let tries = 0;
@@ -4392,27 +4378,24 @@ async function main() {
       });
       const rlBox = makeBox18(tr.placeholder('English viewport rate limit retry test.').match(/data-trid="(at\d+)"/)[1]);
       tr.observeTranslations({ querySelectorAll: () => [rlBox] });
-      assert.strictEqual(tr._pendingViewport(), 1, '429 测试占位应先观察');
-      observers19[observers19.length - 1].trigger([rlBox.getAttribute('data-trid')]);
       await sleep19(900);
       assert.strictEqual(tries, 2, `节流应自动重试一次，实际调了 ${tries} 次`);
       assert.ok(rlBox._html.includes('译：English viewport rate limit'), '重试成功后应渲染译文');
       tr._setRetryDelayMs(65000);
-      ok('视口入队 + 429 分流：rate_limited 后自动重试并渲染');
-      // e5. 脱离文档的待观察占位应被扫掉。
+      ok('立即入队 + 429 分流：rate_limited 后自动重试并渲染');
+      // e5. 重复接管同一占位只入队一次（queuedIds 去重）。
       tr._resetForTest();
-      tr.setBatchFn(async (items) => items.map((it) => ({ translated: `译：${it.text}`, same: false })));
-      const staleBox = makeBox18(tr.placeholder('English viewport stale box test.').match(/data-trid="(at\d+)"/)[1]);
-      tr.observeTranslations({ querySelectorAll: () => [staleBox] });
-      assert.strictEqual(tr._pendingViewport(), 1, '应先观察 1 个');
-      globalThis.document = { contains: (el) => el !== staleBox };
-      tr.observeTranslations({ querySelectorAll: () => [] });
-      assert.strictEqual(tr._pendingViewport(), 0, '脱离文档的占位应被扫掉');
-      const freshBox = makeBox18(tr.placeholder('English viewport stale box test.').match(/data-trid="(at\d+)"/)[1]);
-      assert.notStrictEqual(freshBox.getAttribute('data-trid'), staleBox.getAttribute('data-trid'), '重建占位应是新 id');
-      globalThis.document = { contains: () => true };
-      ok('视口扫除：脱离文档的占位清 texts、不积压');
-      // e6. 名字类不走视口：有 IO 也立即入队。
+      let dupCalls = 0;
+      tr.setBatchFn(async (items) => { dupCalls += 1; return items.map((it) => ({ translated: `译：${it.text}`, same: false })); });
+      const dupBox = makeBox18(tr.placeholder('English viewport dedup test message here.').match(/data-trid="(at\d+)"/)[1]);
+      const dupRoot = { querySelectorAll: () => [dupBox].filter((b) => !b._removed && b.getAttribute('data-trid')) };
+      tr.observeTranslations(dupRoot);
+      tr.observeTranslations(dupRoot);
+      await sleep19(600);
+      assert.strictEqual(dupCalls, 1, '重复接管同一占位只应调一次接口');
+      assert.ok(dupBox._html.includes('译：English viewport dedup'), '去重后仍应渲染译文');
+      ok('立即入队 + 去重：重复接管只入队一次');
+      // e6. 名字类立即入队（与占位同一口径）。
       tr._resetForTest();
       let nameCalls = 0;
       tr.setBatchFn(async (items) => { nameCalls += 1; return items.map((it) => ({ translated: `译名：${it.text}`, same: false })); });
@@ -4426,17 +4409,15 @@ async function main() {
       };
       tr.observeNameTranslations({ querySelectorAll: () => [nameEl] });
       await sleep19(600);
-      assert.strictEqual(nameCalls, 1, '名字类应立即入队、不等视口');
-      assert.strictEqual(tr._pendingViewport(), 0, '名字类不应进视口观察');
+      assert.strictEqual(nameCalls, 1, '名字类应立即入队');
       tr.setViewerLang('zh');
-      ok('名字类不受视口影响：仍立即入队');
-      // e7. 重试按钮仍立即入队：不经视口。
+      ok('名字类仍立即入队');
+      // e7. 重试按钮点击立即再入队。
       tr._resetForTest();
       let retryCalls = 0;
       tr.setBatchFn(async () => { retryCalls += 1; throw new Error('network down'); });
       const rBox = makeBox18(tr.placeholder('English viewport retry button test.').match(/data-trid="(at\d+)"/)[1]);
       tr.observeTranslations({ querySelectorAll: () => [rBox] });
-      observers19[observers19.length - 1].trigger([rBox.getAttribute('data-trid')]);
       await sleep19(600);
       assert.strictEqual(retryCalls, 1, '首次应调一次接口');
       assert.ok(rBox._html.includes('data-tr-retry'), '网络失败应留重试按钮');
@@ -4452,7 +4433,7 @@ async function main() {
       await sleep19(600);
       assert.strictEqual(retryCalls, 2, '点重试应立即再调接口');
       assert.ok(rBox._html.includes('译：English viewport retry'), '重试成功后应渲染译文');
-      ok('重试按钮不受视口影响：点击立即再入队');
+      ok('重试按钮：点击立即再入队');
     } finally {
       if (prevIO19 === undefined) delete globalThis.IntersectionObserver; else globalThis.IntersectionObserver = prevIO19;
       if (prevDoc19 === undefined) delete globalThis.document; else globalThis.document = prevDoc19;

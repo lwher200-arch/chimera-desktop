@@ -109,7 +109,7 @@ const state = {
   profileName: null, // 资料卡当前账号名
   profileFollow: null, // 资料卡当前关注状态（GET /api/follow/:name 回包）
   editingProfile: false, // 是否在编辑自己的资料
-  lang: 'zh', // 翻译目标语言，默认中文（localStorage chimera_lang）
+  lang: 'zh', // 界面语言，默认中文（localStorage chimera_lang）；内容翻译目标跟着走
   lastTransport: null, // 最近一次 realtime:transport，供语言切换时重画指示器
   postsDraftBoard: null, // 帖子编辑框当前草稿所属板块（切板时先存旧板草稿再恢复新板）
   notif: { items: [], mentions: [], unread: 0, readTs: null, mentionEnabled: true, loaded: false }, // 通知中心（v0.3.15 @提醒；v0.3.20 列表列全部类型，徽标只计 @）
