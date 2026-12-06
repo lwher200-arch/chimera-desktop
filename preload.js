@@ -96,6 +96,11 @@ contextBridge.exposeInMainWorld('chimera', {
   app: {
     setLang: (lang) => ipcRenderer.invoke('app:set-lang', lang),
   },
+  // v0.3.29：bug 上报（主进程 bug.log）与手动回传。
+  bug: {
+    report: (level, summary, context) => ipcRenderer.invoke('bug:report', { level, summary, context }),
+    uploadNow: () => ipcRenderer.invoke('bug:upload-now'),
+  },
   // 实时（WS 优先）：typing / receipt 走 WS 通道；SSE 回落时返回 false，
   // 调用方仍可走 REST。渲染进程暂未调用，供后续接线用。
   realtime: {
