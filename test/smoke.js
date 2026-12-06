@@ -6187,6 +6187,44 @@ async function main() {
     }
   }
 
+  console.log('== 29. 自动更新开关（v0.3.27）==');
+  // 29a. 字典：五条 key 中英齐全、值非空。
+  {
+    for (const k of ['settings.autoUpdate', 'settings.autoUpdateSep', 'settings.autoUpdateOn', 'settings.autoUpdateOff', 'settings.autoUpdateHint']) {
+      assert.strictEqual(typeof tr._uiStrings.zh[k], 'string', `字典应含中文 ${k}`);
+      assert.ok(tr._uiStrings.zh[k].length > 0, `中文 ${k} 不应为空串`);
+      assert.strictEqual(typeof tr._uiStrings.en[k], 'string', `字典应含英文 ${k}`);
+      assert.ok(tr._uiStrings.en[k].length > 0, `英文 ${k} 不应为空串`);
+    }
+    assert.strictEqual(tr._uiStrings.zh['settings.autoUpdate'], '自动更新', '中文开关文案应为 自动更新');
+    assert.strictEqual(tr._uiStrings.en['settings.autoUpdate'], 'Auto-update', '英文开关文案应为 Auto-update');
+    ok('自动更新开关字典：五条 key 中英齐全');
+  }
+  // 29b. 接线（源码级）：store 默认开、AppUpdater 开关门、main 两路 IPC、preload 暴露、渲染层开关按钮。
+  {
+    const storeSrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'store.js'), 'utf8');
+    assert.ok(storeSrc.includes('autoUpdate: true'), 'store 默认应开 autoUpdate');
+    const updSrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'appUpdater.js'), 'utf8');
+    assert.ok(updSrc.includes('this.enabled = opts.enabled !== false'), 'AppUpdater 应有 enabled 开关');
+    assert.ok(updSrc.includes('discardPendingUpdate()'), 'AppUpdater 应有 discardPendingUpdate');
+    assert.ok(updSrc.includes("if (!this.enabled) return { available: false, reason: 'disabled' }"), '关时查更新应回 disabled');
+    assert.ok(updSrc.includes('if (!this.enabled) return false; // 开关关着不换'), '关时换 asar 应拒绝');
+    const mainSrc29 = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    assert.ok(mainSrc29.includes("ipcMain.handle('api:update-auto'"), 'main 应注册 api:update-auto');
+    assert.ok(mainSrc29.includes("ipcMain.handle('api:update-set-auto'"), 'main 应注册 api:update-set-auto');
+    assert.ok(mainSrc29.includes('enabled: (store.state.updater && store.state.updater.autoUpdate) !== false'), 'main 应按 store 开关构造 AppUpdater');
+    assert.ok(mainSrc29.includes('if (!updater.enabled && updater.hasPendingUpdate())'), '启动时关着应丢弃残留暂存');
+    const preloadSrc29 = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+    assert.ok(preloadSrc29.includes("updateAuto: () => ipcRenderer.invoke('api:update-auto')"), 'preload 应暴露 updateAuto');
+    assert.ok(preloadSrc29.includes("setUpdateAuto: (enabled) => ipcRenderer.invoke('api:update-set-auto'"), 'preload 应暴露 setUpdateAuto');
+    const rendererSrc29 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    assert.ok(rendererSrc29.includes('data-action="toggle-auto-update"'), '设置页应有自动更新开关按钮');
+    assert.ok(rendererSrc29.includes("if (action === 'toggle-auto-update')"), '设置页委托应有 toggle-auto-update 分支');
+    assert.ok(rendererSrc29.includes('window.chimera.api.setUpdateAuto(!cur)'), '开关切换应调 setUpdateAuto');
+    assert.ok(rendererSrc29.includes('window.chimera.api.updateAuto()'), 'loadSettings 应拉取开关状态');
+    ok('自动更新开关接线：store 默认开 + AppUpdater 门 + main 双 IPC + preload + 渲染层按钮');
+  }
+
   console.log(`\nPASS: ${passed} 项全过`);
 }
 

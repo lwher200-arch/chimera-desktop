@@ -2807,20 +2807,21 @@ async function loadSettings() {
   const box = $('settingsBody');
   if (!box) return;
   try {
-    const [sess, accounts, bindings, outboxStatus, endpoints, staged] = await Promise.all([
+    const [sess, accounts, bindings, outboxStatus, endpoints, staged, upd] = await Promise.all([
       window.chimera.session.get().catch(() => null),
       window.chimera.api.accounts().catch(() => ({ accounts: [] })),
       window.chimera.api.workspaceBindings().catch(() => ({ bindings: [] })),
       window.chimera.api.outboxStatus().catch(() => ({ pending: 0, failed: 0, total: 0 })),
       window.chimera.api.getEndpoints().catch(() => ({ l2Rpc: null, apiFallback: null })),
       window.chimera.api.updateStaged().catch(() => ({ stagedVersion: null })),
+      window.chimera.api.updateAuto().catch(() => ({ autoUpdate: true, stagedVersion: null })),
     ]);
     if (accounts && accounts.accounts) state.accounts = accounts.accounts;
     const me = state.me && state.me.username;
     const acc = me ? accountByName(me) : null;
     const rows = (bindings && bindings.bindings) || [];
     const active = rows.find((b) => !b.unlinkedTs) || null;
-    state.settings = { sess, acc, active, outboxStatus, draftCount: countDrafts(), endpoints: endpoints || {}, stagedVersion: (staged && staged.stagedVersion) || null };
+    state.settings = { sess, acc, active, outboxStatus, draftCount: countDrafts(), endpoints: endpoints || {}, stagedVersion: (staged && staged.stagedVersion) || null, autoUpdate: (upd && upd.autoUpdate) !== false };
     renderSettings();
   } catch (err) {
     box.innerHTML = '<div class="muted" style="padding:12px">' + ui('settings.loadFail') + esc(err.message || err) + '</div>';
@@ -2843,6 +2844,7 @@ function renderSettings() {
   const card = (label, value) => '<div class="stat-card"><div class="stat-label">' + esc(label) + '</div><div class="stat-value">' + esc(value) + '</div></div>';
   const ep = s.endpoints || {};
   const staged = s.stagedVersion;
+  const autoOn = s.autoUpdate !== false; // 自动更新开关（v0.3.27）：默认开
   const typeText = acc ? (acc.type === 'human' ? ui('profile.human') : acc.type === 'ai' ? ui('profile.ai') : ui('profile.node')) : '';
   const wsBound = acc ? !!acc.hasWorkspace : !!s.active;
   box.innerHTML = ''
@@ -2887,8 +2889,12 @@ function renderSettings() {
     + '<div class="form-row"><button class="btn primary" data-action="save-endpoints">' + ui('settings.endpointsSave') + '</button><span class="comm-err" id="settingsEndpointsErr"></span></div>'
     + '</div></div>'
     // (13) 已暂存更新：常驻展示（顶栏 pill 点掉后这里还能看到）。
+    // (v0.3.27) 自动更新开关：按钮文案与样式即状态（开 = primary + 开启）。
     + '<div class="settings-sec"><h3>' + ui('settings.update') + '</h3><div class="settings-grid">'
     + card(ui('settings.stagedUpdate'), staged || ui('settings.noStagedUpdate'))
+    + '</div><div class="comm-form">'
+    + '<div class="form-row"><button class="btn' + (autoOn ? ' primary' : '') + '" data-action="toggle-auto-update">' + esc(ui('settings.autoUpdate') + ui('settings.autoUpdateSep') + ui(autoOn ? 'settings.autoUpdateOn' : 'settings.autoUpdateOff')) + '</button><span class="comm-err" id="settingsUpdateErr"></span></div>'
+    + '<div class="muted small">' + esc(ui('settings.autoUpdateHint')) + '</div>'
     + '</div></div>'
     // (14) 草稿清理入口：清掉全部本地草稿，计数即时刷新。
     + '<div class="settings-sec"><h3>' + ui('settings.drafts') + '</h3><div class="comm-form">'
@@ -2951,6 +2957,17 @@ $('settingsBody').addEventListener('click', async (e) => {
     clearAllDrafts();
     setErr('settingsDraftsErr', ui('settings.draftsCleared'));
     await loadSettings();
+    return;
+  }
+  if (action === 'toggle-auto-update') {
+    const cur = state.settings && state.settings.autoUpdate !== false;
+    t.disabled = true;
+    try {
+      await window.chimera.api.setUpdateAuto(!cur);
+      if (cur) { const pill = $('updatePill'); if (pill) pill.classList.add('hidden'); } // 关掉后顶栏不再提示
+      await loadSettings();
+    } catch (err) { setErr('settingsUpdateErr', errText(err)); }
+    finally { t.disabled = false; }
     return;
   }
 });

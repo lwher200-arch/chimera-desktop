@@ -532,6 +532,28 @@ function registerIpc() {
   ipcMain.handle('api:update-staged', () => ({
     stagedVersion: (store.state.updater && store.state.updater.stagedVersion) || null,
   }));
+  // ---- 自动更新开关（v0.3.27）：读/写 store.updater.autoUpdate（默认开）。
+  // 关：停检查、abort 在途下载、丢弃已暂存并清 stagedVersion。
+  ipcMain.handle('api:update-auto', () => ({
+    autoUpdate: (store.state.updater && store.state.updater.autoUpdate) !== false,
+    stagedVersion: (store.state.updater && store.state.updater.stagedVersion) || null,
+  }));
+  ipcMain.handle('api:update-set-auto', (_e, enabled) => {
+    const on = !!enabled;
+    store.update((s) => {
+      if (!s.updater) s.updater = {};
+      s.updater.autoUpdate = on;
+      if (!on) s.updater.stagedVersion = null;
+    });
+    if (updater) {
+      updater.setEnabled(on);
+      if (!on) updater.discardPendingUpdate();
+    }
+    return {
+      autoUpdate: on,
+      stagedVersion: (store.state.updater && store.state.updater.stagedVersion) || null,
+    };
+  });
   // ---- 工作区绑定（融合 P0）：登记 + 只读在线状态 ----
   // api:workspace-challenge：取一次性挑战（5 分钟过期）。
   apiHandle('api:workspace-challenge', () => client.workspaceChallenge(sessionToken()));
@@ -723,11 +745,18 @@ if (!gotSingleInstanceLock) {
     userDataDir: app.getPath('userData'),
     appAsarPath: app.getAppPath(),
     getBase: () => resolver.getBase(),
+    enabled: (store.state.updater && store.state.updater.autoUpdate) !== false, // 开关默认开（v0.3.27）
   });
   if (updater.applyPendingUpdate()) {
     app.relaunch();
     app.quit();
     return;
+  }
+  // 开关关着时：启动不换暂存（applyPendingUpdate 本身也会拒），并顺手丢弃
+  // 残留暂存、清 stagedVersion，防旧版/异常退出留下的暂存被误换。
+  if (!updater.enabled && updater.hasPendingUpdate()) {
+    updater.discardPendingUpdate();
+    try { store.update((s) => { s.updater.stagedVersion = null; }); } catch { /* 存失败不挡启动 */ }
   }
   createWindow();
   // macOS 原生菜单（v0.3.17 修复轮）：先按默认中文建一份，渲染进程启动后

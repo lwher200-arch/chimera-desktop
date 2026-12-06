@@ -148,7 +148,7 @@ const TS = 1796230000000;
   const keyRe = /^      '([\w.]+)':/gm;
   const zhKeys = [...trSrc.slice(zhStart, enStart).matchAll(keyRe)].map((m) => m[1]);
   const enKeys = [...trSrc.slice(enStart, enEnd).matchAll(keyRe)].map((m) => m[1]);
-  ok(zhKeys.length === 450 && enKeys.length === 450, `词典 zh/en 各 450 键（实际 ${zhKeys.length}/${enKeys.length}）`);
+  ok(zhKeys.length === 455 && enKeys.length === 455, `词典 zh/en 各 455 键（实际 ${zhKeys.length}/${enKeys.length}）`);
   ok(JSON.stringify(zhKeys) === JSON.stringify(enKeys), '词典 zh/en 键集合仍完全一致');
 }
 

@@ -56,6 +56,8 @@ contextBridge.exposeInMainWorld('chimera', {
     setEndpoints: (endpoints) => ipcRenderer.invoke('settings:set-endpoints', endpoints || {}),
     // v0.3.20：已暂存更新版本（设置页常驻展示）。
     updateStaged: () => ipcRenderer.invoke('api:update-staged'),
+    updateAuto: () => ipcRenderer.invoke('api:update-auto'),
+    setUpdateAuto: (enabled) => ipcRenderer.invoke('api:update-set-auto', !!enabled),
     // v0.3.5：全站搜索 / 关注 / 关注动态 / 改自己资料。
     search: (q, limit) => ipcRenderer.invoke('api:search', { q, limit }),
     getFollow: (name) => ipcRenderer.invoke('api:follow', { name }),

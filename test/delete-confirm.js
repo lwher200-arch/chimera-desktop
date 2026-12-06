@@ -119,7 +119,7 @@ async function main() {
     const zhKeys = Object.keys(tr._uiStrings.zh).sort();
     const enKeys = Object.keys(tr._uiStrings.en).sort();
     assert.deepStrictEqual(enKeys, zhKeys, '中英文 UI 字典 key 应完全一致');
-    ok(zhKeys.length === 450, '词典 447 → 450 键（新增 3 键）');
+    ok(zhKeys.length === 455, '词典 454 → 455 键（v0.3.27 分隔符 settings.autoUpdateSep 1 键）');
   }
 
   // ---- 4. 静态：样式 ----
