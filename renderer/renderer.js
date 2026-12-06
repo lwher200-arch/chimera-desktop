@@ -21,6 +21,28 @@
  * 不轮询（节点面板 5 秒定时器已删，节点状态由 node:state / node:sync 事件推）。 */
 const $ = (id) => document.getElementById(id);
 
+// v0.3.29：渲染进程未捕获异常进 bug 日志（主进程 bug.log）；只报摘要与定位，
+// 不记消息正文、不记 token。window.chimera.bug 由 preload 暴露；没有时静默。
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('error', (ev) => {
+    try {
+      if (window.chimera && window.chimera.bug) {
+        window.chimera.bug.report('error', 'renderer: ' + String((ev && ev.message) || 'unknown error'), {
+          source: String((ev && ev.filename) || ''), lineno: (ev && ev.lineno) || null,
+        });
+      }
+    } catch { /* 上报失败不挡界面 */ }
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    try {
+      if (window.chimera && window.chimera.bug) {
+        const r = ev && ev.reason;
+        window.chimera.bug.report('error', 'renderer unhandledrejection: ' + String((r && r.message) || r || 'unknown'), {});
+      }
+    } catch { /* 上报失败不挡界面 */ }
+  });
+}
+
 // ---------- 界面文案自适应翻译（v0.3.7） ----------
 // chrome 文案走 ChimeraTranslate.ui / uiFmt，与内容翻译共用 chimera_lang；
 // 模块缺失时（Node 抽函数测试）回落为 key 本身，不抛错。

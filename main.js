@@ -22,6 +22,7 @@ const { RealtimeClient } = require('./lib/realtimeClient');
 const { NodeManager } = require('./lib/nodeManager');
 const { ServerResolver, PRIMARY_BASE, FALLBACK_BASE } = require('./lib/serverResolver');
 const { AppUpdater } = require('./lib/appUpdater');
+const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
 const doRegistry = require('./lib/doRegistry');
 const { applyAppMenu } = require('./lib/appMenu');
@@ -46,6 +47,7 @@ let realtime = null;
 let nodeManager = null;
 let updater = null;
 let outbox = null; // 离线发件箱（v0.3.15）：lib/outbox.js，主进程持有
+let bugLog = null; // 独立 bug 日志（v0.3.29）：lib/bugLog.js，落 userData/bug.log
 let outboxFlushTimer = null; // 有待发条目时的 60 秒重试定时器
 let lastTransport = null; // 最近一次 realtime:transport，供窗口加载完后补发
 // 工作区绑定（融合 P0）：活跃绑定 id + 每 5 分钟 seen 心跳定时器。
@@ -299,6 +301,7 @@ async function sendOrQueue(kind, route, body, title, attachments, attempt) {
 async function initNode() {
   nodeManager = new NodeManager({
     nodeDir: userDataFile('node'),
+    bugLog,
     apiBase: API_BASE,
     config: {
       enabled: store.state.node.enabled,
@@ -328,6 +331,7 @@ async function initNode() {
       await nodeManager.start();
     } catch (err) {
       nodeManager.log(`开机自启节点失败（开关保持开，下次启动重试）：${err.message}`);
+      if (bugLog) bugLog.error('node', '开机自启节点失败', { error: String((err && err.message) || err) });
     }
   }
 }
@@ -715,6 +719,44 @@ function registerIpc() {
     if (nodeManager) nodeManager.config.forumTokenFile = tokenFile;
     return { account: data.account };
   }));
+
+  // v0.3.29：渲染进程未捕获异常上报（bug.log）。不走 guardApi：未登录也应能记；
+  // 校验 + 限流在主进程做，summary/context 再由 BugLog 脱敏。
+  let bugReportCount = 0;
+  let bugReportWindowStart = Date.now();
+  ipcMain.handle('bug:report', (_e, payload = {}) => {
+    if (!bugLog) return { ok: false, error: 'bug-log-not-ready' };
+    const now = Date.now();
+    if (now - bugReportWindowStart > 60000) { bugReportWindowStart = now; bugReportCount = 0; }
+    bugReportCount += 1;
+    if (bugReportCount > 50) return { ok: false, error: 'rate-limited' };
+    const level = payload.level === 'warn' ? 'warn' : 'error';
+    const summary = typeof payload.summary === 'string' ? payload.summary : 'renderer error';
+    const context = payload.context && typeof payload.context === 'object' ? payload.context : {};
+    bugLog.write('renderer', level, summary, context);
+    return { ok: true };
+  });
+
+  // v0.3.29：手动回传 bug 到论坛（POST /api/client-bugs）。服务端端点未上线
+  // 前 404，记一条 warn 即停，不重试、不刷屏；上线后另发一版开自动上报。
+  ipcMain.handle('bug:upload-now', async () => {
+    if (!bugLog) return { ok: false, error: 'bug-log-not-ready' };
+    const token = sessionToken() || (nodeManager && nodeManager._readForumToken ? nodeManager._readForumToken() : null);
+    if (!token) return { ok: false, error: 'no-token' };
+    const entries = bugLog.readNewerThanCursor(50);
+    if (!entries.length) return { ok: true, uploaded: 0 };
+    try {
+      await client.reportClientBugs(entries, token);
+    } catch (err) {
+      if (err && err.status === 404) {
+        bugLog.warn('forum', 'bug 上报端点未上线（/api/client-bugs 404），等论坛线部署', { status: 404 });
+        return { ok: false, error: 'endpoint-not-deployed' };
+      }
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+    bugLog.markUploaded(entries[entries.length - 1].ts);
+    return { ok: true, uploaded: entries.length };
+  });
 }
 
 // 单实例锁（v0.3.10，R3 根因）：第二个实例不得再起第二个节点上传器。
@@ -732,6 +774,9 @@ if (!gotSingleInstanceLock) {
   });
   app.whenReady().then(async () => {
   store = new Store(userDataFile('state.json'));
+  // v0.3.29：独立 bug 日志 + 未捕获异常接线（记后退出，不带病跑）。
+  bugLog = new BugLog({ file: userDataFile('bug.log') });
+  installBugHandlers(process, bugLog);
   client = new ForumClient(API_BASE, { resolver });
   // v0.3.20：备地址用设置页存过的值（store.endpoints.apiFallback），
   // 没存过才用默认新 het；主进程启动后 resolver 即按这个备地址跑。
@@ -744,6 +789,7 @@ if (!gotSingleInstanceLock) {
     currentVersion: app.getVersion(),
     userDataDir: app.getPath('userData'),
     appAsarPath: app.getAppPath(),
+    bugLog,
     getBase: () => resolver.getBase(),
     enabled: (store.state.updater && store.state.updater.autoUpdate) !== false, // 开关默认开（v0.3.27）
   });
