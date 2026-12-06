@@ -862,7 +862,7 @@ async function main() {
     ok(`重试退避：500 后失败数 1、退避门已设，放行后重试成功，lastUploadedSeq=${nm2.lastUploadedSeq}`);
     await nm2.stop();
 
-    // (c) 链自检：改坏一行 → 启动隔离 + 重起新链
+    // (c) 链自检（v0.3.28 fail-closed）：改坏一行 → 启动隔离 + 停传，不重起新链
     const headersFile = path.join(tmp3b, 'node', 'replica', 'headers.jsonl');
     const rawLines = fs.readFileSync(headersFile, 'utf8').split('\n').filter(Boolean);
     assert.ok(rawLines.length >= 2, '自检前应至少有 2 条头');
@@ -883,13 +883,19 @@ async function main() {
     assert.ok(brokenEv && /自哈希不符/.test(brokenEv.error), '启动时应发 chain-broken 事件并报自哈希不符');
     const corrupt = fs.readdirSync(path.join(tmp3b, 'node', 'replica')).filter((f) => f.startsWith('headers.jsonl.corrupt-'));
     assert.strictEqual(corrupt.length, 1, '坏文件应移旁一份');
-    assert.strictEqual(nm3.headersCount, 1, '隔离后首次同步应只有新链 1 条头');
-    assert.strictEqual(nm3._nextSeq, 2, '新链 seq 应从 1 起');
-    assert.strictEqual(nm3.status().upload.chainOk, true, '新链同步成功后 chainOk 应恢复');
-    ok('链自检：改坏一行被检出，坏文件移旁，新链从 seq 1 重起');
+    assert.strictEqual(nm3._blockedReason, 'quarantine', '隔离后应停传，原因 quarantine');
+    assert.ok(fs.existsSync(path.join(tmp3b, 'node', 'CONFLICT')), '隔离后应写 CONFLICT 标记');
+    assert.strictEqual(fs.existsSync(headersFile), false, '隔离后不应重建新链文件');
+    assert.ok(nm3._nextSeq > 1, '隔离后 seq 不应归 1');
+    assert.strictEqual(nm3.status().upload.blocked, true, '隔离后 status 应可查 blocked');
+    await nm3.syncOnce();
+    assert.strictEqual(fs.existsSync(headersFile), false, '停传后二次同步仍不应重建链文件');
+    ok('链自检：改坏一行被检出，坏文件移旁，停传写标记，不重起新链');
     await nm3.stop();
 
-    // (d) 409 → 重基：本地链换成与服务端不衔接的 seq 4 头
+    // (d) 409 → 停传（v0.3.28 fail-closed）：本地链换成与服务端不衔接的 seq 4 头
+    // 新行为下空链对非空服务端会停传：先把 mock 服务端清零，nm4 才能创世起步
+    forum.state.node = { lastSeq: 0, lastHash: '0'.repeat(64), received: 0, heads: [] };
     const nm4dir = path.join(tmp3b, 'node4');
     fs.mkdirSync(nm4dir, { recursive: true });
     const tokenFile4 = path.join(nm4dir, 'forum-token');
@@ -915,14 +921,19 @@ async function main() {
       config: { enabled: false, port: 0, seeds: [forumUrl], forumTokenFile: tokenFile4 },
       onLog: () => {},
     });
-    await nm5.start(); // 自检：单行链自洽，通过；首次同步追加 seq 5，上传 seq 4-5 → 409 → 重基
+    const srvBeforeD = forum.state.node.lastSeq; // nm4 两轮同步后的服务端值（L2 可达时每轮多 1 头，不硬编码）
+    await nm5.start(); // 自检：单行链自洽，通过；启动校验：本地尾 seq 4 超前服务端且续不上 → 停传
     assert.strictEqual(nm5.chainOk, true, '伪造单行链自洽，自检应通过');
-    assert.ok(nm5._lastRebaseAt > 0, '409 后应触发本地重基');
-    assert.strictEqual(nm5.lastUploadedSeq, 0, '重基后游标应归零');
-    await nm5.syncOnce(); // 新链 seq 1 上传（服务端重基接受）
-    assert.strictEqual(nm5.lastUploadedSeq, 1, '重基后新链 seq 1 应上传成功');
-    assert.strictEqual(forum.state.node.lastSeq, 1, '服务端重基后 lastSeq 应为 1');
-    ok('409 重基：不衔接的链触发 409，本地重基后新链上传成功，服务端 lastSeq=1');
+    assert.strictEqual(nm5._blockedReason, 'conflict', '启动校验对不上应停传');
+    assert.ok(fs.existsSync(path.join(nm4dir, 'CONFLICT')), '应写 CONFLICT 标记');
+    assert.strictEqual(nm5.lastUploadedSeq, 3, '游标不动（仍 3）');
+    assert.strictEqual(nm5._nextSeq, 5, 'seq 不回退（仍 5）');
+    assert.strictEqual(nm5._lastRebaseAt, 0, '绝不能触发重基');
+    assert.strictEqual(forum.state.node.lastSeq, srvBeforeD, '服务端 lastSeq 不动');
+    await nm5.syncOnce(); // 停传后同步：不追加、不上传
+    assert.strictEqual(forum.state.node.lastSeq, srvBeforeD, '停传后服务端仍不动');
+    assert.strictEqual(fs.readFileSync(path.join(nm4dir, 'replica', 'headers.jsonl'), 'utf8').split('\n').filter(Boolean).length, 1, '链文件仍只有伪造的 1 行');
+    ok('409 停传：不衔接的链启动即拦，写标记，链与游标不动，服务端不动');
     await nm5.stop();
 
     // (e) SSE 缺口：WS 挂掉回落 SSE，流里 seq 101 → 104 应发 gap 事件
@@ -1318,7 +1329,7 @@ async function main() {
     fs.rmSync(tmp3b, { recursive: true, force: true });
   }
 
-  console.log('== 3c. 节点上传：丢 ack 与 409 分流（v0.3.10）==');
+  console.log('== 3c. 节点上传：丢 ack 与 409 分流（v0.3.28 fail-closed）==');
   const forum3c = await startMockForum();
   const forum3cUrl = forum3c.url;
   const tmp3c = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-node-ack-'));
@@ -1328,14 +1339,14 @@ async function main() {
     const tokenFile6 = path.join(nodeDir6, 'forum-token');
     fs.writeFileSync(tokenFile6, 'test-node-token\n');
     fs.chmodSync(tokenFile6, 0o600);
-    let rebased = 0;
+    let blocked = 0;
     const nm6 = new NodeManager({
       nodeDir: nodeDir6,
       apiBase: forum3cUrl,
       config: { enabled: false, port: 0, seeds: [forum3cUrl], forumTokenFile: tokenFile6 },
       onLog: () => {},
     });
-    nm6.on('chain-rebased', () => { rebased += 1; });
+    nm6.on('blocked', () => { blocked += 1; });
     await nm6.start(); // seq 1 创世上传
     assert.strictEqual(nm6.lastUploadedSeq, 1, '起步应上传 seq 1');
     await nm6.syncOnce(); // seq 2
@@ -1348,28 +1359,45 @@ async function main() {
     assert.strictEqual(forum3c.state.node.lastSeq, 3, '服务端应已存下 seq 3');
     assert.strictEqual(nm6.uploadFailures, 0, '认领后失败数应清零，不退避');
     assert.strictEqual(nm6._lastRebaseAt, 0, '丢 ack 绝不能触发重基');
-    assert.strictEqual(rebased, 0, '丢 ack 不应发 chain-rebased 事件');
+    assert.strictEqual(blocked, 0, '丢 ack 不应停传');
     ok('丢 ack：服务端存下、ack 丢失后认领服务端头继续，不重发、不重基');
     await nm6.syncOnce(); // seq 4 正常上传，证明认领后链继续走
     assert.strictEqual(nm6.lastUploadedSeq, 4, '认领后下一条 seq 4 应正常上传');
-    assert.strictEqual(rebased, 0, '认领后续传仍不应重基');
+    assert.strictEqual(blocked, 0, '认领后续传仍不应停传');
     ok('丢 ack 后续传：seq 4 正常上传，链未断');
 
-    // (j) 409 服务端多 1（重试撞 409）：游标倒回假装 ack 丢了，服务端已超前 → 认领，不重基
+    // (j) 409 服务端多 1（重试撞 409）：游标倒回假装 ack 丢了 → 停传；人工删标记重启 → 启动校验纠正游标续传
     nm6.lastUploadedSeq = 2; // 白盒：假装 seq 3、4 的 ack 都丢了
     nm6._nextUploadAt = 0;
     nm6._saveUploadState();
-    await nm6.syncOnce(); // 追加 seq 5，上传 3..5 → 409（expectedSeq=5）→ 认领至 4
-    assert.strictEqual(nm6.lastUploadedSeq, 4, '409 后应认领服务端 lastSeq=4');
-    assert.strictEqual(nm6._lastRebaseAt, 0, '409 丢 ack 情形绝不能重基');
-    assert.strictEqual(rebased, 0, '409 认领不应发 chain-rebased 事件');
-    ok('409 丢 ack：服务端多 1 时认领服务端头，不重基');
-    await nm6.syncOnce(); // 追加 seq 6，上传 5..6 → 服务端 6
-    assert.strictEqual(nm6.lastUploadedSeq, 6, '认领后剩余 seq 5、6 应补传成功');
+    await nm6.syncOnce(); // 追加 seq 5，上传 3..5 → 409（expectedSeq=5）→ 停传
+    assert.strictEqual(nm6._blockedReason, 'conflict-409', '409 后应停传，原因 conflict-409');
+    assert.strictEqual(blocked, 1, '409 应发一次 blocked 事件');
+    assert.ok(fs.existsSync(path.join(nodeDir6, 'CONFLICT')), '409 后应写 CONFLICT 标记');
+    assert.strictEqual(nm6.lastUploadedSeq, 2, '停传后游标不动（仍 2）');
+    assert.strictEqual(forum3c.state.node.lastSeq, 4, '服务端 lastSeq 不动（仍 4）');
+    await nm6.syncOnce(); // 停传后二次同步：不追加、不上传
+    assert.strictEqual(forum3c.state.node.lastSeq, 4, '停传后服务端仍不动');
+    ok('409 停传：服务端多 1 时撞 409 即停传，链与游标不动');
+    await nm6.stop();
+    // 人工恢复：删 CONFLICT 标记，重启 → 启动校验：本地尾 seq 5 超前服务端 4，seq 5 从服务端尾哈希续上 → 纠正游标续传
+    fs.unlinkSync(path.join(nodeDir6, 'CONFLICT'));
+    const nm6b = new NodeManager({
+      nodeDir: nodeDir6,
+      apiBase: forum3cUrl,
+      config: { enabled: false, port: 0, seeds: [forum3cUrl], forumTokenFile: tokenFile6 },
+      onLog: () => {},
+    });
+    await nm6b.start(); // 纠正游标至 4；首轮同步追加 seq 6，上传 5..6 → 服务端 6
+    assert.strictEqual(nm6b._blockedReason, null, '删标记重启后应解除停传');
+    assert.strictEqual(nm6b.lastUploadedSeq, 6, '恢复后剩余 seq 5、6 应补传成功');
     assert.strictEqual(forum3c.state.node.lastSeq, 6, '服务端 lastSeq 应追到 6');
-    ok('409 认领后续传：剩余 seq 补传成功，服务端追到 6');
+    ok('409 恢复：删标记重启后启动校验纠正游标，剩余 seq 补传成功，服务端追到 6');
+    await nm6b.stop();
 
-    // (k) 409 服务端落后（真分叉）：本地链换成与服务端不衔接的 seq 9 头 → 仍走重基
+    // (k) 409 服务端落后（真分叉）：本地链换成与服务端不衔接的 seq 9 头 → 启动即拦、停传
+    // 新行为下空链对非空服务端会停传：先把 mock 服务端清零（(j) 恢复后服务端已到 6），nm7 才能创世起步
+    forum3c.state.node = { lastSeq: 0, lastHash: '0'.repeat(64), received: 0, heads: [] };
     const nm7dir = path.join(tmp3c, 'node7');
     fs.mkdirSync(nm7dir, { recursive: true });
     const tokenFile7 = path.join(nm7dir, 'forum-token');
@@ -1387,23 +1415,27 @@ async function main() {
     const forgedHash7 = crypto.createHash('sha256').update(JSON.stringify(forgedBody7, Object.keys(forgedBody7).sort()), 'utf8').digest('hex');
     fs.writeFileSync(path.join(nm7dir, 'replica', 'headers.jsonl'), JSON.stringify({ ...forgedBody7, hash: forgedHash7 }) + '\n');
     fs.writeFileSync(path.join(nm7dir, 'upload-state.json'), JSON.stringify({ lastUploadedSeq: 8, lastUploadAt: null, failures: 0, lastRebaseAt: 0 }, null, 2));
-    let rebased7 = 0;
+    let blocked7 = 0;
     const nm8 = new NodeManager({
       nodeDir: nm7dir,
       apiBase: forum3cUrl,
       config: { enabled: false, port: 0, seeds: [forum3cUrl], forumTokenFile: tokenFile7 },
       onLog: () => {},
     });
-    nm8.on('chain-rebased', () => { rebased7 += 1; });
-    await nm8.start(); // 自检通过；首次同步追加 seq 10，上传 9..10 → 409（服务端 lastSeq=1 落后）→ 重基
+    nm8.on('blocked', () => { blocked7 += 1; });
+    const srvBeforeK = forum3c.state.node.lastSeq; // nm7 一轮同步后的服务端值（L2 可达时多 1 头，不硬编码）
+    await nm8.start(); // 自检通过；启动校验：本地尾 seq 9 超前服务端且续不上 → 停传（不上传、不重基）
     assert.strictEqual(nm8.chainOk, true, '伪造单行链自洽，自检应通过');
-    assert.ok(nm8._lastRebaseAt > 0, '409 服务端落后时应触发本地重基');
-    assert.strictEqual(rebased7, 1, '真分叉应发一次 chain-rebased 事件');
-    assert.strictEqual(nm8.lastUploadedSeq, 0, '重基后游标应归零');
-    await nm8.syncOnce(); // 新链 seq 1 上传（服务端重基接受）
-    assert.strictEqual(nm8.lastUploadedSeq, 1, '重基后新链 seq 1 应上传成功');
-    assert.strictEqual(forum3c.state.node.lastSeq, 1, '服务端重基后 lastSeq 应为 1');
-    ok('409 真分叉：服务端落后时仍走重基，新链上传成功');
+    assert.strictEqual(nm8._blockedReason, 'conflict', '启动校验对不上应停传');
+    assert.strictEqual(blocked7, 1, '真分叉应发一次 blocked 事件');
+    assert.ok(fs.existsSync(path.join(nm7dir, 'CONFLICT')), '应写 CONFLICT 标记');
+    assert.strictEqual(nm8.lastUploadedSeq, 8, '游标不动（仍 8）');
+    assert.strictEqual(nm8._nextSeq, 10, 'seq 不回退（仍 10）');
+    assert.strictEqual(nm8._lastRebaseAt, 0, '绝不能触发重基');
+    assert.strictEqual(forum3c.state.node.lastSeq, srvBeforeK, '服务端 lastSeq 不动');
+    await nm8.syncOnce(); // 停传后同步：不追加、不上传
+    assert.strictEqual(forum3c.state.node.lastSeq, srvBeforeK, '停传后服务端仍不动');
+    ok('409 真分叉：服务端落后时启动即拦，写标记，链与游标不动');
     await nm8.stop();
     await nm6.stop();
   } finally {

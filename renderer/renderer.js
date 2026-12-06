@@ -2565,7 +2565,7 @@ async function refreshNodePanel() {
       ui('node.docked');
     const up = st.upload || {};
     $('nodeStateSub').textContent = on
-      ? ui('node.syncUpload') + ' · ' + ui('node.desensitized') + ' · ' + ui('node.port') + ' ' + st.port + ' · ' + ui('node.synced') + ' ' + st.headers + ' ' + ui('node.headersUnit') + ' · ' + l2HeadText(st) + ' · ' + ui('node.uploaded') + ' ' + uiFmt('node.countItems', up.lastUploadedSeq || 0) + (up.lastUploadAt ? ' · ' + ui('node.lastUpload') + ' ' + fmtTime(up.lastUploadAt) : '') + (up.chainOk === false ? ' · ' + ui('node.chainBad') : '')
+      ? ui('node.syncUpload') + ' · ' + ui('node.desensitized') + ' · ' + ui('node.port') + ' ' + st.port + ' · ' + ui('node.synced') + ' ' + st.headers + ' ' + ui('node.headersUnit') + ' · ' + l2HeadText(st) + ' · ' + ui('node.uploaded') + ' ' + uiFmt('node.countItems', up.lastUploadedSeq || 0) + (up.lastUploadAt ? ' · ' + ui('node.lastUpload') + ' ' + fmtTime(up.lastUploadAt) : '') + (up.chainOk === false ? ' · ' + ui('node.chainBad') : '') + (up.blocked ? ' · ' + ui('node.blocked') : '')
       : ui('node.subOff');
     $('nodeNavBadge').textContent = on ? ui('nav.nodeOn') : ui('nav.nodeOff');
     $('nodeNavBadge').className = 'node-badge ' + (on ? 'on' : 'off');
@@ -2579,7 +2579,7 @@ async function refreshNodePanel() {
       <div class="stat-card"><div class="stat-label">${ui('node.statUploaded')}</div><div class="stat-value">${uiFmt('node.countItems', up.lastUploadedSeq || 0)}</div></div>
       <div class="stat-card"><div class="stat-label">${ui('node.statLastUpload')}</div><div class="stat-value">${esc(fmtTime(up.lastUploadAt) || '—')}</div></div>
       <div class="stat-card"><div class="stat-label">${ui('node.statFailures')}</div><div class="stat-value">${uiFmt('node.countTimes', up.failures || 0)}</div></div>
-      <div class="stat-card"><div class="stat-label">${ui('node.statChain')}</div><div class="stat-value">${up.chainOk === false ? ui('common.abnormal') : ui('common.ok')}</div></div>
+      <div class="stat-card"><div class="stat-label">${ui('node.statChain')}</div><div class="stat-value">${up.blocked ? ui('node.blocked') : (up.chainOk === false ? ui('common.abnormal') : ui('common.ok'))}</div></div>
       <div class="stat-card"><div class="stat-label">${ui('node.statIdentity')}</div><div class="stat-value">${st.hasForumIdentity ? (st.nodeAccountName ? uiFmt('node.boundName', esc(st.nodeAccountName)) : ui('node.bound')) : ui('node.unbound')}</div></div>`;
     // 激活即分配（v0.3.3）：未绑定时露激活按钮；已绑定时只展示账号名。
     const actBtn = $('nodeActivateBtn');
