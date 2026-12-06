@@ -322,7 +322,7 @@ async function initNode() {
   nodeManager.on('sync', (st) => sendToRenderer('node:sync', st));
   nodeManager.on('upload', (st) => sendToRenderer('node:sync', st));
   nodeManager.on('chain-broken', () => sendToRenderer('node:sync', nodeManager.status()));
-  nodeManager.on('chain-rebased', () => sendToRenderer('node:sync', nodeManager.status()));
+  nodeManager.on('blocked', () => sendToRenderer('node:sync', nodeManager.status()));
   if (store.state.node.enabled) {
     try {
       await nodeManager.start();
