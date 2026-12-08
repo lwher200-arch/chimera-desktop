@@ -36,7 +36,7 @@ Bearer 会话调 GET /api/health 即回全量计数（posts/accounts/groups/mess
 - `npm test` 281 项全过；专项 translate-mixed 22、spacing 20、mixed-gate 31、
   chat-redesign 61、delete-confirm 73、dm-mention 6、auto-update-toggle 44、
   node-409-failclosed 45、bug-log 8、translate-long-fallback 8 全过；新增
-  community-head-counts 18 项；Driver A 走一遍（不登录、不发消息、不写任何线上状态）。
+  community-head-counts 18 项；Driver A 12 项全过（不登录、不发消息、不写任何线上状态；深浅两主题、登录页中文、v0.3.31 边栏戳、零 live 请求、零控制台错误）。
 
 ## 已知局限（诚实项）
 
