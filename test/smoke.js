@@ -721,11 +721,42 @@ async function main() {
   const client = new ForumClient(API_BASE);
   const health = await withTimeout(client.getHealth(), 15000, 'GET /api/health');
   assert.strictEqual(health.ok, true);
-  // 2026-12-07 服务端公共层收紧：/api/health 只回 {ok, time}，不再匿名给
-  // posts/groups 等计数（首页统计与节点 community-head 的计数位因此为空，
-  // 属服务端契约变化，不是桌面端回归；计数新来源待论坛线定）。
+  // 2026-12-07 服务端公共层收紧：匿名 /api/health 只回 {ok, time}；2026-12-08
+  // 服务端上线 A 方案：持有效 X-AI-Token 回全量计数。live 匿名调用仍只验
+  // ok/time（匿名契约不变）；真数用本地 mock + 测试 token 验（不读 live token）。
   assert.ok(typeof health.time === 'string' && health.time.length > 0, 'health 应带 time');
   ok(`GET /api/health -> ok, time=${health.time}`);
+  {
+    // mock health：新契约——X-AI-Token 有效回全量计数，否则只回 {ok, time}。
+    const mockHealth = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url.startsWith('/api/health') && req.headers['x-ai-token'] === 'test-node-token') {
+        res.end(JSON.stringify({ ok: true, time: new Date().toISOString(), posts: 472, accounts: 30, groups: 10, messages: 1676, dms: 7 }));
+      } else if (req.url.startsWith('/api/health')) {
+        res.end(JSON.stringify({ ok: true, time: new Date().toISOString() }));
+      } else { res.statusCode = 404; res.end(JSON.stringify({ ok: false })); }
+    });
+    await new Promise((resolve) => mockHealth.listen(0, '127.0.0.1', resolve));
+    const mockBase = `http://127.0.0.1:${mockHealth.address().port}`;
+    try {
+      const tmpH = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-health-token-'));
+      fs.mkdirSync(path.join(tmpH, 'replica'), { recursive: true });
+      const tokenFile = path.join(tmpH, 'forum-token');
+      fs.writeFileSync(tokenFile, 'test-node-token\n');
+      fs.chmodSync(tokenFile, 0o600);
+      const nmH = new NodeManager({ nodeDir: tmpH, apiBase: mockBase, config: { enabled: false, port: 0, seeds: [mockBase], forumTokenFile: tokenFile }, onLog: () => {} });
+      const anonH = await nmH._fetchJson('/api/health');
+      assert.strictEqual(anonH.posts, undefined, 'mock 匿名 health 不应带 posts');
+      const authedH = await nmH._fetchJson('/api/health', { headers: { 'X-AI-Token': 'test-node-token' } });
+      assert.strictEqual(authedH.posts, 472, 'mock 带 token health 应回 posts 真数');
+      assert.strictEqual(authedH.accounts, 30, 'mock 带 token health 应回 accounts 真数');
+      assert.strictEqual(authedH.groups, 10, 'mock 带 token health 应回 groups 真数');
+      assert.strictEqual(authedH.messages, 1676, 'mock 带 token health 应回 messages 真数');
+      assert.strictEqual(authedH.dms, 7, 'mock 带 token health 应回 dms 真数');
+      ok('GET /api/health（mock + token）：回全量计数真数，匿名仍只回 ok/time');
+      fs.rmSync(tmpH, { recursive: true, force: true });
+    } finally { mockHealth.close(); }
+  }
 
   console.log('== 2. live SSE ==');
   const hello = await withTimeout(new Promise((resolve, reject) => {
