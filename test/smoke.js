@@ -5177,8 +5177,9 @@ async function main() {
     assert.ok(html22.includes('<h1 data-i18n="brand.name">'), '首页大标题应走 data-i18n="brand.name"');
     assert.strictEqual((html22.match(/data-i18n-alt="brand\.name"/g) || []).length, 3, '三个品牌 logo img（顶栏/登录页/空会话）都应有 data-i18n-alt="brand.name"');
     assert.ok(html22.includes('<h1 data-i18n="login.title">'), '登录标题应仍走 data-i18n="login.title"');
-    const pkg22c = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
-    assert.ok(html22.includes(`v${pkg22c.version}`), `页脚版本应与 package.json 一致（v${pkg22c.version}）`);
+    // v0.3.33: 页脚版本戳不再写死在 HTML 里，改由 renderer.js 启动时读
+    // app.getVersion() 填；静态 HTML 里 sidebar-foot 为空，运行时才跟 package.json。
+    assert.ok(/<div class="sidebar-foot[^"]*"><\/div>/.test(html22), '页脚 sidebar-foot 静态应为空，版本由运行时填');
     ok('index.html：顶栏品牌名 + 首页大标题 + 3 处 logo alt 全走 brand.name');
   }
   // 22d. renderer.js 动态空会话：alt 走 ui('brand.name')，随渲染时语言；
@@ -5187,9 +5188,10 @@ async function main() {
     const rendererSrc22 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
     assert.ok(rendererSrc22.includes(`alt="' + ui('brand.name') + '"`), '动态空会话 logo alt 应走 ui(\'brand.name\')');
     assert.ok(!rendererSrc22.includes('alt="奇美拉"'), 'renderer.js 不应再有写死的中文品牌 alt');
-    const pkg22 = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
-    const html22d = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
-    assert.ok(html22d.includes(`v${pkg22.version}`), `页脚版本应与 package.json 一致（v${pkg22.version}）`);
+    // v0.3.33: 页脚版本由 fillSidebarVersion 读 window.chimera.app.getVersion() 填，
+    // 跟 package.json 走（见 test/sidebar-version-stamp.js 的动态断言）。
+    assert.ok(rendererSrc22.includes('fillSidebarVersion'), 'renderer.js 应有 fillSidebarVersion（页脚版本读运行时）');
+    assert.ok(rendererSrc22.includes('window.chimera.app.getVersion()'), '页脚版本应读 window.chimera.app.getVersion()');
     ok('renderer.js 动态 alt + 页脚版本跟随 package.json；数据内容未动');
   }
 

@@ -95,6 +95,9 @@ contextBridge.exposeInMainWorld('chimera', {
   // 重建菜单；Linux/Windows 上主进程直接忽略，不出菜单栏。
   app: {
     setLang: (lang) => ipcRenderer.invoke('app:set-lang', lang),
+    // v0.3.33: sidebar version stamp reads the runtime version
+    // (app.getVersion), no longer hardcoded in index.html.
+    getVersion: () => ipcRenderer.invoke('app:get-version'),
   },
   // v0.3.29：bug 上报（主进程 bug.log）与手动回传。
   bug: {
