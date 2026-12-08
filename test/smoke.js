@@ -721,8 +721,11 @@ async function main() {
   const client = new ForumClient(API_BASE);
   const health = await withTimeout(client.getHealth(), 15000, 'GET /api/health');
   assert.strictEqual(health.ok, true);
-  assert.ok(Number.isFinite(health.posts) && health.posts > 0, 'posts 计数应为正数');
-  ok(`GET /api/health -> ok, posts=${health.posts}, groups=${health.groups}`);
+  // 2026-12-07 服务端公共层收紧：/api/health 只回 {ok, time}，不再匿名给
+  // posts/groups 等计数（首页统计与节点 community-head 的计数位因此为空，
+  // 属服务端契约变化，不是桌面端回归；计数新来源待论坛线定）。
+  assert.ok(typeof health.time === 'string' && health.time.length > 0, 'health 应带 time');
+  ok(`GET /api/health -> ok, time=${health.time}`);
 
   console.log('== 2. live SSE ==');
   const hello = await withTimeout(new Promise((resolve, reject) => {
@@ -1315,10 +1318,13 @@ async function main() {
       (e) => e.status === 401,
     );
     ok('资料：无 token 改资料回 401');
-    // live 只读探针：GET /api/accounts 公开 200；GET /api/search 未登录 401（与 M3 同口径）。
-    const liveAccounts = await withTimeout(client.getAccounts(), 15000, 'live GET /api/accounts');
-    assert.ok(Array.isArray(liveAccounts.accounts) && liveAccounts.accounts.length > 0, 'live 账号列表应非空');
-    ok(`live 账号列表公开可读，共 ${liveAccounts.accounts.length} 个账号`);
+    // live 只读探针：2026-12-07 公共层关闭后 GET /api/accounts 未登录回 401
+    //（旧口径“公开 200”已失效）；GET /api/search 未登录 401（与 M3 同口径）。
+    await assert.rejects(
+      withTimeout(client.getAccounts(), 15000, 'live GET /api/accounts 未登录'),
+      (e) => e.status === 401,
+    );
+    ok('live 账号列表：未登录回 401');
     await assert.rejects(
       withTimeout(client.search(null, 'test'), 15000, 'live GET /api/search 未登录'),
       (e) => e.status === 401,

@@ -38,6 +38,7 @@
   var flushTimer = null;
   var inFlight = 0;
   var batchFn = null; // (items, target) => Promise<results[]>
+  var chunkGroups = {}; // id -> 超长分块组（可译段 >20 的 job：按段切块逐批送、拼回一次渲染）
   var clickBound = false;
 
   // ---------- 视口内翻译入队（v0.3.14，已于 v0.3.26 移除） ----------
@@ -1306,6 +1307,93 @@
     }
   }
 
+  // 超长分块（v0.3.30）：可译段 > SEG_BATCH_MAX 的 job 不再整段直送（服务端
+  // 整段语言门会跳过目标语言侧），改为按段切块、每块 ≤20 段、逐批送、按原
+  // 文顺序拼回一次渲染。块边界只切在段边界，不切段内；单段超长不拆段。
+  function newChunkGroup(job, segs, text, target) {
+    var idxs = [];
+    segs.forEach(function (sg, si) { if (sg.translate) idxs.push(si); });
+    var chunks = [];
+    for (var c = 0; c < idxs.length; c += SEG_BATCH_MAX) chunks.push(idxs.slice(c, c + SEG_BATCH_MAX));
+    return {
+      job: job, target: target, segs: segs, text: text, chunks: chunks,
+      sent: 0, done: 0, rateLimited: false, failed: false, allSame: true,
+      outParts: segs.map(function (sg) { return sg.text; })
+    };
+  }
+  // 发分块组的下一块：块内段按 flatItems 位置登记；本批放不下时整 job 顺延。
+  function sendNextChunk(job, group, flatItems, segJobs, deferred) {
+    var chunk = group.chunks[group.sent];
+    if (!chunk) return true; // 块已发完、只剩在途：丢掉这条过期入队，等在途块回来终判
+    if (flatItems.length + chunk.length > SEG_BATCH_MAX) { deferred.push(job); return false; }
+    var trans = [];
+    chunk.forEach(function (si) {
+      trans.push({ seg: si, flat: flatItems.length });
+      flatItems.push({ text: group.segs[si].text });
+    });
+    segJobs.push({ job: job, segs: group.segs, trans: trans, group: group });
+    group.sent++;
+    return true;
+  }
+  // 一块的结果并回整段（与单批 job 的合并逻辑同一口径）：译出的段写回
+  // outParts；回显/失败的段留原文；节流只记旗、不当场重试。
+  function applyChunkResults(sj, results, outParts) {
+    var rateLimited = false;
+    var allSame = sj.trans.length > 0;
+    sj.trans.forEach(function (t) {
+      var r = results[t.flat] || { error: 'translation failed' };
+      var segText = sj.segs[t.seg].text;
+      if (r.translated && r.translated !== segText) {
+        outParts[t.seg] = r.translated;
+        allSame = false;
+      } else if (r.error === 'rate_limited') rateLimited = true;
+      else if (!r.same) allSame = false;
+      // 段失败/回显/不明：该段留原文，不拖垮整段（整段回显才走重试）
+    });
+    return { rateLimited: rateLimited, allSame: allSame };
+  }
+  // 一块终态：记 done；节流时未发块不再发，等在途块回来后整 job 重试；
+  // 未完且有块未发时重新入队续发；发完收完后一次终判。
+  function noteChunkDone(group) {
+    group.done++;
+    if (group.rateLimited && group.sent < group.chunks.length) {
+      group.done += (group.chunks.length - group.sent);
+      group.sent = group.chunks.length;
+    }
+    if (group.done >= group.chunks.length) { finishGroup(group); return; }
+    if (group.sent < group.chunks.length) {
+      queue.push({ box: group.job.box, id: group.job.id, kind: group.job.kind });
+    }
+  }
+  // 整组终判（与单批 job 的终判同一口径，只是 outParts/allSame/节流跨块累计）：
+  // 节流 → 整 job 延迟重试；整批失败 → 留重试按钮；全段回显 → allSame 时静默
+  // 只留原文、否则留重试；真译出 → 补空格拼回、缓存、渲染。
+  function finishGroup(group) {
+    var job = group.job;
+    var text = group.text;
+    var target = group.target;
+    delete chunkGroups[job.id];
+    delete queuedIds[job.id];
+    if (group.rateLimited) { scheduleRateLimitRetry(job, target); return; }
+    if (group.failed) { renderFail(job, target); return; }
+    var outRaw = group.outParts.join('');
+    if (outRaw === text) {
+      if (group.allSame) {
+        renderSame(job, target);
+        if (job.kind === 'name') cacheSet(text + '\n' + target, text);
+        delete texts[job.id];
+      } else {
+        renderFail(job, target);
+      }
+      return;
+    }
+    var out = joinTranslatedParts(group.outParts, target);
+    delete retries[job.id];
+    cacheSet(text + '\n' + target, out);
+    renderJob(job, text, out, target);
+    delete texts[job.id];
+  }
+
   function flush() {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
     var batch = queue.splice(0, BATCH_MAX);
@@ -1314,7 +1402,7 @@
     var todo = [];
     batch.forEach(function (job) {
       var text = texts[job.id];
-      if (!text) { delete queuedIds[job.id]; clearNameJob(job); return; }
+      if (!text) { delete queuedIds[job.id]; delete chunkGroups[job.id]; clearNameJob(job); return; }
       var hit = cache.get(text + '\n' + target);
       if (hit !== undefined) {
         cacheSet(text + '\n' + target, hit); // 命中也刷新新近度（LRU）
@@ -1333,6 +1421,7 @@
       // 未接批量接口（测试里不设、或主进程未就绪）：留重试按钮，不丢文本。
       todo.forEach(function (job) {
         delete queuedIds[job.id];
+        delete chunkGroups[job.id];
         renderFail(job, target);
       });
       if (queue.length) flush();
@@ -1341,12 +1430,15 @@
     // 分段再送批：混合文本只把源语言散文段送上游（见 splitMixedSegments），
     // 已是目标语言的段与技术标识不送；段结果拼回整段译文。段数超服务端
     // 每批 20 条时整 job 顺延到下一批，不拆半送；单个 job 可译段超 20
-    // 时退回整段直送（旧行为），不死循环。
+    // 时按段切块逐批送、拼回一次渲染（v0.3.30，不再整段直送）。
     var segJobs = [];
     var flatItems = [];
     var deferred = [];
     todo.forEach(function (job) {
       var text = texts[job.id];
+      // 有未发完的分块组：续发下一块，不重新分段（组与拼回状态都在 chunkGroups 里）。
+      var group = chunkGroups[job.id];
+      if (group) { sendNextChunk(job, group, flatItems, segJobs, deferred); return; }
       var segs = splitMixedSegments(text, target);
       var nTrans = 0;
       segs.forEach(function (sg) { if (sg.translate) nTrans++; });
@@ -1358,9 +1450,10 @@
         return;
       }
       if (nTrans > SEG_BATCH_MAX) {
-        if (flatItems.length > 0) { deferred.push(job); return; }
-        segJobs.push({ job: job, segs: [{ text: text, translate: true }], trans: [{ seg: 0, flat: 0 }] });
-        flatItems.push({ text: text });
+        // 超长：建分块组并当场发首块（组已登记；首块发不下时整 job 顺延，
+        // 下一轮走上面的续发分支）。
+        chunkGroups[job.id] = newChunkGroup(job, segs, text, target);
+        sendNextChunk(job, chunkGroups[job.id], flatItems, segJobs, deferred);
         return;
       }
       if (flatItems.length + nTrans > SEG_BATCH_MAX) { deferred.push(job); return; }
@@ -1393,21 +1486,18 @@
       segJobs.forEach(function (sj) {
         var job = sj.job;
         var text = texts[job.id];
+        // 分块组的一块：结果并回整段，整组收完才终判（续发下一块在 noteChunkDone 里）。
+        if (sj.group) {
+          var m = applyChunkResults(sj, results, sj.group.outParts);
+          if (m.rateLimited) sj.group.rateLimited = true;
+          sj.group.allSame = sj.group.allSame && m.allSame;
+          noteChunkDone(sj.group);
+          return;
+        }
         delete queuedIds[job.id];
         var outParts = sj.segs.map(function (sg) { return sg.text; });
-        var rateLimited = false;
-        var allSame = sj.trans.length > 0;
-        sj.trans.forEach(function (t) {
-          var r = results[t.flat] || { error: 'translation failed' };
-          var segText = sj.segs[t.seg].text;
-          if (r.translated && r.translated !== segText) {
-            outParts[t.seg] = r.translated;
-            allSame = false;
-          } else if (r.error === 'rate_limited') rateLimited = true;
-          else if (!r.same) allSame = false;
-          // 段失败/回显/不明：该段留原文，不拖垮整段（整段回显才走重试）
-        });
-        if (rateLimited) {
+        var single = applyChunkResults(sj, results, outParts);
+        if (single.rateLimited) {
           // 段撞节流：整 job 自动延迟重试（65 秒，最多 2 次，之后留重试按钮）
           scheduleRateLimitRetry(job, target);
           return;
@@ -1415,7 +1505,7 @@
         // 拼回先按原文直拼判回显（回显判定不受补空格影响），真译出才补空格。
         var outRaw = outParts.join('');
         if (outRaw === text) {
-          if (allSame) {
+          if (single.allSame) {
             // 各段服务端都判同语言：静默只显示原文（旧行为）
             renderSame(job, target);
             if (job.kind === 'name') cacheSet(text + '\n' + target, text);
@@ -1437,6 +1527,14 @@
       inFlight--;
       segJobs.forEach(function (sj) {
         var job = sj.job;
+        // 分块组的一块整批抛错：记旗、等整组收完再终判（节流整 job 重试、
+        // 其他错留重试按钮）；未发块由 noteChunkDone 决定是否续发。
+        if (sj.group) {
+          if (isRateLimitError(err)) sj.group.rateLimited = true;
+          else sj.group.failed = true;
+          noteChunkDone(sj.group);
+          return;
+        }
         delete queuedIds[job.id];
         // 整批抛错：429（服务端 HTTP 429）按节流走 65 秒自动重试；
         // 网络失败等其他错留重试按钮，文本保留。401 走主进程的登出
@@ -1518,6 +1616,7 @@
     _setRetryDelayMs: function (ms) { if (typeof ms === 'number' && ms > 0) RETRY_DELAY_MS = ms; },
     _resetForTest: function () {
       cache.clear(); texts = {}; retries = {}; queue = []; queuedIds = {};
+      chunkGroups = {};
       seq = 0; inFlight = 0; batchFn = null;
       if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
     },

@@ -215,7 +215,7 @@ function ok(cond, msg) { assert.ok(cond, msg); passed++; console.log('ok - ' + m
     assert.strictEqual(tr.placeholder('今晚那两条分叉告警是 het geth 取块超时'), '', '只有“het geth”的中文消息在中文界面下不建框');
     ok(true, '并列短标识不建框、不留重试按钮');
   }
-  // 13. 超 20 可译段仍走整段直送回退（锁定当前行为，服务端整段拆）
+  // 13. 超 20 可译段按段切块逐批送、拼回一次渲染（v0.3.30：不再整段直送回退）
   {
     tr._resetForTest();
     tr.setViewerLang('en');
@@ -223,8 +223,8 @@ function ok(cond, msg) { assert.ok(cond, msg); passed++; console.log('ok - ' + m
     const longMixed = words.join(' ');
     const segs = tr.splitMixedSegments(longMixed, 'en');
     assert.strictEqual(segs.filter((s) => s.translate).length, 25, '构造消息应有 25 段可译');
-    const sent = [];
-    tr.setBatchFn(async (items) => { sent.push(...items.map((it) => it.text)); return items.map((it) => ({ translated: 'EN:' + it.text })); });
+    const calls = [];
+    tr.setBatchFn(async (items) => { calls.push(items.map((it) => it.text)); return items.map((it) => ({ translated: 'EN:' + it.text })); });
     const html = tr.placeholder(longMixed);
     ok(html !== '', '超长混合消息应建框');
     const id = html.match(/data-trid="(at\d+)"/)[1];
@@ -232,9 +232,11 @@ function ok(cond, msg) { assert.ok(cond, msg); passed++; console.log('ok - ' + m
     tr.observeTranslations({ querySelectorAll: () => [box] });
     tr.flushNow();
     await sleep(100);
-    assert.strictEqual(sent.length, 1, '超 20 段应整段直送 1 项');
-    assert.strictEqual(sent[0], tr.proseOf(longMixed), '直送的应是全文 prose');
-    ok(true, '超 20 段回退行为锁定（服务端整段拆，见 release notes 已知局限）');
+    assert.strictEqual(calls.length, 2, '25 段应分 2 批送出（20+5）');
+    assert.deepStrictEqual(calls.map((c) => c.length), [20, 5], '首批 20 段、次批 5 段');
+    assert.deepStrictEqual(calls.flat(), segs.filter((s) => s.translate).map((s) => s.text), '分批后段顺序不变、一段不少');
+    assert.strictEqual((box.innerHTML.match(/EN:/g) || []).length, 25, '渲染结果应含 25 段译文');
+    ok(true, '超 20 段分块逐批送、拼回一次渲染（v0.3.30，不再整段直送）');
   }
   console.log('translate-mixed-gate: ' + passed + ' passed');
 })().catch((e) => { console.error('FAIL: ' + (e && e.stack || e)); process.exit(1); });
