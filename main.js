@@ -345,6 +345,9 @@ function registerIpc() {
     const l = (lang === 'en') ? 'en' : 'zh';
     return applyAppMenu(l, _uiStrings[l]);
   });
+  // v0.3.33: sidebar version stamp reads the runtime version;
+  // app.getVersion() follows package.json, no more hand edits per release.
+  ipcMain.handle('app:get-version', () => app.getVersion());
 
   ipcMain.handle('session:get', () => {
     const s = store.state.session;

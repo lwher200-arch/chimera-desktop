@@ -553,6 +553,19 @@ function setTransport(st, detail) {
   if (st === 'session-expired') resetToLogin();
 }
 
+// v0.3.33: sidebar version stamp reads the runtime version
+// (app.getVersion), no longer hardcoded in index.html.
+// Login-state independent, filled at startup; on any failure it stays
+// blank rather than showing a wrong version.
+async function fillSidebarVersion() {
+  try {
+    const v = await window.chimera.app.getVersion();
+    const el = document.querySelector('.sidebar-foot');
+    if (el && typeof v === 'string' && v) el.textContent = 'v' + v;
+  } catch { /* leave blank: never show a wrong version */ }
+}
+fillSidebarVersion();
+
 // ---------- session ----------
 async function boot() {
   const sess = await window.chimera.session.get();
