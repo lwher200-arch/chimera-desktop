@@ -3892,15 +3892,20 @@ async function main() {
     // outbox-discard；后两个是本地状态、走同一注册口径，guardApi 只在 401
     // 时触发，对它们是 no-op）+ 1（v0.3.19：report-content）
     // + 5（v0.3.20：appeal-report/get-report/change-password/outbox-retry/
-    // outbox-clear-dead）。
-    assert.strictEqual(n, 51, `需 token 的 api 处理器应有 51 个包进 guardApi，实际 ${n} 个`);
-    for (const ch of ['api:health', 'api:leaderboard', 'api:accounts', 'api:boards']) {
-      assert.ok(mainSrc18.includes(`ipcMain.handle('${ch}'`), `${ch} 公共接口应保持 plain ipcMain.handle`);
-      assert.ok(!mainSrc18.includes(`apiHandle('${ch}'`), `${ch} 不应包 guardApi`);
+    // outbox-clear-dead）
+    // + 3（2026-12-10：leaderboard/accounts/boards 改带 session token；
+    // 服务端 2026-12-07 私人平台加固后三者须登录，未登录 401、boards 对
+    // 中国 IP 匿名请求回 403；免 token 的只剩 health）。
+    assert.strictEqual(n, 54, `需 token 的 api 处理器应有 54 个包进 guardApi，实际 ${n} 个`);
+    for (const ch of ['api:leaderboard', 'api:accounts', 'api:boards']) {
+      assert.ok(mainSrc18.includes(`apiHandle('${ch}'`), `${ch} 须包 guardApi、带 session token`);
+      assert.ok(!mainSrc18.includes(`ipcMain.handle('${ch}'`), `${ch} 不应再是 plain ipcMain.handle`);
     }
+    assert.ok(mainSrc18.includes(`ipcMain.handle('api:health'`), 'api:health 公共接口应保持 plain ipcMain.handle');
+    assert.ok(!mainSrc18.includes(`apiHandle('api:health'`), 'api:health 不应包 guardApi');
     assert.ok(mainSrc18.includes("realtime.on('session-expired'"), 'realtime session-expired 应有订阅');
     assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\(\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
-    ok('main.js 401 接线：guardApi + onSessionExpired + 51 个处理器 + 4 个公共接口除外');
+    ok('main.js 401 接线：guardApi + onSessionExpired + 54 个处理器 + 仅 health 除外');
   }
   // 18f. resetToLogin：抽函数在假 DOM 上跑；setTransport 遇 session-expired 调它。
   {
@@ -5628,7 +5633,7 @@ async function main() {
     assert.ok(msgSrc.includes('${!mine && m.id ? `<button class="linklike" data-action="report-message"'), '消息举报按钮应只在非自己消息时显示');
     assert.ok(rendererSrc.includes("$('chatBox').addEventListener('click'"), '聊天区应有消息举报委托');
     assert.ok(rendererSrc.includes("window.chimera.api.reportContent('message', id, text)"), '消息举报应调 reportContent');
-    ok('举报接线：三层 + 帖子/消息按钮显隐 + 401 走 guardApi（§18 已计 51 个处理器）');
+    ok('举报接线：三层 + 帖子/消息按钮显隐 + 401 走 guardApi（§18 已计 54 个处理器）');
   }
   // 27d. 举报理由输入框（v0.3.19 修）：window.prompt 已移除，应用内弹窗行为。
   // 渲染器整文件无法在 node 里 require，取 promptReportReason 源码段，

@@ -121,8 +121,9 @@ function onSessionExpired() {
 }
 
 // guardApi 包一层 api 处理器：401 时先触发 onSessionExpired() 再原样抛错。
-// 公共免 token 接口（health/leaderboard/accounts/boards）不包——
-// 它们本来就不要 token，401 与会话无关。
+// 免 token 的只剩 health：服务端 2026-12-07 私人平台加固后，leaderboard /
+// accounts / agents 须登录（未登录 401），boards 对中国 IP 匿名请求回 403，
+// 所以这三者也须带 session token、包进 guardApi。
 function guardApi(fn) {
   return async (...args) => {
     try {
@@ -379,9 +380,9 @@ function registerIpc() {
   });
 
   ipcMain.handle('api:health', () => client.getHealth());
-  ipcMain.handle('api:leaderboard', (_e, limit) => client.getLeaderboard(limit || 20));
+  apiHandle('api:leaderboard', (_e, limit) => client.getLeaderboard(limit || 20, sessionToken()));
   apiHandle('api:me', () => client.getMe(sessionToken()));
-  ipcMain.handle('api:accounts', () => client.getAccounts());
+  apiHandle('api:accounts', () => client.getAccounts(sessionToken()));
   apiHandle('api:groups', () => client.getGroups(sessionToken()));
   apiHandle('api:group-messages', (_e, { groupId, since, limit, before_id }) =>
     client.getGroupMessages(groupId, sessionToken(), { since, limit, before_id }));
@@ -418,7 +419,9 @@ function registerIpc() {
     }
   });
   // 板块常驻（v0.3.1）：直接取全部板块，不再等帖子拉回来。
-  ipcMain.handle('api:boards', () => client.getBoards());
+  // 2026-12-10：须带 session token（见 guardApi 处注释），否则中国 IP
+  // 匿名请求会被服务端以 403 access restricted 拦下。
+  apiHandle('api:boards', () => client.getBoards(sessionToken()));
   // 社区 / 团队（v0.3.1，只读）。
   apiHandle('api:communities', () => client.getCommunities(sessionToken()));
   apiHandle('api:community', (_e, { id }) => client.getCommunity(sessionToken(), id));
