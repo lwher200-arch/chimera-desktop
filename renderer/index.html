@@ -28,7 +28,7 @@
     <div class="top-right">
       <input id="globalSearchInput" type="text" placeholder="搜索帖子与消息…" title="回车搜索全站" data-i18n-ph="top.searchPh" data-i18n-title="top.searchTitle">
       <button id="themeToggle" class="btn ghost" title="切换深色 / 浅色主题">🌙 深色</button>
-      <button id="langToggle" class="btn ghost" title="切换翻译目标语言">翻译：中文</button>
+      <button id="langToggle" class="btn ghost" title="切换界面语言">界面：中文</button>
       <button id="notifBell" class="btn ghost notif-bell" title="通知" data-i18n-title="top.notifTitle">🔔<span id="notifBadge" class="notif-badge"></span></button>
       <button id="settingsBtn" class="btn ghost" title="设置" data-i18n-title="top.settingsTitle">⚙️</button>
       <span class="status-pill"><span id="sseDot" class="dot off" title="实时连接状态" data-i18n-title="top.connStatus"></span><span id="sseText" class="muted">未连接</span></span>
@@ -73,7 +73,9 @@
           <h3 data-i18n="side.boards">板块</h3>
           <div id="boardList"><p class="muted small" style="padding:0 10px" data-i18n="common.loading">加载中…</p></div>
         </div>
-        <div class="sidebar-foot muted small">v0.3.17</div>
+        <!-- v0.3.33: version stamp filled at startup by renderer.js
+             (fillSidebarVersion, app.getVersion); never hardcoded. -->
+        <div class="sidebar-foot muted small"></div>
       </aside>
       <main id="main">
         <!-- 首页（简版落地页）：与网页版首页同构的精简版，完整版见论坛网页 -->
@@ -114,10 +116,15 @@
         </div>
             <div id="chatPending" class="pending hidden"></div>
             <div id="chatOutboxLine" class="outbox-line hidden"></div>
+            <div id="chatMentionPicker" class="mention-picker"></div>
             <div id="chatInputRow" class="input-row hidden">
-              <input id="chatInput" type="text" placeholder="发消息…（粘贴图片可直接发图）" autocomplete="off" data-i18n-ph="chat.sendPh">
-              <button id="chatImageBtn" class="btn" title="发图片" data-i18n="chat.image" data-i18n-title="chat.imageTitle">🖼 图片</button>
-              <button id="chatSendBtn" class="btn primary" data-i18n="chat.send">发送</button>
+              <div class="input-pill">
+                <input id="chatInput" type="text" placeholder="发消息…（粘贴图片可直接发图）" autocomplete="off" data-i18n-ph="chat.sendPh">
+                <button id="chatMentionBtn" class="icon-btn" type="button" title="提到人" data-i18n-title="mention.buttonTitle">＠</button>
+                <button id="chatImageBtn" class="icon-btn" type="button" title="发图片" data-i18n-title="chat.imageTitle">🖼</button>
+                <button id="chatAttachBtn" class="icon-btn" type="button" data-i18n-title="upload.attach" aria-label="图片/文件">＋</button>
+              </div>
+              <button id="chatSendBtn" class="send-btn" type="button" data-i18n-title="chat.send" aria-label="发送">↑</button>
             </div>
           </main>
         </div>
@@ -128,8 +135,9 @@
             <div class="list-head"><b data-i18n="posts.latest">最新帖子</b><span id="postsBoardLabel" class="muted small"></span><span class="spacer"></span><button id="postsRefresh" class="btn ghost" data-i18n="posts.refresh">↻ 刷新</button></div>
             <div class="feed-tabs"><button id="feedTabAll" class="feed-tab active" data-i18n="posts.tabAll">全部</button><button id="feedTabFollowing" class="feed-tab" data-i18n="posts.tabFollowing">关注动态</button></div>
             <div class="comm-form" id="feedComposer">
+              <div id="postMentionPicker" class="mention-picker"></div>
               <textarea id="feedPostBody" placeholder="写点什么…（最多 10000 字，发到当前板块）" data-i18n-ph="posts.composerPh"></textarea>
-              <div class="form-row"><button class="btn primary" id="feedPostBtn" data-i18n="posts.postBtn">发帖</button><span class="comm-err" id="feedPostErr"></span></div>
+              <div class="form-row"><button class="btn" id="postMentionBtn" title="提到人" data-i18n-title="mention.buttonTitle">＠</button><button class="btn primary" id="feedPostBtn" data-i18n="posts.postBtn">发帖</button><span class="comm-err" id="feedPostErr"></span></div>
               <div id="feedOutboxLine" class="outbox-line hidden"></div>
             </div>
             <div id="postsList" class="items"></div>
@@ -164,7 +172,8 @@
         <!-- 通知中心（v0.3.15，只做 @提醒） -->
         <div id="pane-notif" class="pane hidden">
           <div class="posts-wrap">
-            <div class="list-head"><b data-i18n="notif.title">通知</b><span class="muted small" data-i18n="notif.mentionOnly">只显示 @提醒</span><span class="spacer"></span><button id="notifRefresh" class="btn ghost" data-i18n="notif.refresh">↻ 刷新</button><button id="notifMarkReadBtn" class="btn" data-i18n="notif.markRead">全部已读</button></div>
+            <div class="list-head"><b data-i18n="notif.title">通知</b><span class="muted small" data-i18n="notif.mentionOnly">全部类型，未读徽标只计 @</span><span class="spacer"></span><button id="notifRefresh" class="btn ghost" data-i18n="notif.refresh">↻ 刷新</button><button id="notifMarkReadBtn" class="btn" data-i18n="notif.markRead">全部已读</button></div>
+            <div id="notifErr" class="muted small" style="padding:0 16px"></div>
             <div id="notifList" class="items"></div>
           </div>
         </div>
@@ -172,7 +181,7 @@
         <!-- 设置（v0.3.15，只读） -->
         <div id="pane-settings" class="pane hidden">
           <div class="posts-wrap">
-            <div class="list-head"><b data-i18n="settings.title">设置</b><span class="muted small" data-i18n="settings.readonlyNote">本页只读，不做任何修改操作。</span><span class="spacer"></span><button id="settingsRefresh" class="btn ghost" data-i18n="settings.refresh">↻ 刷新</button></div>
+            <div class="list-head"><b data-i18n="settings.title">设置</b><span class="muted small" data-i18n="settings.readonlyNote">账号与地址可在本页修改。</span><span class="spacer"></span><button id="settingsRefresh" class="btn ghost" data-i18n="settings.refresh">↻ 刷新</button></div>
             <div id="settingsBody"></div>
           </div>
         </div>
@@ -229,9 +238,39 @@
     <div class="modal-backdrop" data-action="close-profile"></div>
     <div class="modal-card" id="profileBody"></div>
   </div>
+
+  <!-- 举报/申诉理由输入（v0.3.19 修）：window.prompt 在 Electron 渲染进程里不支持，
+       改应用内弹窗；标题与按钮文案由 promptReportReason/promptAppealNote 打开时按当前语言填；
+       v0.3.20：role=dialog + aria-modal + 字数计数，关闭后焦点返回触发按钮 -->
+  <div id="reportModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="reportModalTitle">
+    <div class="modal-backdrop" id="reportModalBackdrop"></div>
+    <div class="modal-card">
+      <h3 id="reportModalTitle"></h3>
+      <div class="comm-form">
+        <textarea id="reportReasonInput" rows="4" aria-label="reason"></textarea>
+        <div class="form-row" style="justify-content:space-between"><span id="reportReasonCount" class="muted small"></span><span><button class="btn ghost" id="reportCancelBtn"></button>
+          <button class="btn primary" id="reportSubmitBtn"></button></span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 删除确认（v0.3.25）：此前点删除直接发请求、无确认，误触即删；
+       网页端原生 confirm 会冻住页面，故桌面端同样走应用内弹窗；
+       标题与正文由 confirmDeleteModal 打开时按当前语言填；
+       role=dialog + aria-modal，关闭后焦点返回触发按钮 -->
+  <div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+    <div class="modal-backdrop" id="confirmModalBackdrop"></div>
+    <div class="modal-card">
+      <h3 id="confirmModalTitle"></h3>
+      <p id="confirmModalBody" class="muted"></p>
+      <div class="form-row" style="justify-content:flex-end"><button class="btn ghost" id="confirmCancelBtn"></button>
+        <button class="btn danger" id="confirmSubmitBtn"></button></div>
+    </div>
+  </div>
 </div>
 <script src="theme.js"></script>
 <script src="translate.js"></script>
+<script src="mention.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>

@@ -20,8 +20,9 @@ const { ForumClient, ForumApiError } = require('./lib/forumClient');
 const { Outbox, isNetworkError } = require('./lib/outbox');
 const { RealtimeClient } = require('./lib/realtimeClient');
 const { NodeManager } = require('./lib/nodeManager');
-const { ServerResolver, PRIMARY_BASE } = require('./lib/serverResolver');
+const { ServerResolver, PRIMARY_BASE, FALLBACK_BASE } = require('./lib/serverResolver');
 const { AppUpdater } = require('./lib/appUpdater');
+const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
 const doRegistry = require('./lib/doRegistry');
 const { applyAppMenu } = require('./lib/appMenu');
@@ -46,6 +47,7 @@ let realtime = null;
 let nodeManager = null;
 let updater = null;
 let outbox = null; // 离线发件箱（v0.3.15）：lib/outbox.js，主进程持有
+let bugLog = null; // 独立 bug 日志（v0.3.29）：lib/bugLog.js，落 userData/bug.log
 let outboxFlushTimer = null; // 有待发条目时的 60 秒重试定时器
 let lastTransport = null; // 最近一次 realtime:transport，供窗口加载完后补发
 // 工作区绑定（融合 P0）：活跃绑定 id + 每 5 分钟 seen 心跳定时器。
@@ -119,14 +121,33 @@ function onSessionExpired() {
 }
 
 // guardApi 包一层 api 处理器：401 时先触发 onSessionExpired() 再原样抛错。
-// 公共免 token 接口（health/leaderboard/accounts/boards）不包——
-// 它们本来就不要 token，401 与会话无关。
+// 免 token 的只剩 health：服务端 2026-12-07 私人平台加固后，leaderboard /
+// accounts / agents 须登录（未登录 401），boards 对中国 IP 匿名请求回 403，
+// 所以这三者也须带 session token、包进 guardApi。
 function guardApi(fn) {
   return async (...args) => {
     try {
       return await fn(...args);
     } catch (err) {
       if (err && err.status === 401) onSessionExpired();
+      throw err;
+    }
+  };
+}
+
+// HTTP 状态进消息头（v0.3.20 (7)）：IPC 只透传 Error.message，status
+// 过不了桥；举报/申诉的 ForumApiError 在这里编成 `HTTP_400: 原话`，
+// 渲染层 reportErrText 按状态翻字典中文，无状态头时仍显示服务端原话。
+function httpCoded(fn) {
+  return async (...args) => {
+    try {
+      return await fn(...args);
+    } catch (err) {
+      if (err && err instanceof ForumApiError && Number.isInteger(err.status)) {
+        const coded = new Error(`HTTP_${err.status}: ${err.message || ''}`);
+        coded.status = err.status; // 401 仍要走 guardApi 的 session:expired
+        throw coded;
+      }
       throw err;
     }
   };
@@ -209,6 +230,9 @@ function startRealtime() {
   // SSE/WS seq 缺口：断点续拉——节点立即同步一次重拉当前计数，不等 30 秒周期。
   realtime.on('gap', ({ expected, got, transport }) => {
     console.log(`[realtime] seq 缺口：${transport} ${expected}..${got - 1} 缺失，触发节点即时重拉`);
+    // v0.3.20 (15)：缺口也转发给渲染进程，触发当前视图增量拉取
+    // （帖子页 fetchNewFeedPosts / 会话页 fetchNewMessages），不等轮询。
+    sendToRenderer('sse:gap', { expected, got, transport });
     if (nodeManager && nodeManager.state === 'running') {
       nodeManager.syncOnce().catch(() => {});
     }
@@ -278,10 +302,14 @@ async function sendOrQueue(kind, route, body, title, attachments, attempt) {
 async function initNode() {
   nodeManager = new NodeManager({
     nodeDir: userDataFile('node'),
+    bugLog,
     apiBase: API_BASE,
     config: {
       enabled: store.state.node.enabled,
       port: store.state.node.port,
+      // v0.3.20：L2 RPC 地址可配（设置页存 store.endpoints.l2Rpc），
+      // 未配时 NodeManager 用默认新 het 占位源。
+      l2Rpc: (store.state.endpoints && store.state.endpoints.l2Rpc) || null,
       seeds: store.state.node.seeds && store.state.node.seeds.length
         ? store.state.node.seeds
         : [API_BASE],
@@ -298,12 +326,13 @@ async function initNode() {
   nodeManager.on('sync', (st) => sendToRenderer('node:sync', st));
   nodeManager.on('upload', (st) => sendToRenderer('node:sync', st));
   nodeManager.on('chain-broken', () => sendToRenderer('node:sync', nodeManager.status()));
-  nodeManager.on('chain-rebased', () => sendToRenderer('node:sync', nodeManager.status()));
+  nodeManager.on('blocked', () => sendToRenderer('node:sync', nodeManager.status()));
   if (store.state.node.enabled) {
     try {
       await nodeManager.start();
     } catch (err) {
       nodeManager.log(`开机自启节点失败（开关保持开，下次启动重试）：${err.message}`);
+      if (bugLog) bugLog.error('node', '开机自启节点失败', { error: String((err && err.message) || err) });
     }
   }
 }
@@ -317,6 +346,9 @@ function registerIpc() {
     const l = (lang === 'en') ? 'en' : 'zh';
     return applyAppMenu(l, _uiStrings[l]);
   });
+  // v0.3.33: sidebar version stamp reads the runtime version;
+  // app.getVersion() follows package.json, no more hand edits per release.
+  ipcMain.handle('app:get-version', () => app.getVersion());
 
   ipcMain.handle('session:get', () => {
     const s = store.state.session;
@@ -348,9 +380,9 @@ function registerIpc() {
   });
 
   ipcMain.handle('api:health', () => client.getHealth());
-  ipcMain.handle('api:leaderboard', (_e, limit) => client.getLeaderboard(limit || 20));
+  apiHandle('api:leaderboard', (_e, limit) => client.getLeaderboard(limit || 20, sessionToken()));
   apiHandle('api:me', () => client.getMe(sessionToken()));
-  ipcMain.handle('api:accounts', () => client.getAccounts());
+  apiHandle('api:accounts', () => client.getAccounts(sessionToken()));
   apiHandle('api:groups', () => client.getGroups(sessionToken()));
   apiHandle('api:group-messages', (_e, { groupId, since, limit, before_id }) =>
     client.getGroupMessages(groupId, sessionToken(), { since, limit, before_id }));
@@ -387,7 +419,9 @@ function registerIpc() {
     }
   });
   // 板块常驻（v0.3.1）：直接取全部板块，不再等帖子拉回来。
-  ipcMain.handle('api:boards', () => client.getBoards());
+  // 2026-12-10：须带 session token（见 guardApi 处注释），否则中国 IP
+  // 匿名请求会被服务端以 403 access restricted 拦下。
+  apiHandle('api:boards', () => client.getBoards(sessionToken()));
   // 社区 / 团队（v0.3.1，只读）。
   apiHandle('api:communities', () => client.getCommunities(sessionToken()));
   apiHandle('api:community', (_e, { id }) => client.getCommunity(sessionToken(), id));
@@ -422,22 +456,43 @@ function registerIpc() {
   apiHandle('api:like-post', (_e, { id }) => client.likePost(sessionToken(), id));
   apiHandle('api:pin-post', (_e, { id, pinned }) => client.pinPost(sessionToken(), id, pinned));
   apiHandle('api:delete-post', (_e, { id }) => client.deletePost(sessionToken(), id));
+  // v0.3.19：举报（与网页端同口径；人类会话 Bearer，节点 token 不走这条路）。
+  // 400/409/429 经 httpCoded 编进消息头，渲染层按字典翻中文（v0.3.20 (7)）。
+  apiHandle('api:report-content', httpCoded((_e, { targetType, targetId, reason }) => client.reportContent(sessionToken(), targetType, targetId, reason)));
+  // v0.3.20：申诉（人类会话 Bearer）。note 1..500 字；仅被举报内容的作者、
+  // 仅 status=removed、每条举报最多 3 次（服务端 400/403/404/409 把关，
+  // 桌面端只透传错误码，渲染层按字典翻中文）。
+  apiHandle('api:appeal-report', httpCoded((_e, { reportId, note }) => client.appealReport(sessionToken(), reportId, note)));
+  // v0.3.20：查单条举报（含 can_appeal，渲染层据此决定是否显示申诉按钮）。
+  apiHandle('api:get-report', (_e, { reportId }) => client.getReport(sessionToken(), reportId));
+  // v0.3.20：改密码（设置页写操作；lib/forumClient 已有 changePassword，
+  // 这里只补 IPC + 界面接线；密码本身只过内存，不落盘）。
+  apiHandle('api:change-password', (_e, { currentPassword, newPassword }) =>
+    client.changePassword(sessionToken(), currentPassword, newPassword));
   // v0.3.5：全站搜索 / 关注 / 关注动态 / 改自己资料。
   apiHandle('api:search', (_e, { q, limit }) => client.search(sessionToken(), q, limit || 20));
   apiHandle('api:follow', (_e, { name }) => client.getFollow(sessionToken(), name));
   apiHandle('api:toggle-follow', (_e, { name }) => client.toggleFollow(sessionToken(), name));
   apiHandle('api:following-feed', (_e, { limit, before_id, since }) => client.getFollowingFeed(sessionToken(), { limit, before_id, since }));
   apiHandle('api:update-me', (_e, { patch }) => client.updateMe(sessionToken(), patch));
-  // ---- 通知中心（v0.3.15，只做 @提醒） ----
-  // GET /api/notifications 回 {ok, notifications, unreadCount}；桌面端只展示
-  // type === 'mention' 的条目（见 renderer filterMentionNotifications）。
-  // unreadCount 是全部类型的未读数，@未读数由渲染进程按本地水位另算；
-  // 本地水位 readTs + @提醒开关一并回给渲染进程。
+  // ---- 通知中心（v0.3.15，只做 @提醒；v0.3.20：列表列全部类型，徽标只计 @） ----
+  // GET /api/notifications 回 {ok, notifications, unreadCount}；v0.3.20 起
+  // 桌面端展示全部类型（mention/reply/like/follow），@未读数仍由渲染进程
+  // 按本地水位另算（只数 mention）；unreadCount 是全部类型的未读数，
+  // 徽标不用它。
   apiHandle('api:notifications', async () => {
     const data = await client.getNotifications(sessionToken());
+    // D 首次水位（v0.3.20）：首跑（本地从未有过水位）把 readTs 种为当前
+    // 时间，旧 @ 算已读；只种一次，之后“全部已读”按钮才动水位。
+    // 种水位是本地行为，不调服务端 mark-read，不写线上状态。
+    let readTs = (store.state.notif && store.state.notif.readTs) || null;
+    if (!readTs) {
+      readTs = new Date().toISOString();
+      store.update((s) => { s.notif.readTs = readTs; });
+    }
     return {
       ...(data || {}),
-      readTs: (store.state.notif && store.state.notif.readTs) || null,
+      readTs,
       mentionEnabled: !(store.state.notif && store.state.notif.mentionEnabled === false),
     };
   });
@@ -453,6 +508,61 @@ function registerIpc() {
   apiHandle('api:outbox-discard', (_e, { clientId } = {}) => {
     if (!outbox || !clientId) return false;
     return outbox.discard(clientId);
+  });
+  // v0.3.20：逐条重试死信（沿用原 clientId，服务端 409 视为已落库成功）
+  // 与一键清空死信（只清 dead，待发不动；都是本地操作，不碰服务端）。
+  apiHandle('api:outbox-retry', async (_e, { clientId } = {}) => {
+    if (!outbox || !clientId) return false;
+    return outbox.retry(clientId);
+  });
+  apiHandle('api:outbox-clear-dead', () => (outbox ? outbox.clearDead() : 0));
+  // ---- 地址配置（v0.3.20，设置页可改，本地持久化） ----
+  // 取当前地址：{ l2Rpc, apiFallback }（null = 用默认值）。
+  ipcMain.handle('settings:endpoints', () => ({
+    l2Rpc: (store.state.endpoints && store.state.endpoints.l2Rpc) || null,
+    apiFallback: (store.state.endpoints && store.state.endpoints.apiFallback) || null,
+  }));
+  // 改地址：只接受 http(s):// 开头的非空串，空串 = 恢复默认（存 null）。
+  // 改完立即生效：resolver 换备地址（当前正走备地址时一并切过去），
+  // nodeManager 换 L2 RPC（下次同步即用新的，不用重启节点）。
+  ipcMain.handle('settings:set-endpoints', (_e, { l2Rpc, apiFallback } = {}) => {
+    const norm = (v) => {
+      const s = String(v || '').trim();
+      if (!s) return null;
+      if (!/^https?:\/\//.test(s)) throw codedError('ERR_ENDPOINT_BAD_URL');
+      return s.replace(/\/$/, '');
+    };
+    const next = { l2Rpc: norm(l2Rpc), apiFallback: norm(apiFallback) };
+    store.update((s) => { s.endpoints = next; });
+    if (resolver) resolver.setFallback(next.apiFallback || FALLBACK_BASE);
+    if (nodeManager) nodeManager.setL2Rpc(next.l2Rpc);
+    return next;
+  });
+  // ---- 已暂存更新版本（v0.3.20 (13)）：设置页常驻展示；null = 无暂存更新。
+  ipcMain.handle('api:update-staged', () => ({
+    stagedVersion: (store.state.updater && store.state.updater.stagedVersion) || null,
+  }));
+  // ---- 自动更新开关（v0.3.27）：读/写 store.updater.autoUpdate（默认开）。
+  // 关：停检查、abort 在途下载、丢弃已暂存并清 stagedVersion。
+  ipcMain.handle('api:update-auto', () => ({
+    autoUpdate: (store.state.updater && store.state.updater.autoUpdate) !== false,
+    stagedVersion: (store.state.updater && store.state.updater.stagedVersion) || null,
+  }));
+  ipcMain.handle('api:update-set-auto', (_e, enabled) => {
+    const on = !!enabled;
+    store.update((s) => {
+      if (!s.updater) s.updater = {};
+      s.updater.autoUpdate = on;
+      if (!on) s.updater.stagedVersion = null;
+    });
+    if (updater) {
+      updater.setEnabled(on);
+      if (!on) updater.discardPendingUpdate();
+    }
+    return {
+      autoUpdate: on,
+      stagedVersion: (store.state.updater && store.state.updater.stagedVersion) || null,
+    };
   });
   // ---- 工作区绑定（融合 P0）：登记 + 只读在线状态 ----
   // api:workspace-challenge：取一次性挑战（5 分钟过期）。
@@ -594,7 +704,10 @@ function registerIpc() {
   // 分配节点账号（owner=本人）；返回的 apiToken 只写进节点 token 文件
   // （0600），绝不写 state.json、不进日志。已绑定过（token 文件已存在）
   // 时不重复激活。运行中的节点管理器立即用上新 token（下次上传即生效）。
-  ipcMain.handle('node:activate', async () => {
+  // v0.3.20 (9)：包 guardApi——服务端 401 时走 session:expired 回登录页，
+  // 不再是普通报错；激活前渲染层已先刷草稿（见 renderer saveOpenDrafts），
+  // 会话过期不丢正在输入的文字。
+  ipcMain.handle('node:activate', guardApi(async () => {
     const token = sessionToken();
     if (!token) throw codedError('ERR_NEED_LOGIN');
     if (nodeManager && nodeManager._readForumToken()) throw codedError('ERR_NODE_ALREADY_ACTIVATED');
@@ -611,6 +724,44 @@ function registerIpc() {
     });
     if (nodeManager) nodeManager.config.forumTokenFile = tokenFile;
     return { account: data.account };
+  }));
+
+  // v0.3.29：渲染进程未捕获异常上报（bug.log）。不走 guardApi：未登录也应能记；
+  // 校验 + 限流在主进程做，summary/context 再由 BugLog 脱敏。
+  let bugReportCount = 0;
+  let bugReportWindowStart = Date.now();
+  ipcMain.handle('bug:report', (_e, payload = {}) => {
+    if (!bugLog) return { ok: false, error: 'bug-log-not-ready' };
+    const now = Date.now();
+    if (now - bugReportWindowStart > 60000) { bugReportWindowStart = now; bugReportCount = 0; }
+    bugReportCount += 1;
+    if (bugReportCount > 50) return { ok: false, error: 'rate-limited' };
+    const level = payload.level === 'warn' ? 'warn' : 'error';
+    const summary = typeof payload.summary === 'string' ? payload.summary : 'renderer error';
+    const context = payload.context && typeof payload.context === 'object' ? payload.context : {};
+    bugLog.write('renderer', level, summary, context);
+    return { ok: true };
+  });
+
+  // v0.3.29：手动回传 bug 到论坛（POST /api/client-bugs）。服务端端点未上线
+  // 前 404，记一条 warn 即停，不重试、不刷屏；上线后另发一版开自动上报。
+  ipcMain.handle('bug:upload-now', async () => {
+    if (!bugLog) return { ok: false, error: 'bug-log-not-ready' };
+    const token = sessionToken() || (nodeManager && nodeManager._readForumToken ? nodeManager._readForumToken() : null);
+    if (!token) return { ok: false, error: 'no-token' };
+    const entries = bugLog.readNewerThanCursor(50);
+    if (!entries.length) return { ok: true, uploaded: 0 };
+    try {
+      await client.reportClientBugs(entries, token);
+    } catch (err) {
+      if (err && err.status === 404) {
+        bugLog.warn('forum', 'bug 上报端点未上线（/api/client-bugs 404），等论坛线部署', { status: 404 });
+        return { ok: false, error: 'endpoint-not-deployed' };
+      }
+      return { ok: false, error: String((err && err.message) || err) };
+    }
+    bugLog.markUploaded(entries[entries.length - 1].ts);
+    return { ok: true, uploaded: entries.length };
   });
 }
 
@@ -629,19 +780,35 @@ if (!gotSingleInstanceLock) {
   });
   app.whenReady().then(async () => {
   store = new Store(userDataFile('state.json'));
+  // v0.3.29：独立 bug 日志 + 未捕获异常接线（记后退出，不带病跑）。
+  bugLog = new BugLog({ file: userDataFile('bug.log') });
+  installBugHandlers(process, bugLog);
   client = new ForumClient(API_BASE, { resolver });
+  // v0.3.20：备地址用设置页存过的值（store.endpoints.apiFallback），
+  // 没存过才用默认新 het；主进程启动后 resolver 即按这个备地址跑。
+  if (store.state.endpoints && store.state.endpoints.apiFallback) {
+    resolver.setFallback(store.state.endpoints.apiFallback);
+  }
   // 轻量 asar 自动更新：先看有没有上次暂存的新版，有就换上并 relaunch
   // 一次（上次是被杀掉、退出时没来得及换的情况）；换不上就继续跑旧版。
   updater = new AppUpdater({
     currentVersion: app.getVersion(),
     userDataDir: app.getPath('userData'),
     appAsarPath: app.getAppPath(),
+    bugLog,
     getBase: () => resolver.getBase(),
+    enabled: (store.state.updater && store.state.updater.autoUpdate) !== false, // 开关默认开（v0.3.27）
   });
   if (updater.applyPendingUpdate()) {
     app.relaunch();
     app.quit();
     return;
+  }
+  // 开关关着时：启动不换暂存（applyPendingUpdate 本身也会拒），并顺手丢弃
+  // 残留暂存、清 stagedVersion，防旧版/异常退出留下的暂存被误换。
+  if (!updater.enabled && updater.hasPendingUpdate()) {
+    updater.discardPendingUpdate();
+    try { store.update((s) => { s.updater.stagedVersion = null; }); } catch { /* 存失败不挡启动 */ }
   }
   createWindow();
   // macOS 原生菜单（v0.3.17 修复轮）：先按默认中文建一份，渲染进程启动后
@@ -653,7 +820,12 @@ if (!gotSingleInstanceLock) {
   startRealtime();
   updater.startPeriodicCheck(); // 启动 15 秒后查一次，之后每 6 小时查一次
   // 更新已暂存（v0.3.13）：推给渲染进程顶栏提示，不弹窗、不打断。
-  updater.on('update-staged', ({ version }) => sendToRenderer('update:staged', { version }));
+  // v0.3.20 (13)：版本号同时存进 store，设置页常驻展示（“稍后提醒”的
+  // 常驻版——用户在设置页随时能看到有新版暂存着，不用靠顶栏 pill）。
+  updater.on('update-staged', ({ version }) => {
+    try { store.update((s) => { s.updater.stagedVersion = version; }); } catch { /* 存失败不挡提示 */ }
+    sendToRenderer('update:staged', { version });
+  });
   await initNode();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

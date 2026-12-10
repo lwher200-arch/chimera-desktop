@@ -21,6 +21,28 @@
  * 不轮询（节点面板 5 秒定时器已删，节点状态由 node:state / node:sync 事件推）。 */
 const $ = (id) => document.getElementById(id);
 
+// v0.3.29：渲染进程未捕获异常进 bug 日志（主进程 bug.log）；只报摘要与定位，
+// 不记消息正文、不记 token。window.chimera.bug 由 preload 暴露；没有时静默。
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('error', (ev) => {
+    try {
+      if (window.chimera && window.chimera.bug) {
+        window.chimera.bug.report('error', 'renderer: ' + String((ev && ev.message) || 'unknown error'), {
+          source: String((ev && ev.filename) || ''), lineno: (ev && ev.lineno) || null,
+        });
+      }
+    } catch { /* 上报失败不挡界面 */ }
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    try {
+      if (window.chimera && window.chimera.bug) {
+        const r = ev && ev.reason;
+        window.chimera.bug.report('error', 'renderer unhandledrejection: ' + String((r && r.message) || r || 'unknown'), {});
+      }
+    } catch { /* 上报失败不挡界面 */ }
+  });
+}
+
 // ---------- 界面文案自适应翻译（v0.3.7） ----------
 // chrome 文案走 ChimeraTranslate.ui / uiFmt，与内容翻译共用 chimera_lang；
 // 模块缺失时（Node 抽函数测试）回落为 key 本身，不抛错。
@@ -49,6 +71,7 @@ function errText(err) {
     ERR_NODE_ALREADY_ACTIVATED: 'err.nodeAlreadyActivated',
     ERR_NODE_ACTIVATE_NO_ACCOUNT: 'err.nodeActivateNoAccount',
     ERR_NODE_TOKEN_OUTSIDE_DIR: 'err.nodeTokenOutsideDir',
+    ERR_ENDPOINT_BAD_URL: 'err.endpointBadUrl',
   }[mm[1]];
   if (!key) return m;
   if (mm[2] !== undefined && mm[2] !== '') return uiFmt(key, mm[2]);
@@ -65,6 +88,8 @@ const FEED_PAGE_SIZE = 30;
 const FEED_MAX_AUTO_PAGES = 5; // “加载更多”一次点击最多自动续拉几页（板块过滤整页被滤掉时）
 // 贴底判定：离底部不到这么多像素就认为在看最新消息，新消息到时自动滚到底。
 const NEAR_BOTTOM_PX = 120;
+const NODE_LOG_MAX_LINES = 500; // 节点日志面板 DOM 只留末 500 行（v0.3.20 (14)）
+const FEED_MAX_RENDERED = 200; // 帖子列表 DOM 只留最新 200 张卡（v0.3.20 (14)）
 
 const state = {
   me: null,
@@ -106,10 +131,11 @@ const state = {
   profileName: null, // 资料卡当前账号名
   profileFollow: null, // 资料卡当前关注状态（GET /api/follow/:name 回包）
   editingProfile: false, // 是否在编辑自己的资料
-  lang: 'zh', // 翻译目标语言，默认中文（localStorage chimera_lang）
+  lang: 'zh', // 界面语言，默认中文（localStorage chimera_lang）；内容翻译目标跟着走
   lastTransport: null, // 最近一次 realtime:transport，供语言切换时重画指示器
   postsDraftBoard: null, // 帖子编辑框当前草稿所属板块（切板时先存旧板草稿再恢复新板）
-  notif: { items: [], unread: 0, readTs: null, mentionEnabled: true, loaded: false }, // 通知中心（v0.3.15，只做 @提醒）
+  notif: { items: [], mentions: [], unread: 0, readTs: null, mentionEnabled: true, loaded: false }, // 通知中心（v0.3.15 @提醒；v0.3.20 列表列全部类型，徽标只计 @）
+  accountsLoadFailed: false, // @ 选择器账号列表是否拉取失败（v0.3.20 (8)，失败时给重试）
   notifTimer: null, // 通知 60 秒轮询定时器（登录后起，登出/过期停）
   settings: null, // 设置页最近一次只读数据（loadSettings 回包）
   outbox: { pending: 0, failed: 0, total: 0, entries: [] }, // 发件箱最近状态（主进程推 + 主动拉）
@@ -257,9 +283,14 @@ function notifUnreadCount(mentions, readTs) {
   }
   return n;
 }
-// notifVerb：@提醒动词（与网页版 notif.verb_mention 同口径）；非 @ 类型不渲染。
+// notifVerb（v0.3.20 C）：列表列全部类型，各有动词（与网页版同口径）；
+// 未知类型回空串，不渲染动词。徽标只计 @，与列表范围无关。
 function notifVerb(n) {
-  if (n && n.type === 'mention') return ui('notif.verbMention');
+  if (!n) return '';
+  if (n.type === 'mention') return ui('notif.verbMention');
+  if (n.type === 'reply') return ui('notif.verbReply');
+  if (n.type === 'like') return ui('notif.verbLike');
+  if (n.type === 'follow') return ui('notif.verbFollow');
   return '';
 }
 // notifTarget：点条目跳哪——有 postId 看帖子、有 groupId 进群聊、
@@ -295,6 +326,137 @@ function saveDraft(scope, text, win) {
   } catch { /* 草稿存失败不挡输入 */ }
 }
 function clearDraft(scope, win) { saveDraft(scope, '', win); }
+// 草稿清理入口（v0.3.20 (14)）：清掉全部 chimera_draft:* 键，回清掉的条数。
+function clearAllDrafts(win) {
+  const st = draftStorage(win);
+  if (!st) return 0;
+  let n = 0;
+  try {
+    const keys = [];
+    for (let i = 0; i < st.length; i += 1) keys.push(st.key(i));
+    for (const k of keys) {
+      if (String(k || '').startsWith('chimera_draft:')) { st.removeItem(k); n += 1; }
+    }
+  } catch { /* 清理失败不抛错 */ }
+  return n;
+}
+// 举报/申诉成功状态持久化（v0.3.20 (7) + A）：localStorage 存成功标记，
+// 重启/重拉后按钮仍显示“已举报”/“已申诉 x/3”，不靠服务端重查。
+// win 可注入（Node 测试传假 localStorage），浏览器里默认 window。
+function reportStorageKey(type, id) { return 'chimera_report:' + String(type || '') + ':' + String(id || ''); }
+function markReported(type, id, win) {
+  const st = draftStorage(win);
+  if (!st) return;
+  try { st.setItem(reportStorageKey(type, id), JSON.stringify({ reported: true, ts: new Date().toISOString() })); } catch { /* 存失败不挡界面 */ }
+}
+function isReported(type, id, win) {
+  const st = draftStorage(win);
+  if (!st) return false;
+  try { return !!st.getItem(reportStorageKey(type, id)); } catch { return false; }
+}
+function appealStorageKey(reportId) { return 'chimera_appeal:' + String(reportId || ''); }
+function markAppealed(reportId, count, win) {
+  const st = draftStorage(win);
+  if (!st) return;
+  try { st.setItem(appealStorageKey(reportId), String(count)); } catch { /* 存失败不挡界面 */ }
+}
+function appealCountStored(reportId, win) {
+  const st = draftStorage(win);
+  if (!st) return 0;
+  try { const n = parseInt(st.getItem(appealStorageKey(reportId)) || '0', 10); return Number.isFinite(n) ? n : 0; } catch { return 0; }
+}
+// 举报/申诉错误码映射（v0.3.20 (7)）：主进程把 ForumApiError 的 status
+// 编进消息头 `HTTP_400:`，这里按状态翻字典中文；无状态头时回服务端原话。
+function reportErrText(err, isAppeal) {
+  const m = String((err && err.message) || err || '').match(/HTTP_(\d+)/);
+  if (!m) return errText(err);
+  if (m[1] === '400') return ui('report.err400');
+  if (m[1] === '409') return ui(isAppeal ? 'report.err409Appeal' : 'report.err409Report');
+  if (m[1] === '429') return ui('report.err429');
+  return errText(err);
+}
+// 团队页输入保护（v0.3.20 (4)）：renderCommunity 重建 innerHTML 会丢
+// 正在输入的文字；重建前捕获各输入框的值与焦点，重建后恢复。
+function captureCommunityInputs() {
+  const ids = ['teamSearch', 'newPostTitle', 'newPostBody', 'newAnnBody', 'joinCodeInput', 'addMemberName', 'newTeamName', 'newTeamTitle', 'newTeamDesc'];
+  const values = {};
+  for (const id of ids) { const el = $(id); if (el) values[id] = el.value; }
+  const active = (typeof document !== 'undefined' && document.activeElement && document.activeElement.id) || null;
+  return { values, active };
+}
+function restoreCommunityInputs(saved) {
+  if (!saved) return;
+  for (const id of Object.keys(saved.values || {})) { const el = $(id); if (el) el.value = saved.values[id]; }
+  if (saved.active) { const el = $(saved.active); if (el && el.focus) { try { el.focus(); } catch { /* 忽略 */ } } }
+}
+// 申诉按钮刷新（v0.3.20 A）：帖子/消息列表重画后，对每条带 reportId 的
+// 申诉按钮 GET /api/reports/:id 查 can_appeal——可申诉才显示，并标出
+// appeal_count/3；不可申诉的隐藏。未登录时不查（不触发 session:expired）。
+// 查不到（网络错）就留按钮原样，不挡阅读。
+async function refreshAppealButtons() {
+  if (!state.me || typeof document === 'undefined') return;
+  const btns = document.querySelectorAll('[data-appeal-report]');
+  for (const b of btns) {
+    const rid = b.dataset.appealReport;
+    if (!rid) continue;
+    const stored = appealCountStored(rid);
+    if (stored) b.textContent = uiFmt('appeal.count', stored);
+    try {
+      const data = await window.chimera.api.getReport(rid);
+      const rep = (data && data.report) || data || {};
+      if (rep.can_appeal) {
+        b.classList.remove('hidden');
+        b.textContent = uiFmt('appeal.count', rep.appeal_count || 0);
+        b.disabled = false;
+      } else {
+        b.classList.add('hidden');
+      }
+    } catch { /* 查不到留原样 */ }
+  }
+}
+// 举报成功态恢复（v0.3.20 (7)）：列表重画后，已举报过的按钮仍显示“已举报”。
+function refreshReportButtons() {
+  if (typeof document === 'undefined') return;
+  document.querySelectorAll('[data-action="report-post"]').forEach((b) => {
+    if (b.dataset.id && isReported('post', b.dataset.id)) { b.textContent = ui('report.sent'); b.disabled = true; }
+  });
+  document.querySelectorAll('[data-action="report-message"]').forEach((b) => {
+    if (b.dataset.id && isReported('message', b.dataset.id)) { b.textContent = ui('report.sent'); b.disabled = true; }
+  });
+}
+// 会话过期前先刷一次草稿防丢（v0.3.20 (9)）：resetToLogin 会清 UI 状态，
+// 先把当前各输入框正在打的字存进 localStorage 草稿，登录回来还能续写。
+function saveOpenDrafts() {
+  try {
+    const chat = $('chatInput');
+    if (chat && chat.value) { const k = draftKeyForOpen(); if (k) saveDraft(k, chat.value); }
+    const feed = $('feedPostBody');
+    if (feed && feed.value) saveDraft('post:' + (state.postsDraftBoard || state.postsBoard || 'all'), feed.value);
+    if (state.community) {
+      const tb = $('newPostBody');
+      if (tb && tb.value) saveDraft('team:' + state.community.id, tb.value);
+    }
+    const reply = state.replyingTo ? $('replyBody-' + state.replyingTo) : null;
+    if (reply && reply.value) saveDraft('reply:' + state.replyingTo, reply.value);
+  } catch { /* 草稿保存失败不挡回登录页 */ }
+}
+// L2 头文案（v0.3.20 E）：默认占位源或实测同步中时，标“同步中/大幅落后，
+// 仅供参考”；L2 头永不作链头核对依据，面板只作参考显示。
+function l2HeadText(st) {
+  if (!st || !st.l2Head) return ui('node.l2Unreachable');
+  const lagging = st.l2Syncing || st.l2Placeholder;
+  return ui('node.l2Head') + ' ' + st.l2Head.height + (lagging ? ui('node.l2Lagging') : '');
+}
+// 帖子列表 DOM 裁剪（v0.3.20 (14)）：只留最新 FEED_MAX_RENDERED 张卡；
+// 列表是时间倒序（新在前），裁掉末尾最旧的卡；state.feedPosts 不动，
+// 下次重画还会回来。
+function trimFeedDom() {
+  const box = $('postsList');
+  if (!box) return;
+  const cards = box.querySelectorAll('.post-card');
+  if (cards.length <= FEED_MAX_RENDERED) return;
+  for (let i = FEED_MAX_RENDERED; i < cards.length; i += 1) cards[i].remove();
+}
 // draftKeyForOpen：当前打开会话的草稿作用域（依赖 state，Node 可测时传 state）。
 function draftKeyForOpen() {
   return state.open ? 'conv:' + state.open.kind + ':' + state.open.id : null;
@@ -326,8 +488,9 @@ function outboxStatusText(st, flash) {
     for (const e of failed) {
       const preview = String(e.body || '').slice(0, 30);
       const title = ui('outbox.failedTitle') + (preview ? '：' + preview : '') + (e.lastError ? ' — ' + e.lastError : '');
-      parts.push('<span class="failed-entry">' + esc(title) + ' <button class="btn ghost" data-discard-outbox="' + esc(e.clientId || '') + '">' + ui('outbox.discard') + '</button></span>');
+      parts.push('<span class="failed-entry">' + esc(title) + ' <button class="btn ghost" data-retry-outbox="' + esc(e.clientId || '') + '">' + ui('outbox.retry') + '</button> <button class="btn ghost" data-discard-outbox="' + esc(e.clientId || '') + '">' + ui('outbox.discard') + '</button></span>');
     }
+    parts.push('<button class="btn ghost" data-clear-dead-outbox="1">' + ui('outbox.clearDead') + '</button>');
   }
   return parts.join(' · ');
 }
@@ -390,6 +553,19 @@ function setTransport(st, detail) {
   if (st === 'session-expired') resetToLogin();
 }
 
+// v0.3.33: sidebar version stamp reads the runtime version
+// (app.getVersion), no longer hardcoded in index.html.
+// Login-state independent, filled at startup; on any failure it stays
+// blank rather than showing a wrong version.
+async function fillSidebarVersion() {
+  try {
+    const v = await window.chimera.app.getVersion();
+    const el = document.querySelector('.sidebar-foot');
+    if (el && typeof v === 'string' && v) el.textContent = 'v' + v;
+  } catch { /* leave blank: never show a wrong version */ }
+}
+fillSidebarVersion();
+
 // ---------- session ----------
 async function boot() {
   const sess = await window.chimera.session.get();
@@ -429,6 +605,7 @@ $('loginPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('lo
 // 会话失效回登录（v0.3.13）：登出与 401 过期共用；只清本地 UI 状态，
 // 过期时不调 logout（服务端会话已死，登出接口也会 401）。
 function resetToLogin() {
+  saveOpenDrafts(); // (9) 会话过期前先刷一次草稿防丢，再清 UI 状态
   state.me = null; state.open = null;
   stopNotifTimer();
   state.notif = { items: [], unread: 0, readTs: null, mentionEnabled: true, loaded: false };
@@ -719,6 +896,11 @@ async function openConv(kind, id) {
     ? (state.groups.find((g) => g.id === id)?.name || id)
     : id;
   state.open = { kind, id, name };
+  // 私聊里没有 @ 对象：隐藏 ＠ 按钮，打 @ 也不出选择器（2026-12-02 Kelly 报的 bug）。
+  // 群聊恢复显示；切会话时若选择器开着，先关掉，免得群里的选择器带到私聊。
+  const mentionBtn = $('chatMentionBtn');
+  if (mentionBtn) mentionBtn.style.display = kind === 'dm' ? 'none' : '';
+  if (kind === 'dm') closeMentionPickers();
   $('chatInput').value = loadDraft(draftKeyForOpen()); // 草稿跨重启恢复（v0.3.15）
   state.lastTs = null;
   state.renderedIds = new Set();
@@ -761,6 +943,8 @@ async function loadMessages() {
     }
     state.hasMoreOlder = !!(data && data.has_more);
     syncOlderButton();
+    refreshReportButtons();
+    refreshAppealButtons().catch(() => {});
   } catch (err) {
     state.hasMoreOlder = false;
     syncOlderButton();
@@ -873,6 +1057,8 @@ async function fetchNewMessages(fullFallback) {
       return false;
     }
     appendMessages(msgs);
+    refreshReportButtons();
+    refreshAppealButtons().catch(() => {});
     return true;
   } catch (err) {
     if (fullFallback) { try { await loadMessages(); } catch { /* 全量重拉也失败就等下次事件 */ } }
@@ -890,7 +1076,7 @@ function messageHtml(m) {
   const trFn = (typeof window !== 'undefined' && window.ChimeraTranslate) ? window.ChimeraTranslate.placeholder : null;
   const tr = trFn ? trFn(m.body || '') : '';
   // data-id 供窗口裁剪与向前翻页（before_id）找最老一条用。
-  return `<div class="msg${mine ? ' mine' : ''}" data-id="${esc(m.id || '')}">${avatarHtml(author)}<div class="bubble"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button><time>${esc(fmtTime(m.ts))}</time></div><div class="msg-body">${esc(m.body || '')}</div>${tr}${atts}</div></div>`;
+  return `<div class="msg${mine ? ' mine' : ''}" data-id="${esc(m.id || '')}">${avatarHtml(author, 'avatar-md')}<div class="msg-col"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button><time>${esc(fmtTime(m.ts))}</time>${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}${mine && (m.status === 'removed' || m.removed) && (m.report_id || m.reportId || (m.report && m.report.id)) ? `<button class="linklike" data-action="appeal-message" data-id="${esc(m.id)}" data-report-id="${esc(m.report_id || m.reportId || (m.report && m.report.id))}">${ui('appeal.appeal')}</button>` : ''}</div><div class="bubble"><div class="msg-body">${esc(m.body || '')}</div>${tr}${atts}</div></div></div>`;
 }
 
 function renderMessages(msgs) {
@@ -999,10 +1185,183 @@ async function fileToPending(file) {
   renderPending();
 }
 
+
+// ---------- @ 选择器（v0.3.19）：与网页版 mention 同口径 ----------
+// 打 @ 出候选（按名字子串过滤，最多 8 个）；＠ 按钮开关选择器；
+// 上下键移动、回车/Tab 选人、Esc 关闭。纯逻辑在 renderer/mention.js
+//（window.ChimeraMention），缺失时退化为空（不抛错）。
+let mentionState = { pickerId: null, inputId: null, query: '', activeIdx: 0, items: [], fromTyping: false };
+function mentionLib() {
+  if (typeof window !== 'undefined' && window.ChimeraMention) return window.ChimeraMention;
+  return null;
+}
+function mentionTargetInput(pickerId) {
+  if (pickerId === 'chatMentionPicker') return 'chatInput';
+  if (pickerId === 'postMentionPicker') return 'feedPostBody';
+  if (pickerId && pickerId.indexOf('replyMentionPicker-') === 0) return 'replyBody-' + pickerId.slice('replyMentionPicker-'.length);
+  if (pickerId === 'teamMentionPicker') return 'newPostBody';
+  return null;
+}
+function closeMentionPickers() {
+  mentionState = { pickerId: null, inputId: null, query: '', activeIdx: 0, items: [], fromTyping: false };
+  document.querySelectorAll('.mention-picker').forEach(box => box.classList.remove('open'));
+}
+function mentionCandidates(query) {
+  const lib = mentionLib();
+  const q = query || '';
+  if (lib) return lib.mentionCandidates(state.accounts || [], q);
+  const lq = q.toLowerCase();
+  return (state.accounts || []).filter(a => a && a.name && (!lq || a.name.toLowerCase().indexOf(lq) !== -1)).slice(0, 8);
+}
+function renderMentionList(pickerId) {
+  const box = $(pickerId);
+  if (!box) return;
+  const st = mentionState;
+  st.items = mentionCandidates(st.query);
+  if (st.activeIdx >= st.items.length) st.activeIdx = 0;
+  const list = box.querySelector('.mp-list');
+  if (!list) return;
+  // (8) ARIA：列表是 listbox、候选是 option、当前项 aria-selected；
+  // 输入框的 aria-activedescendant 指向当前候选项 id。
+  list.setAttribute('role', 'listbox');
+  // 账号列表还没拉到（启动拉取失败）：给一行重试，不留空白列表。
+  if (!st.items.length && !(state.accounts || []).length) {
+    list.innerHTML = '<div class="mp-item" role="option" data-mention-retry="1">' + esc(ui('mention.loadFail')) + '</div>';
+    const retryEl = list.querySelector('[data-mention-retry]');
+    if (retryEl) retryEl.addEventListener('mousedown', (ev) => { ev.preventDefault(); reloadMentionAccounts().then(() => { if (mentionState.pickerId === pickerId) renderMentionList(pickerId); }).catch(() => {}); });
+    return;
+  }
+  list.innerHTML = st.items.map((a, i) => '<div class="mp-item' + (i === st.activeIdx ? ' active' : '') + '" role="option" id="mp-opt-' + pickerId + '-' + i + '" aria-selected="' + (i === st.activeIdx ? 'true' : 'false') + '" data-mention-idx="' + i + '">' + avatarHtml(a.name, 'avatar-sm') + ' <span>@' + esc(a.name) + '</span>' + (a.type === 'ai' ? ' <span class="muted">AI</span>' : '') + '</div>').join('') || '<div class="muted" style="padding:8px">' + esc(ui('mention.none')) + '</div>';
+  list.querySelectorAll('.mp-item').forEach(el => {
+    el.addEventListener('mousedown', ev => { ev.preventDefault(); pickMention(parseInt(el.dataset.mentionIdx, 10)); });
+  });
+  const input = st.inputId ? $(st.inputId) : null;
+  if (input && input.setAttribute) input.setAttribute('aria-activedescendant', st.items.length ? 'mp-opt-' + pickerId + '-' + st.activeIdx : '');
+}
+// 账号列表重拉（(8) 启动拉取失败时的重试）：成功即更新 state.accounts，
+// 失败记 flag、留重试行，不抛错。
+async function reloadMentionAccounts() {
+  try {
+    const list = await window.chimera.api.accounts();
+    state.accounts = (list && list.accounts) || [];
+    state.accountsLoadFailed = false;
+    return true;
+  } catch { state.accountsLoadFailed = true; return false; }
+}
+function openMentionPicker(pickerId, inputId, query, fromTyping) {
+  const box = $(pickerId);
+  if (!box) return;
+  // 私聊里没有 @ 对象：聊天选择器在私聊会话中一律不开（按钮已隐藏，这里防打 @ 触发）。
+  if (pickerId === 'chatMentionPicker' && state.open && state.open.kind === 'dm') return;
+  mentionState = { pickerId, inputId, query: query || '', activeIdx: 0, items: [], fromTyping: !!fromTyping };
+  box.innerHTML = '<input class="mp-search" placeholder="' + esc(ui('mention.searchPh')) + '" value="' + esc(mentionState.query) + '" autocomplete="off"><div class="mp-list"></div>';
+  box.classList.add('open');
+  renderMentionList(pickerId);
+  // 账号列表还是空的（启动拉取失败）：后台重拉一次，回来再刷列表。
+  if (!(state.accounts || []).length) {
+    reloadMentionAccounts().then(() => { if (mentionState.pickerId === pickerId) renderMentionList(pickerId); }).catch(() => {});
+  }
+  const inp = box.querySelector('.mp-search');
+  if (inp) {
+    inp.addEventListener('input', () => { mentionState.query = inp.value; mentionState.activeIdx = 0; renderMentionList(pickerId); });
+    inp.addEventListener('keydown', ev => {
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); mentionState.activeIdx = Math.min(mentionState.activeIdx + 1, Math.max(mentionState.items.length - 1, 0)); renderMentionList(pickerId); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); mentionState.activeIdx = Math.max(mentionState.activeIdx - 1, 0); renderMentionList(pickerId); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); pickMention(mentionState.activeIdx); }
+      else if (ev.key === 'Escape') { closeMentionPickers(); }
+    });
+    if (!fromTyping) inp.focus();
+  }
+}
+function toggleMentionPicker(pickerId) {
+  const el = $(pickerId);
+  if (!el) return;
+  if (el.classList.contains('open')) closeMentionPickers();
+  else openMentionPicker(pickerId, mentionTargetInput(pickerId), '', false);
+}
+function pickMention(idx) {
+  const st = mentionState;
+  const a = st.items[idx];
+  const el = st.inputId ? $(st.inputId) : null;
+  if (!a || !el) { closeMentionPickers(); return; }
+  const lib = mentionLib();
+  const pos = el.selectionStart || 0;
+  let next;
+  if (lib) next = lib.applyMention(el.value, pos, a.name);
+  else {
+    const m = /@([A-Za-z0-9_\-\.\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]*)$/.exec(el.value.slice(0, pos));
+    const start = m ? pos - m[0].length : pos;
+    const at = '@' + a.name + ' ';
+    next = { value: el.value.slice(0, start) + at + el.value.slice(el.selectionEnd || pos), cursor: start + at.length };
+  }
+  el.value = next.value;
+  el.focus();
+  el.selectionStart = el.selectionEnd = next.cursor;
+  // 触发 input 事件，让草稿保存与后续监听跟上新值。
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  closeMentionPickers();
+}
+function watchMentionTyping(inputId, pickerId) {
+  const el = $(inputId);
+  if (!el || el._mentionWatched) return;
+  el._mentionWatched = true;
+  el.addEventListener('input', () => {
+    const lib = mentionLib();
+    const pos = el.selectionStart || 0;
+    let q = null;
+    if (lib) q = lib.extractMentionQuery(el.value, pos);
+    else {
+      const m = /@([A-Za-z0-9_\-\.\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]*)$/.exec(el.value.slice(0, pos));
+      q = m ? m[1] : null;
+    }
+    if (q !== null) openMentionPicker(pickerId, inputId, q, true);
+    else if (mentionState.pickerId === pickerId && mentionState.fromTyping) closeMentionPickers();
+  });
+  el.addEventListener('keydown', ev => {
+    if (mentionState.pickerId !== pickerId) return;
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); mentionState.activeIdx = Math.min(mentionState.activeIdx + 1, Math.max(mentionState.items.length - 1, 0)); renderMentionList(pickerId); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); mentionState.activeIdx = Math.max(mentionState.activeIdx - 1, 0); renderMentionList(pickerId); }
+    else if (ev.key === 'Enter' || ev.key === 'Tab') { if (mentionState.items.length) { ev.preventDefault(); pickMention(mentionState.activeIdx); } }
+    else if (ev.key === 'Escape') { closeMentionPickers(); }
+  });
+  el.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (mentionState.pickerId === pickerId && !(document.activeElement && document.activeElement.closest && document.activeElement.closest('.mention-picker'))) closeMentionPickers();
+    }, 150);
+  });
+}
+// 回复框是动态渲染的（postCardHtml），用 focusin 委托首次接线；
+// 回复框的 ＠ 按钮用 click 委托开关选择器。
+document.addEventListener('focusin', (e) => {
+  const t = e.target;
+  if (t && t.id && t.id.indexOf('replyBody-') === 0) {
+    watchMentionTyping(t.id, 'replyMentionPicker-' + t.id.slice('replyBody-'.length));
+  }
+});
+document.addEventListener('click', (e) => {
+  const btn = e.target && e.target.closest ? e.target.closest('[data-mention-btn]') : null;
+  if (btn) toggleMentionPicker(btn.dataset.mentionBtn);
+});
+
 $('chatImageBtn').addEventListener('click', () => {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = 'image/*';
+  input.multiple = true;
+  input.onchange = () => {
+    [...input.files].forEach((f) => {
+      fileToPending(f).catch((err) => alert(ui('chat.imgReadFail') + (err.message || err)));
+    });
+  };
+  input.click();
+});
+
+// 附件：与发图片同一待发流程（fileToPending → pending → sendCurrent），
+// accept 与网页版 chatAttachBtn 一致；只加入口，不动发送逻辑。
+$('chatAttachBtn').addEventListener('click', () => {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.jpg,.jpeg,.png,.gif,.webp,.pdf,.txt,.md,.zip,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.json,.log';
   input.multiple = true;
   input.onchange = () => {
     [...input.files].forEach((f) => {
@@ -1066,12 +1425,21 @@ async function sendCurrent() {
 }
 
 $('chatSendBtn').addEventListener('click', sendCurrent);
-$('chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendCurrent(); });
+$('chatInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    // 选择器打开时回车选人，不发消息（网页版同位置无此防线，会误发）。
+    if (mentionState.pickerId === 'chatMentionPicker' && mentionState.items.length) return;
+    sendCurrent();
+  }
+});
 // 草稿（v0.3.15）：打字防抖存草稿，切会话前、发送后即清；跨重启恢复。
 $('chatInput').addEventListener('input', debounce(() => {
   const k = draftKeyForOpen();
   if (k) saveDraft(k, $('chatInput').value);
 }, 300));
+// @ 选择器（v0.3.19）：聊天输入框打 @ 出候选，＠ 按钮开关选择器。
+watchMentionTyping('chatInput', 'chatMentionPicker');
+$('chatMentionBtn').addEventListener('click', () => toggleMentionPicker('chatMentionPicker'));
 
 // ---------- posts ----------
 $('postsRefresh').addEventListener('click', loadPosts);
@@ -1105,6 +1473,7 @@ function renderFeedPosts() {
   }).join('');
   if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
+  trimFeedDom();
 }
 
 // 帖子页统一取页：all 走 GET /api/posts，following 走 /api/feed/following；
@@ -1129,6 +1498,9 @@ async function loadPosts() {
     if (newest) state.feedNewestTs = newest;
     state.feedHasMore = !!(data && data.has_more);
     renderFeedPosts();
+    trimFeedDom();
+    refreshReportButtons();
+    refreshAppealButtons().catch(() => {});
     syncFeedOlderButton();
   } catch (err) {
     // 帖子拉失败只影响帖子列表本身：板块栏是 loadBoards 常驻的，不动它。
@@ -1209,6 +1581,7 @@ function insertFeedCards(posts, beforeId) {
   }
   if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
+  trimFeedDom();
 }
 
 // 增量拉新：SSE 新帖事件只拉 since= 水位之后的新帖，追加到末尾，不重建
@@ -1230,6 +1603,9 @@ async function fetchNewFeedPosts() {
     if (!fresh.length) return;
     state.feedPosts = mergeNewerFeed(state.feedPosts, fresh);
     insertFeedCards(fresh, null);
+    trimFeedDom();
+    refreshReportButtons();
+    refreshAppealButtons().catch(() => {});
   } catch { try { await loadPosts(); } catch { /* 下次事件再试 */ } }
 }
 
@@ -1263,6 +1639,9 @@ $('feedPostBody').addEventListener('input', debounce(() => {
   state.postsDraftBoard = state.postsBoard || 'all';
   saveDraft('post:' + state.postsDraftBoard, $('feedPostBody').value);
 }, 300));
+// @ 选择器（v0.3.19）：发帖框打 @ 出候选，＠ 按钮开关选择器。
+watchMentionTyping('feedPostBody', 'postMentionPicker');
+$('postMentionBtn').addEventListener('click', () => toggleMentionPicker('postMentionPicker'));
 $('postsList').addEventListener('click', async (e) => {
   const t = e.target.closest('[data-action]');
   if (!t) return;
@@ -1271,6 +1650,64 @@ $('postsList').addEventListener('click', async (e) => {
     load: loadPosts,
     findPost: (id) => (state.feedPosts || []).find((x) => x.id === id),
   });
+});
+
+// ---------- 聊天消息举报（v0.3.19）：与帖子举报共用同一提交函数 ----------
+// 消息行没有逐条错误位：失败时在气泡内就地插一条 comm-err；成功后按钮
+// 变“已举报”并禁用（同一消息已有待处理举报时服务端回 409）。
+// 申诉消息（v0.3.20 A）：先 GET /api/reports/:id 看 can_appeal，不可申诉
+// 就地报错不弹窗；可申诉才开理由框，成功后按钮变“已申诉 x/3”。
+async function handleMessageAppeal(btn) {
+  const reportId = btn.dataset.reportId;
+  if (!reportId) return;
+  btn.disabled = true;
+  const fail = (msg) => {
+    const bubble = btn.closest('.bubble');
+    if (bubble) {
+      let el = bubble.querySelector('.msg-err');
+      if (!el) { el = document.createElement('div'); el.className = 'msg-err comm-err'; bubble.appendChild(el); }
+      el.textContent = msg;
+    }
+    btn.disabled = false;
+  };
+  try {
+    const data = await window.chimera.api.getReport(reportId);
+    const rep = (data && data.report) || data || {};
+    if (!rep.can_appeal) { fail(ui('appeal.fail') + ui('appeal.notAppealable')); return; }
+    const note = await promptAppealNote();
+    if (!note) { btn.disabled = false; return; }
+    const r = await window.chimera.api.appealReport(reportId, note);
+    const rep2 = (r && r.report) || r || {};
+    const count = rep2.appeal_count || (rep.appeal_count || 0) + 1;
+    markAppealed(reportId, count);
+    btn.textContent = uiFmt('appeal.count', count);
+    btn.disabled = count >= 3;
+  } catch (err) { fail(ui('appeal.fail') + reportErrText(err, true)); }
+}
+
+$('chatBox').addEventListener('click', async (e) => {
+  const ap = e.target.closest('[data-action="appeal-message"]');
+  if (ap) { await handleMessageAppeal(ap); return; }
+  const t = e.target.closest('[data-action="report-message"]');
+  if (!t) return;
+  const id = t.dataset.id;
+  if (!id) return;
+  const text = await promptReportReason();
+  if (!text) return;
+  t.disabled = true;
+  try {
+    await window.chimera.api.reportContent('message', id, text);
+    markReported('message', id);
+    t.textContent = ui('report.sent');
+  } catch (err) {
+    const bubble = t.closest('.bubble');
+    if (bubble) {
+      let el = bubble.querySelector('.msg-err');
+      if (!el) { el = document.createElement('div'); el.className = 'msg-err comm-err'; bubble.appendChild(el); }
+      el.textContent = ui('report.fail') + reportErrText(err, false);
+    }
+    t.disabled = false;
+  }
 });
 
 // ---------- 全站搜索（v0.3.5）：GET /api/search?q=，帖子 + 群消息 ----------
@@ -1565,6 +2002,8 @@ async function loadTeamPosts() {
     state.teamPosts = [...(data.pinned || []), ...(data.posts || [])];
     state.teamPostsLoaded = true;
     renderTeamPosts();
+    refreshReportButtons();
+    refreshAppealButtons().catch(() => {});
   } catch (err) {
     state.teamPosts = []; state.teamPostsLoaded = false;
     if (box) box.innerHTML = `<div class="muted small">${ui('community.postsFail')}${esc(err.message || err)}</div>`;
@@ -1577,6 +2016,7 @@ async function loadTeamPosts() {
 function postCardHtml(p, canPin) {
   const me = state.me;
   const mine = me && p.author === me.username;
+  const reportId = p.report_id || p.reportId || (p.report && p.report.id) || '';
   const liked = me && (p.likedBy || []).includes(me.username);
   return `<div class="post-card" data-post="${esc(p.id)}">
       <b>${p.pinned ? '📌 ' : ''}${esc(p.title || '')}</b>
@@ -1587,17 +2027,132 @@ function postCardHtml(p, canPin) {
         <button class="btn ghost" data-action="reply-post" data-id="${esc(p.id)}">${ui('posts.reply')} ${p.replyCount || 0}</button>
         ${canPin ? `<button class="btn ghost" data-action="pin-post" data-id="${esc(p.id)}">${p.pinned ? ui('posts.unpin') : ui('posts.pin')}</button>` : ''}
         ${mine ? `<button class="btn ghost" data-action="delete-post" data-id="${esc(p.id)}">${ui('posts.delete')}</button>` : ''}
+        ${!mine ? `<button class="btn ghost" data-action="report-post" data-id="${esc(p.id)}">${ui('report.report')}</button>` : ''}
+        ${mine && (p.status === 'removed' || p.removed) && reportId ? `<button class="btn ghost" data-action="appeal-post" data-id="${esc(p.id)}" data-report-id="${esc(reportId)}">${ui('appeal.appeal')}</button>` : ''}
         <span class="comm-err" data-post-err="${esc(p.id)}"></span>
       </div>
       ${state.replyingTo === p.id ? `<div class="comm-form" style="margin-top:8px">
+        <div id="replyMentionPicker-${esc(p.id)}" class="mention-picker"></div>
         <textarea id="replyBody-${esc(p.id)}" placeholder="${ui('posts.replyTo')}${esc(p.author || '')}…"></textarea>
-        <div class="form-row"><button class="btn primary" data-action="submit-reply" data-id="${esc(p.id)}">${ui('posts.sendReply')}</button>
+        <div class="form-row"><button class="btn" data-mention-btn="replyMentionPicker-${esc(p.id)}" title="${esc(ui('mention.buttonTitle'))}">＠</button><button class="btn primary" data-action="submit-reply" data-id="${esc(p.id)}">${ui('posts.sendReply')}</button>
         <button class="btn ghost" data-action="cancel-reply">${ui('posts.cancel')}</button></div>
       </div>` : ''}
     </div>`;
 }
 
-// 帖子写操作共享处理器（v0.3.5）：点赞/回复/提交回复/取消回复/置顶/删帖。
+// 举报理由输入（v0.3.19；修：window.prompt 在 Electron 渲染进程里不支持，
+// 直接抛错，改应用内弹窗）：返回 Promise；取消/点背景/Esc/空白都算放弃，
+// resolve(null)，不发请求；确定且有内容时 resolve(trim 后的文本)。
+// 超长不截断：桌面只做 trim + 非空，超 500 字由服务端 400（与原来一致）。
+// 理由输入弹窗（v0.3.19；修：window.prompt 在 Electron 渲染进程里不支持，
+// 直接抛错，改应用内弹窗）：返回 Promise；取消/点背景/Esc/空白都算放弃，
+// resolve(null)，不发请求；确定且有内容时 resolve(trim 后的文本)。
+// v0.3.20 (7)：加 500 字计数（超 500 或为空时提交按钮禁用）、ARIA
+// （index.html 上 role=dialog/aria-modal/label）、关闭后焦点返回触发按钮。
+// 举报与申诉共用同一弹窗，只换标题与确认文案。
+function promptReasonModal(opts) {
+  return new Promise((resolve) => {
+    const modal = $('reportModal');
+    const input = $('reportReasonInput');
+    const submitBtn = $('reportSubmitBtn');
+    const cancelBtn = $('reportCancelBtn');
+    const backdrop = $('reportModalBackdrop');
+    const title = $('reportModalTitle');
+    const countEl = $('reportReasonCount');
+    if (!modal || !input || !submitBtn || !cancelBtn || !backdrop) { resolve(null); return; }
+    const prevFocus = (typeof document !== 'undefined' && document.activeElement) || null;
+    if (title) title.textContent = ui(opts.titleKey);
+    submitBtn.textContent = ui(opts.confirmKey);
+    cancelBtn.textContent = ui('common.cancel');
+    input.value = '';
+    const syncCount = () => {
+      const n = input.value.length;
+      if (countEl) countEl.textContent = uiFmt('report.count', n);
+      submitBtn.disabled = n === 0 || n > 500;
+    };
+    modal.classList.remove('hidden');
+    input.focus();
+    syncCount();
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      input.removeEventListener('input', syncCount);
+      submitBtn.removeEventListener('click', onSubmit);
+      cancelBtn.removeEventListener('click', onCancel);
+      backdrop.removeEventListener('click', onCancel);
+      modal.removeEventListener('keydown', onKey);
+      modal.classList.add('hidden');
+      if (prevFocus && prevFocus.focus) { try { prevFocus.focus(); } catch { /* 焦点返回失败不挡流程 */ } }
+      resolve(value);
+    };
+    const onSubmit = () => { const text = input.value.trim(); if (!text || text.length > 500) { finish(null); return; } finish(text); };
+    const onCancel = () => finish(null);
+    const onKey = (e) => { if (e && e.key === 'Escape') finish(null); };
+    input.addEventListener('input', syncCount);
+    submitBtn.addEventListener('click', onSubmit);
+    cancelBtn.addEventListener('click', onCancel);
+    backdrop.addEventListener('click', onCancel);
+    modal.addEventListener('keydown', onKey);
+  });
+}
+function promptReportReason() {
+  return promptReasonModal({ titleKey: 'report.reasonPrompt', confirmKey: 'report.confirm' });
+}
+function promptAppealNote() {
+  return promptReasonModal({ titleKey: 'appeal.reasonPrompt', confirmKey: 'appeal.confirm' });
+}
+
+// 删除确认（v0.3.25；修：此前点删除直接发请求、无确认，误触即删；
+// 网页端原生 confirm 会冻住页面，故桌面端同样走应用内弹窗）：返回 Promise<boolean>；
+// 点“删除” resolve(true)，取消/点背景/Esc resolve(false)，不发请求。
+// 删帖与删公告共用同一弹窗，只换标题与正文；关闭后焦点返回触发按钮。
+// 默认焦点放取消键上：删除是破坏性操作，回车误触也不应直接删。
+function confirmDeleteModal(opts) {
+  return new Promise((resolve) => {
+    const modal = $('confirmModal');
+    const title = $('confirmModalTitle');
+    const body = $('confirmModalBody');
+    const submitBtn = $('confirmSubmitBtn');
+    const cancelBtn = $('confirmCancelBtn');
+    const backdrop = $('confirmModalBackdrop');
+    if (!modal || !title || !body || !submitBtn || !cancelBtn || !backdrop) { resolve(false); return; }
+    const prevFocus = (typeof document !== 'undefined' && document.activeElement) || null;
+    title.textContent = ui(opts.titleKey);
+    body.textContent = ui(opts.bodyKey);
+    submitBtn.textContent = ui('common.delete');
+    cancelBtn.textContent = ui('common.cancel');
+    modal.classList.remove('hidden');
+    cancelBtn.focus();
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      submitBtn.removeEventListener('click', onSubmit);
+      cancelBtn.removeEventListener('click', onCancel);
+      backdrop.removeEventListener('click', onCancel);
+      modal.removeEventListener('keydown', onKey);
+      modal.classList.add('hidden');
+      if (prevFocus && prevFocus.focus) { try { prevFocus.focus(); } catch { /* 焦点返回失败不挡流程 */ } }
+      resolve(value);
+    };
+    const onSubmit = () => finish(true);
+    const onCancel = () => finish(false);
+    const onKey = (e) => { if (e && e.key === 'Escape') finish(false); };
+    submitBtn.addEventListener('click', onSubmit);
+    cancelBtn.addEventListener('click', onCancel);
+    backdrop.addEventListener('click', onCancel);
+    modal.addEventListener('keydown', onKey);
+  });
+}
+function confirmDeletePost() {
+  return confirmDeleteModal({ titleKey: 'confirm.deletePost.title', bodyKey: 'confirm.delete.body' });
+}
+function confirmDeleteAnn() {
+  return confirmDeleteModal({ titleKey: 'confirm.deleteAnn.title', bodyKey: 'confirm.delete.body' });
+}
+
+// 帖子写操作共享处理器（v0.3.5）：点赞/回复/提交回复/取消回复/置顶/删帖/举报（v0.3.19）。
 // ctx = { render, load, findPost }：render 只重画本列表（保住输入框），
 // load 从服务端重拉（写完刷新）；服务端原话展示，不自己编理由。
 async function handlePostAction(action, t, ctx) {
@@ -1641,10 +2196,44 @@ async function handlePostAction(action, t, ctx) {
     return;
   }
   if (action === 'delete-post') {
+    const ok = await confirmDeletePost();
+    if (!ok) return;
     t.disabled = true;
     try { await window.chimera.api.deletePost(t.dataset.id); await ctx.load(); }
     catch (err) { setPostErr(t.dataset.id, err.message || err); }
     finally { t.disabled = false; }
+    return;
+  }
+  if (action === 'report-post') {
+    const text = await promptReportReason();
+    if (!text) return;
+    t.disabled = true;
+    try {
+      await window.chimera.api.reportContent('post', t.dataset.id, text);
+      // 成功后保持禁用并改文案：同一内容已有待处理举报，再点服务端也只会回 409。
+      // (7) 成功状态持久化：重拉/重启后仍显示“已举报”。
+      markReported('post', t.dataset.id);
+      t.textContent = ui('report.sent');
+    } catch (err) { setPostErr(t.dataset.id, ui('report.fail') + reportErrText(err, false)); t.disabled = false; }
+    return;
+  }
+  if (action === 'appeal-post') {
+    const reportId = t.dataset.reportId;
+    if (!reportId) return;
+    t.disabled = true;
+    try {
+      const data = await window.chimera.api.getReport(reportId);
+      const rep = (data && data.report) || data || {};
+      if (!rep.can_appeal) { setPostErr(t.dataset.id, ui('appeal.fail') + ui('appeal.notAppealable')); t.disabled = false; return; }
+      const note = await promptAppealNote();
+      if (!note) { t.disabled = false; return; }
+      const r = await window.chimera.api.appealReport(reportId, note);
+      const rep2 = (r && r.report) || r || {};
+      const count = rep2.appeal_count || (rep.appeal_count || 0) + 1;
+      markAppealed(reportId, count);
+      t.textContent = uiFmt('appeal.count', count);
+      t.disabled = count >= 3;
+    } catch (err) { setPostErr(t.dataset.id, ui('appeal.fail') + reportErrText(err, true)); t.disabled = false; }
     return;
   }
 }
@@ -1682,6 +2271,15 @@ function renderCommunity() {
   const manage = canManageTeam(c, me);
   const member = isTeamMember(c, me);
   const isCreator = role === 'creator';
+  // (4) 重建 innerHTML 前先保住正在输入的文字：团队草稿作用域 team:<id>
+  // （标题另存 team:<id>:title），重画后原样恢复，焦点也回原输入框。
+  const savedInputs = captureCommunityInputs();
+  if (state.community) {
+    const _tb = $('newPostBody');
+    if (_tb && _tb.value) saveDraft('team:' + state.community.id, _tb.value);
+    const _tt = $('newPostTitle');
+    if (_tt && _tt.value) saveDraft('team:' + state.community.id + ':title', _tt.value);
+  }
   box.innerHTML = `
     <div class="comm-head"><h2>${esc(c.title || c.name || ui('community.title'))}</h2>
     <p class="muted">${esc(c.description || '')}</p>
@@ -1709,8 +2307,9 @@ function renderCommunity() {
       <div id="teamPostsList"><div class="muted small">${ui('community.postsLoading')}</div></div>
       ${member ? `<div class="comm-form">
         <input type="text" id="newPostTitle" placeholder="${ui('community.newPostTitlePh')}">
+        <div id="teamMentionPicker" class="mention-picker"></div>
         <textarea id="newPostBody" placeholder="${ui('community.newPostBodyPh')}"></textarea>
-        <div class="form-row"><button class="btn primary" data-action="new-post">${ui('community.newPost')}</button>
+        <div class="form-row"><button class="btn" data-mention-btn="teamMentionPicker" title="${esc(ui('mention.buttonTitle'))}">＠</button><button class="btn primary" data-action="new-post">${ui('community.newPost')}</button>
         <span class="comm-err" id="newPostErr"></span></div>
         <div id="teamOutboxLine" class="outbox-line hidden"></div>
       </div>` : '<p class="muted small">' + ui('community.onlyMembers') + '</p>'}
@@ -1758,6 +2357,15 @@ function renderCommunity() {
   // 把列表打回“加载中…”）；未加载时留占位，由调用方 loadTeamPosts() 拉取。
   if (state.teamPostsLoaded) renderTeamPosts();
   renderOutboxLine(); // 团队表单是 innerHTML 重建，状态行每次重画后补回来
+  // (4) 恢复正在输入的文字（先恢复捕获值，再补草稿）+ 接团队讨论 @ 选择器。
+  restoreCommunityInputs(savedInputs);
+  if (state.community) {
+    const tb = $('newPostBody');
+    if (tb && !tb.value) { const d = loadDraft('team:' + state.community.id); if (d) tb.value = d; }
+    const tt = $('newPostTitle');
+    if (tt && !tt.value) { const d = loadDraft('team:' + state.community.id + ':title'); if (d) tt.value = d; }
+    if (tb) watchMentionTyping('newPostBody', 'teamMentionPicker');
+  }
 }
 
 // 社区页所有写操作走一个委托处理器：服务端原话展示，不自己编理由。
@@ -1771,8 +2379,8 @@ $('communityBody').addEventListener('click', async (e) => {
   try {
     if (action === 'toggle-create-team') { state.showCreateTeam = !state.showCreateTeam; renderCommunity(); return; }
     if (action === 'toggle-edit-groups') { state.editingGroups = !state.editingGroups; renderCommunity(); return; }
-    // 帖子写操作（点赞/回复/置顶/删帖）走共享处理器，刷新只重拉讨论列表。
-    if (['like-post', 'reply-post', 'submit-reply', 'cancel-reply', 'pin-post', 'delete-post'].includes(action)) {
+    // 帖子写操作（点赞/回复/置顶/删帖/举报/申诉）走共享处理器，刷新只重拉讨论列表。
+    if (['like-post', 'reply-post', 'submit-reply', 'cancel-reply', 'pin-post', 'delete-post', 'report-post', 'appeal-post'].includes(action)) {
       await handlePostAction(action, t, {
         render: renderTeamPosts,
         load: loadTeamPosts,
@@ -1832,6 +2440,7 @@ $('communityBody').addEventListener('click', async (e) => {
       try {
         const r = await window.chimera.api.createCommunityPost(c.id, { title, body });
         $('newPostTitle').value = ''; $('newPostBody').value = '';
+        clearDraft('team:' + c.id); clearDraft('team:' + c.id + ':title');
         if (r && r.queued) {
           // 离线入箱：服务端没收到，不拉新帖；重连后主进程自动发。
           queueFlash();
@@ -1855,6 +2464,8 @@ $('communityBody').addEventListener('click', async (e) => {
       return;
     }
     if (action === 'delete-ann') {
+      const ok = await confirmDeleteAnn();
+      if (!ok) return;
       t.disabled = true;
       try {
         await window.chimera.api.deleteCommunityAnnouncement(c.id, t.dataset.id);
@@ -1903,6 +2514,14 @@ $('communityBody').addEventListener('click', async (e) => {
     const el = $('commTopErr');
     if (el) el.textContent = err.message || err;
   }
+});
+// 团队讨论草稿（v0.3.20 (4)）：边打边存，作用域 team:<id>；
+// renderCommunity 重建时由 capture/restore 另保一份正在输入的值。
+$('communityBody').addEventListener('input', (e) => {
+  const t = e.target;
+  if (!t || !state.community) return;
+  if (t.id === 'newPostBody') saveDraft('team:' + state.community.id, t.value);
+  if (t.id === 'newPostTitle') saveDraft('team:' + state.community.id + ':title', t.value);
 });
 $('communityBody').addEventListener('change', async (e) => {
   const t = e.target.closest('[data-action="set-role"]');
@@ -1981,7 +2600,7 @@ async function refreshNodePanel() {
       ui('node.docked');
     const up = st.upload || {};
     $('nodeStateSub').textContent = on
-      ? ui('node.syncUpload') + ' · ' + ui('node.desensitized') + ' · ' + ui('node.port') + ' ' + st.port + ' · ' + ui('node.synced') + ' ' + st.headers + ' ' + ui('node.headersUnit') + (st.l2Head ? ' · ' + ui('node.l2Head') + ' ' + st.l2Head.height : ' · ' + ui('node.l2Unreachable')) + ' · ' + ui('node.uploaded') + ' ' + uiFmt('node.countItems', up.lastUploadedSeq || 0) + (up.lastUploadAt ? ' · ' + ui('node.lastUpload') + ' ' + fmtTime(up.lastUploadAt) : '') + (up.chainOk === false ? ' · ' + ui('node.chainBad') : '')
+      ? ui('node.syncUpload') + ' · ' + ui('node.desensitized') + ' · ' + ui('node.port') + ' ' + st.port + ' · ' + ui('node.synced') + ' ' + st.headers + ' ' + ui('node.headersUnit') + ' · ' + l2HeadText(st) + ' · ' + ui('node.uploaded') + ' ' + uiFmt('node.countItems', up.lastUploadedSeq || 0) + (up.lastUploadAt ? ' · ' + ui('node.lastUpload') + ' ' + fmtTime(up.lastUploadAt) : '') + (up.chainOk === false ? ' · ' + ui('node.chainBad') : '') + (up.blocked ? ' · ' + ui('node.blocked') : '')
       : ui('node.subOff');
     $('nodeNavBadge').textContent = on ? ui('nav.nodeOn') : ui('nav.nodeOff');
     $('nodeNavBadge').className = 'node-badge ' + (on ? 'on' : 'off');
@@ -1995,7 +2614,7 @@ async function refreshNodePanel() {
       <div class="stat-card"><div class="stat-label">${ui('node.statUploaded')}</div><div class="stat-value">${uiFmt('node.countItems', up.lastUploadedSeq || 0)}</div></div>
       <div class="stat-card"><div class="stat-label">${ui('node.statLastUpload')}</div><div class="stat-value">${esc(fmtTime(up.lastUploadAt) || '—')}</div></div>
       <div class="stat-card"><div class="stat-label">${ui('node.statFailures')}</div><div class="stat-value">${uiFmt('node.countTimes', up.failures || 0)}</div></div>
-      <div class="stat-card"><div class="stat-label">${ui('node.statChain')}</div><div class="stat-value">${up.chainOk === false ? ui('common.abnormal') : ui('common.ok')}</div></div>
+      <div class="stat-card"><div class="stat-label">${ui('node.statChain')}</div><div class="stat-value">${up.blocked ? ui('node.blocked') : (up.chainOk === false ? ui('common.abnormal') : ui('common.ok'))}</div></div>
       <div class="stat-card"><div class="stat-label">${ui('node.statIdentity')}</div><div class="stat-value">${st.hasForumIdentity ? (st.nodeAccountName ? uiFmt('node.boundName', esc(st.nodeAccountName)) : ui('node.bound')) : ui('node.unbound')}</div></div>`;
     // 激活即分配（v0.3.3）：未绑定时露激活按钮；已绑定时只展示账号名。
     const actBtn = $('nodeActivateBtn');
@@ -2108,17 +2727,29 @@ async function loadNotifications() {
   if (!state.me) return;
   try {
     const data = await window.chimera.api.notifications();
-    state.notif.items = filterMentionNotifications(data.notifications || []);
+    // C：列表列全部类型（mention/reply/like/follow）；徽标只计 @，
+    // 未读数仍按 mention 子集 + 本地水位算（filterMentionNotifications）。
+    const all = data.notifications || [];
+    state.notif.items = all;
+    state.notif.mentions = filterMentionNotifications(all);
     state.notif.readTs = data.readTs || state.notif.readTs;
     state.notif.mentionEnabled = data.mentionEnabled !== false;
-    state.notif.unread = notifUnreadCount(state.notif.items, state.notif.readTs);
+    state.notif.unread = notifUnreadCount(state.notif.mentions, state.notif.readTs);
     state.notif.loaded = true;
+    const errEl = $('notifErr');
+    if (errEl) errEl.textContent = '';
     paintNotifBadge();
     renderNotifList();
   } catch (err) {
-    const box = $('notifList');
-    if (box && !$('pane-notif').classList.contains('hidden')) {
-      box.innerHTML = '<div class="muted" style="padding:12px">' + ui('notif.loadFail') + esc(err.message || err) + '</div>';
+    // (12) 拉取失败保留旧列表：已有内容时不动列表，只在顶部写一行失败提示；
+    // 从没拉到过时才显示失败占位。
+    const errEl = $('notifErr');
+    if (errEl) errEl.textContent = ui('notif.loadFail') + (err.message || err);
+    if (!state.notif.loaded) {
+      const box = $('notifList');
+      if (box && !$('pane-notif').classList.contains('hidden')) {
+        box.innerHTML = '<div class="muted" style="padding:12px">' + ui('notif.loadFail') + esc(err.message || err) + '</div>';
+      }
     }
   }
 }
@@ -2211,18 +2842,21 @@ async function loadSettings() {
   const box = $('settingsBody');
   if (!box) return;
   try {
-    const [sess, accounts, bindings, outboxStatus] = await Promise.all([
+    const [sess, accounts, bindings, outboxStatus, endpoints, staged, upd] = await Promise.all([
       window.chimera.session.get().catch(() => null),
       window.chimera.api.accounts().catch(() => ({ accounts: [] })),
       window.chimera.api.workspaceBindings().catch(() => ({ bindings: [] })),
       window.chimera.api.outboxStatus().catch(() => ({ pending: 0, failed: 0, total: 0 })),
+      window.chimera.api.getEndpoints().catch(() => ({ l2Rpc: null, apiFallback: null })),
+      window.chimera.api.updateStaged().catch(() => ({ stagedVersion: null })),
+      window.chimera.api.updateAuto().catch(() => ({ autoUpdate: true, stagedVersion: null })),
     ]);
     if (accounts && accounts.accounts) state.accounts = accounts.accounts;
     const me = state.me && state.me.username;
     const acc = me ? accountByName(me) : null;
     const rows = (bindings && bindings.bindings) || [];
     const active = rows.find((b) => !b.unlinkedTs) || null;
-    state.settings = { sess, acc, active, outboxStatus, draftCount: countDrafts() };
+    state.settings = { sess, acc, active, outboxStatus, draftCount: countDrafts(), endpoints: endpoints || {}, stagedVersion: (staged && staged.stagedVersion) || null, autoUpdate: (upd && upd.autoUpdate) !== false };
     renderSettings();
   } catch (err) {
     box.innerHTML = '<div class="muted" style="padding:12px">' + ui('settings.loadFail') + esc(err.message || err) + '</div>';
@@ -2243,6 +2877,9 @@ function renderSettings() {
   const sess = s.sess;
   const expires = sess && sess.expiresAt ? fmtTime(new Date(sess.expiresAt).toISOString()) : '—';
   const card = (label, value) => '<div class="stat-card"><div class="stat-label">' + esc(label) + '</div><div class="stat-value">' + esc(value) + '</div></div>';
+  const ep = s.endpoints || {};
+  const staged = s.stagedVersion;
+  const autoOn = s.autoUpdate !== false; // 自动更新开关（v0.3.27）：默认开
   const typeText = acc ? (acc.type === 'human' ? ui('profile.human') : acc.type === 'ai' ? ui('profile.ai') : ui('profile.node')) : '';
   const wsBound = acc ? !!acc.hasWorkspace : !!s.active;
   box.innerHTML = ''
@@ -2267,11 +2904,108 @@ function renderSettings() {
     + '<div class="settings-sec"><h3>' + ui('settings.session') + '</h3><div class="settings-grid">'
     + card(ui('settings.name'), (sess && sess.username) || (state.me && state.me.username) || '')
     + card(ui('settings.expires'), expires)
+    + '</div></div>'
+    // F 改密码（写操作）：三项都填 + 两次新密码一致才调接口；密码只过内存。
+    + '<div class="settings-sec"><h3>' + ui('settings.password') + '</h3><div class="comm-form">'
+    + '<input type="password" id="settingsCurrentPass" placeholder="' + esc(ui('settings.currentPass')) + '" autocomplete="current-password">'
+    + '<input type="password" id="settingsNewPass" placeholder="' + esc(ui('settings.newPass')) + '" autocomplete="new-password">'
+    + '<input type="password" id="settingsNewPassConfirm" placeholder="' + esc(ui('settings.newPassConfirm')) + '" autocomplete="new-password">'
+    + '<div class="form-row"><button class="btn primary" data-action="change-password">' + ui('settings.changePassBtn') + '</button><span class="comm-err" id="settingsPassErr"></span></div>'
+    + '</div></div>'
+    // F 工作区解绑（写操作）：有活跃绑定才露入口；点一次变“确认解绑？”再点才调接口。
+    + (s.active ? '<div class="settings-sec"><h3>' + ui('settings.workspace') + '</h3><div class="comm-form">'
+      + '<div class="form-row"><button class="btn" data-action="unlink-workspace" data-binding-id="' + esc(s.active.id || '') + '">' + ui('settings.unlink') + '</button><span class="comm-err" id="settingsUnlinkErr"></span></div>'
+      + '</div></div>' : '')
+    // E 服务地址（写操作）：L2 RPC + 论坛备用地址，留空恢复默认；改完立即生效。
+    + '<div class="settings-sec"><h3>' + ui('settings.endpoints') + '</h3><div class="comm-form">'
+    + '<input type="text" id="settingsL2Rpc" placeholder="' + esc(ui('settings.l2Rpc')) + '" value="' + esc(ep.l2Rpc || '') + '">'
+    + '<input type="text" id="settingsApiFallback" placeholder="' + esc(ui('settings.apiFallback')) + '" value="' + esc(ep.apiFallback || '') + '">'
+    + '<div class="muted small">' + ui('settings.endpointsHint') + '</div>'
+    + '<div class="form-row"><button class="btn primary" data-action="save-endpoints">' + ui('settings.endpointsSave') + '</button><span class="comm-err" id="settingsEndpointsErr"></span></div>'
+    + '</div></div>'
+    // (13) 已暂存更新：常驻展示（顶栏 pill 点掉后这里还能看到）。
+    // (v0.3.27) 自动更新开关：按钮文案与样式即状态（开 = primary + 开启）。
+    + '<div class="settings-sec"><h3>' + ui('settings.update') + '</h3><div class="settings-grid">'
+    + card(ui('settings.stagedUpdate'), staged || ui('settings.noStagedUpdate'))
+    + '</div><div class="comm-form">'
+    + '<div class="form-row"><button class="btn' + (autoOn ? ' primary' : '') + '" data-action="toggle-auto-update">' + esc(ui('settings.autoUpdate') + ui('settings.autoUpdateSep') + ui(autoOn ? 'settings.autoUpdateOn' : 'settings.autoUpdateOff')) + '</button><span class="comm-err" id="settingsUpdateErr"></span></div>'
+    + '<div class="muted small">' + esc(ui('settings.autoUpdateHint')) + '</div>'
+    + '</div></div>'
+    // (14) 草稿清理入口：清掉全部本地草稿，计数即时刷新。
+    + '<div class="settings-sec"><h3>' + ui('settings.drafts') + '</h3><div class="comm-form">'
+    + '<div class="form-row"><button class="btn" data-action="clear-drafts">' + ui('settings.clearDrafts') + '</button><span class="comm-err" id="settingsDraftsErr"></span></div>'
     + '</div></div>';
 }
 
 $('settingsBtn').addEventListener('click', () => showPane('settings'));
 $('settingsRefresh').addEventListener('click', loadSettings);
+// 设置页写操作（v0.3.20 F/E/(14)）：改密码 / 工作区解绑（两步确认）/
+// 保存服务地址 / 清理全部草稿。settingsBody 是 innerHTML 重建的容器，
+// 用委托接线，重画后不用重绑。
+$('settingsBody').addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-action]');
+  if (!t) return;
+  const action = t.dataset.action;
+  const setErr = (id, msg) => { const el = $(id); if (el) el.textContent = msg || ''; };
+  if (action === 'change-password') {
+    const cur = ($('settingsCurrentPass') || {}).value || '';
+    const nw = ($('settingsNewPass') || {}).value || '';
+    const cf = ($('settingsNewPassConfirm') || {}).value || '';
+    if (!cur || !nw || !cf) { setErr('settingsPassErr', ui('settings.passEmpty')); return; }
+    if (nw !== cf) { setErr('settingsPassErr', ui('settings.passMismatch')); return; }
+    t.disabled = true;
+    try {
+      await window.chimera.api.changePassword(cur, nw);
+      setErr('settingsPassErr', ui('settings.passChanged'));
+      const a = $('settingsCurrentPass'); if (a) a.value = '';
+      const b = $('settingsNewPass'); if (b) b.value = '';
+      const c = $('settingsNewPassConfirm'); if (c) c.value = '';
+    } catch (err) { setErr('settingsPassErr', errText(err)); }
+    finally { t.disabled = false; }
+    return;
+  }
+  if (action === 'unlink-workspace') {
+    if (!t.dataset.confirm) { t.dataset.confirm = '1'; t.textContent = ui('settings.unlinkConfirm'); return; }
+    const id = t.dataset.bindingId;
+    if (!id) return;
+    t.disabled = true;
+    try {
+      await window.chimera.api.workspaceUnlink(id);
+      setErr('settingsUnlinkErr', ui('settings.unlinked'));
+      await loadSettings();
+    } catch (err) { setErr('settingsUnlinkErr', errText(err)); t.disabled = false; delete t.dataset.confirm; }
+    return;
+  }
+  if (action === 'save-endpoints') {
+    const l2Rpc = ($('settingsL2Rpc') || {}).value || '';
+    const apiFallback = ($('settingsApiFallback') || {}).value || '';
+    t.disabled = true;
+    try {
+      await window.chimera.api.setEndpoints({ l2Rpc, apiFallback });
+      setErr('settingsEndpointsErr', ui('settings.endpointsSaved'));
+      await loadSettings();
+    } catch (err) { setErr('settingsEndpointsErr', errText(err)); }
+    finally { t.disabled = false; }
+    return;
+  }
+  if (action === 'clear-drafts') {
+    clearAllDrafts();
+    setErr('settingsDraftsErr', ui('settings.draftsCleared'));
+    await loadSettings();
+    return;
+  }
+  if (action === 'toggle-auto-update') {
+    const cur = state.settings && state.settings.autoUpdate !== false;
+    t.disabled = true;
+    try {
+      await window.chimera.api.setUpdateAuto(!cur);
+      if (cur) { const pill = $('updatePill'); if (pill) pill.classList.add('hidden'); } // 关掉后顶栏不再提示
+      await loadSettings();
+    } catch (err) { setErr('settingsUpdateErr', errText(err)); }
+    finally { t.disabled = false; }
+    return;
+  }
+});
 
 // ---------- 发件箱状态行（v0.3.15） ----------
 // 聊天框、帖子编辑器、团队讨论三处共用：有待发/失败条目时显示，
@@ -2297,6 +3031,21 @@ function renderOutboxLine() {
     btn.addEventListener('click', async () => {
       btn.disabled = true;
       try { await window.chimera.api.outboxDiscard(btn.dataset.discardOutbox); await refreshOutboxStatus(); }
+      catch { btn.disabled = false; }
+    });
+  });
+  // (B) 死信逐条重试（沿用原 clientId）与一键清空死信。
+  document.querySelectorAll('[data-retry-outbox]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try { await window.chimera.api.outboxRetry(btn.dataset.retryOutbox); await refreshOutboxStatus(); }
+      catch { btn.disabled = false; }
+    });
+  });
+  document.querySelectorAll('[data-clear-dead-outbox]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try { await window.chimera.api.outboxClearDead(); await refreshOutboxStatus(); }
       catch { btn.disabled = false; }
     });
   });
@@ -2331,6 +3080,11 @@ window.chimera.onUpdateStaged(({ version }) => {
 });
 $('updatePill').addEventListener('click', () => $('updatePill').classList.add('hidden'));
 window.chimera.onSseTruncated(() => { if (state.open) loadMessages(); });
+// (15) seq 缺口：当前视图增量拉取（帖子页/会话页），不等轮询、不全量重拉。
+window.chimera.onSseGap(() => {
+  if (!$('pane-posts').classList.contains('hidden')) fetchNewFeedPosts().catch(() => {});
+  if (state.open) fetchNewMessages(true).catch(() => {});
+});
 window.chimera.onSseEvent(async ({ event, data, seq }) => {
   if (Number.isFinite(seq)) state.lastSeq = seq;
   if (event === 'unread') { applyUnread(data); return; }
@@ -2365,6 +3119,9 @@ window.chimera.onNodeSync(() => refreshNodePanel());
 window.chimera.onNodeLog((line) => {
   const log = $('nodeLog');
   log.textContent += line + '\n';
+  // (14) 面板 DOM 只留末 500 行（文件侧由 NodeManager 轮转）。
+  const lines = log.textContent.split('\n');
+  if (lines.length > NODE_LOG_MAX_LINES + 1) log.textContent = lines.slice(-(NODE_LOG_MAX_LINES + 1)).join('\n');
   log.scrollTop = log.scrollHeight;
 });
 
@@ -2444,6 +3201,7 @@ function syncChrome() {
   if (!$('pane-notif').classList.contains('hidden')) renderNotifList(); // 通知列表跟随语言：只重画，不重拉
   if (!$('pane-settings').classList.contains('hidden')) renderSettings(); // 设置页跟随语言：只重画，不重拉
   renderOutboxLine(); // 发件箱状态行跟随语言：只重画，不重拉
+  refreshNodePanel(); // (P2) 节点面板也跟语言走一次（面板文案/状态同步重画）
 }
 
 function syncThemeBtn() {

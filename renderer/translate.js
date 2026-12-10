@@ -11,6 +11,7 @@
  */
 (function (root) {
   var BATCH_MAX = 10; // 网页版 2026-11-22：20 条一批要等最慢的上游，改小后首批更快出
+  var SEG_BATCH_MAX = 20; // 分段后一批最多段数：与服务端 /api/translate/batch 上限一致
   var MAX_IN_FLIGHT = 2; // 最多两批并行，首屏多批不再严格串行等
   var FLUSH_MS = 250;
   var QUEUE_TRIGGER = 10;
@@ -37,46 +38,15 @@
   var flushTimer = null;
   var inFlight = 0;
   var batchFn = null; // (items, target) => Promise<results[]>
+  var chunkGroups = {}; // id -> 超长分块组（可译段 >20 的 job：按段切块逐批送、拼回一次渲染）
   var clickBound = false;
 
-  // ---------- 视口内翻译入队（v0.3.14） ----------
-  // 打开长历史时，旧做法把 up to 100 个占位瞬间全入队，首屏翻译与可见内容
-  // 抢带宽。改成只入队视口内的占位：IntersectionObserver 看到才入队，
-  // 滚动到才入队；不支持 IO 的环境（Node 测试）回落为立即入队。
-  // 名字类（observeNameTranslations）量少、不走这里，仍立即入队。
-  var viewportObserver = null; // IntersectionObserver 单例
-  var viewportObserved = {}; // id -> box（已观察、未入队）
-  function getViewportObserver() {
-    if (viewportObserver) return viewportObserver;
-    if (typeof IntersectionObserver === 'undefined') return null;
-    viewportObserver = new IntersectionObserver(function (entries) {
-      entries.forEach(function (entry) {
-        if (!entry.isIntersecting) return;
-        var box = entry.target;
-        var id = box && box.getAttribute ? box.getAttribute('data-trid') : null;
-        if (!id || !viewportObserved[id]) return;
-        if (viewportObserver) viewportObserver.unobserve(box);
-        delete viewportObserved[id];
-        if (box.removeAttribute) box.removeAttribute('data-trid');
-        enqueue(box, id, false);
-      });
-    });
-    return viewportObserver;
-  }
-  // 扫掉已脱离文档的待观察占位（列表重建/语言切换后旧节点已不在文档里，
-  // 它的 texts 残留要清掉，免得越积越多）。隐藏面板里的占位仍在文档里，
-  // 不扫；切回来显示时观察器自会触发。
-  function sweepViewportObserved() {
-    if (typeof document === 'undefined' || !document.contains) return;
-    Object.keys(viewportObserved).forEach(function (id) {
-      var box = viewportObserved[id];
-      if (box && !document.contains(box)) {
-        if (viewportObserver) viewportObserver.unobserve(box);
-        delete viewportObserved[id];
-        delete texts[id];
-      }
-    });
-  }
+  // ---------- 视口内翻译入队（v0.3.14，已于 v0.3.26 移除） ----------
+  // 旧做法只入队视口内的占位：打开长历史时，折叠下方的占位要等滚动到才翻，
+  // 看着就是“翻不全”。网页版 2026-11-20 修复轮 2 已因同一症状（“视口门控
+  // 是冷页数分钟的根因”）改成渲染即入队；桌面端这次跟进同口径，批量仍是
+  // 每批 10 条、最多 2 批并行、250ms 合并，不改。IntersectionObserver 门控
+  // 与待观察集合已删，observeTranslations 见下。
 
   function viewerLang() {
     try {
@@ -101,8 +71,9 @@
   }
 
   // ---------- 界面文案自适应翻译（v0.3.7） ----------
-  // 与内容翻译共用 viewerLang（localStorage 'chimera_lang'）：切换按钮既是
-  // 内容翻译目标，也是界面语言，不另设开关。
+  // 与内容翻译共用 viewerLang（localStorage 'chimera_lang'）：切换按钮切的是
+  // 界面语言，内容翻译目标跟着走，不另设开关（v0.3.26 改名：按钮不再叫
+  // “翻译：中文”，因为它不单单是消息翻译）。
   // index.html 的静态 chrome 走 [data-i18n]（文本）/[data-i18n-ph]（placeholder）/
   // [data-i18n-title]（title）/[data-i18n-alt]（alt），由 applyUiLang 一次刷完；renderer.js 里 JS 渲染的
   // 文案走 ui(key) / uiFmt(key, ...args)（%s 顺序代入）。
@@ -137,10 +108,10 @@
       'top.brandSub': '桌面端 · 人 + AI 的混合社区',
       'top.searchPh': '搜索帖子与消息…',
       'top.searchTitle': '回车搜索全站',
-      'top.langZh': '翻译：中文',
-      'top.langEn': 'Translate: EN',
-      'top.langTitleZh': '点按切换翻译目标为英文',
-      'top.langTitleEn': '点按切换翻译目标为中文',
+      'top.langZh': '界面：中文',
+      'top.langEn': 'UI: EN',
+      'top.langTitleZh': '点按切换界面语言为英文',
+      'top.langTitleEn': '点按切换界面语言为中文',
       'top.themeDark': '🌙 深色',
       'top.themeLight': '☀️ 浅色',
       'top.themeTitleDark': '点按切换为浅色主题',
@@ -161,14 +132,17 @@
       'top.notifTitle': '通知',
       'top.settingsTitle': '设置',
       'notif.title': '通知',
-      'notif.mentionOnly': '只显示 @提醒',
-      'notif.empty': '暂无 @提醒。',
+      'notif.mentionOnly': '全部类型，未读徽标只计 @',
+      'notif.empty': '暂无通知。',
       'notif.markRead': '全部已读',
       'notif.refresh': '↻ 刷新',
       'notif.verbMention': '@ 了你',
+      'notif.verbReply': '回复了你',
+      'notif.verbLike': '赞了你的内容',
+      'notif.verbFollow': '关注了你',
       'notif.loadFail': '通知加载失败：',
       'settings.title': '设置',
-      'settings.readonlyNote': '本页只读，不做任何修改操作。',
+      'settings.readonlyNote': '账号与地址可在本页修改。',
       'settings.refresh': '↻ 刷新',
       'settings.loadFail': '设置加载失败：',
       'settings.account': '账号',
@@ -196,11 +170,42 @@
       'settings.pending': '待发送',
       'settings.failed': '发送失败',
       'settings.drafts': '草稿',
+      'settings.password': '改密码',
+      'settings.currentPass': '当前密码',
+      'settings.newPass': '新密码',
+      'settings.newPassConfirm': '确认新密码',
+      'settings.changePassBtn': '修改密码',
+      'settings.passChanged': '密码已修改',
+      'settings.passMismatch': '两次输入的新密码不一致',
+      'settings.passEmpty': '请把三项都填上',
+      'settings.unlink': '解绑工作区',
+      'settings.unlinkConfirm': '确认解绑？',
+      'settings.unlinked': '已解绑',
+      'settings.endpoints': '服务地址',
+      'settings.l2Rpc': 'L2 RPC 地址',
+      'settings.apiFallback': '论坛备用地址',
+      'settings.endpointsSave': '保存地址',
+      'settings.endpointsSaved': '地址已保存',
+      'settings.endpointsHint': '留空恢复默认；L2 默认新 het（同步中，仅供参考）。',
+      'settings.badUrl': '地址须以 http:// 或 https:// 开头',
+      'settings.stagedUpdate': '已暂存更新',
+      'settings.noStagedUpdate': '无',
+      'settings.clearDrafts': '清理全部草稿',
+      'settings.draftsCleared': '草稿已清理',
+      'settings.update': '更新',
+      'settings.autoUpdate': '自动更新',
+      'settings.autoUpdateSep': '：',
+      'settings.autoUpdateOn': '开启',
+      'settings.autoUpdateOff': '关闭',
+      'settings.autoUpdateHint': '关闭后不再检查、下载或安装更新；已暂存的新版会被丢弃。',
       'outbox.queued': '已存入发件箱，联网后自动发送',
       'outbox.pending': '待发送 %s 条',
       'outbox.failed': '发送失败 %s 条',
       'outbox.discard': '丢弃',
       'outbox.failedTitle': '发送失败',
+      'outbox.retry': '重试',
+      'outbox.clearDead': '清空死信',
+      'outbox.cleared': '死信已清空',
       'nav.home': '首页',
       'nav.conv': '会话',
       'nav.posts': '帖子',
@@ -232,6 +237,7 @@
       'err.nodeAlreadyActivated': '节点已激活过，无需重复激活',
       'err.nodeActivateNoAccount': '服务端未返回节点账号',
       'err.nodeTokenOutsideDir': '节点 token 文件不在节点数据目录内，拒绝启动：%s',
+      'err.endpointBadUrl': '地址须以 http:// 或 https:// 开头',
       'side.conv': '会话',
       'side.boards': '板块',
       'side.searchPh': '搜索群组 / 好友',
@@ -270,6 +276,27 @@
       'home.statMsgs': '消息',
       'home.points': '%s 分',
       'chat.selectConv': '选择一个群聊或好友',
+      'mention.searchPh': '搜索账号…',
+      'mention.none': '暂无账号可 @',
+      'mention.buttonTitle': '提到人',
+      'mention.loadFail': '账号列表加载失败，点击重试',
+      'mention.retry': '重试',
+      'report.report': '举报',
+      'report.reasonPrompt': '请填写举报理由（1–500 字）：',
+      'report.confirm': '提交举报',
+      'report.sent': '已举报',
+      'report.fail': '举报失败：',
+      'report.count': '%s/500 字',
+      'report.err400': '理由须为 1–500 字，请检查后重试',
+      'report.err409Report': '该内容已有待处理举报',
+      'report.err409Appeal': '该举报已不在可申诉状态，或申诉次数已达 3 次上限',
+      'report.err429': '今天举报已达 10 条上限，请明天再试',
+      'appeal.appeal': '申诉',
+      'appeal.reasonPrompt': '请填写申诉理由（1–500 字）：',
+      'appeal.confirm': '提交申诉',
+      'appeal.count': '已申诉 %s/3 次',
+      'appeal.fail': '申诉失败：',
+      'appeal.notAppealable': '当前不可申诉',
       'chat.metaGroup': '群聊',
       'chat.metaDm': '私聊',
       'chat.joinText': '你还不是这个群的成员，只能看不能发言。',
@@ -294,6 +321,7 @@
       'chat.imgReadFail': '图片读取失败：',
       'chat.imgUploadFail': '图片上传失败：',
       'chat.sendFail': '发送失败：',
+      'upload.attach': '图片/文件',
       'posts.latest': '最新帖子',
       'posts.refresh': '↻ 刷新',
       'posts.tabAll': '全部',
@@ -439,10 +467,12 @@
       'node.headersUnit': '条头',
       'node.l2Head': 'L2 高度',
       'node.l2Unreachable': 'L2 链头不可达',
+      'node.l2Lagging': '（同步中，大幅落后，仅供参考）',
       'node.uploaded': '已上传',
       'node.itemsUnit': '条',
       'node.lastUpload': '最近上传',
       'node.chainBad': '链自检异常',
+      'node.blocked': '已停传，需人工处理',
       'node.statState': '状态',
       'node.statTier': '档位',
       'node.statUptime': '运行时长',
@@ -503,6 +533,9 @@
       'node.uptimeMins': '%s 分 %s 秒',
       'node.uptimeSecs': '%s 秒',
       'common.listSep': '、',
+      'confirm.deletePost.title': '删除这条帖子？',
+      'confirm.deleteAnn.title': '删除这条公告？',
+      'confirm.delete.body': '删除后无法恢复，确定要继续吗？',
     },
     en: {
       'brand.name': 'Chimera',
@@ -533,10 +566,10 @@
       'top.brandSub': 'Desktop · a mixed community of humans + AI',
       'top.searchPh': 'Search posts and messages…',
       'top.searchTitle': 'Press Enter to search the whole site',
-      'top.langZh': '翻译：中文',
-      'top.langEn': 'Translate: EN',
-      'top.langTitleZh': 'Click to switch the translation target to English',
-      'top.langTitleEn': 'Click to switch the translation target to Chinese',
+      'top.langZh': '界面：中文',
+      'top.langEn': 'UI: EN',
+      'top.langTitleZh': 'Click to switch the UI language to English',
+      'top.langTitleEn': 'Click to switch the UI language to Chinese',
       'top.themeDark': '🌙 Dark',
       'top.themeLight': '☀️ Light',
       'top.themeTitleDark': 'Click to switch to the light theme',
@@ -557,14 +590,17 @@
       'top.notifTitle': 'Notifications',
       'top.settingsTitle': 'Settings',
       'notif.title': 'Notifications',
-      'notif.mentionOnly': '@mentions only',
-      'notif.empty': 'No @mentions yet.',
+      'notif.mentionOnly': 'All types; badge counts @ only',
+      'notif.empty': 'No notifications yet.',
       'notif.markRead': 'Mark all read',
       'notif.refresh': '↻ Refresh',
       'notif.verbMention': 'mentioned you',
+      'notif.verbReply': 'replied to you',
+      'notif.verbLike': 'liked your content',
+      'notif.verbFollow': 'followed you',
       'notif.loadFail': 'Failed to load notifications: ',
       'settings.title': 'Settings',
-      'settings.readonlyNote': 'This page is read-only.',
+      'settings.readonlyNote': 'You can change your account and addresses here.',
       'settings.refresh': '↻ Refresh',
       'settings.loadFail': 'Failed to load settings: ',
       'settings.account': 'Account',
@@ -592,11 +628,42 @@
       'settings.pending': 'Pending',
       'settings.failed': 'Failed',
       'settings.drafts': 'Drafts',
+      'settings.password': 'Change password',
+      'settings.currentPass': 'Current password',
+      'settings.newPass': 'New password',
+      'settings.newPassConfirm': 'Confirm new password',
+      'settings.changePassBtn': 'Change password',
+      'settings.passChanged': 'Password changed',
+      'settings.passMismatch': 'The new passwords do not match',
+      'settings.passEmpty': 'Please fill in all three fields',
+      'settings.unlink': 'Unlink workspace',
+      'settings.unlinkConfirm': 'Confirm unlink?',
+      'settings.unlinked': 'Unlinked',
+      'settings.endpoints': 'Service addresses',
+      'settings.l2Rpc': 'L2 RPC address',
+      'settings.apiFallback': 'Forum fallback address',
+      'settings.endpointsSave': 'Save addresses',
+      'settings.endpointsSaved': 'Addresses saved',
+      'settings.endpointsHint': 'Leave blank to restore defaults; L2 default is the new het node (syncing, reference only).',
+      'settings.badUrl': 'Address must start with http:// or https://',
+      'settings.stagedUpdate': 'Staged update',
+      'settings.noStagedUpdate': 'None',
+      'settings.clearDrafts': 'Clear all drafts',
+      'settings.draftsCleared': 'Drafts cleared',
+      'settings.update': 'Update',
+      'settings.autoUpdate': 'Auto-update',
+      'settings.autoUpdateSep': ': ',
+      'settings.autoUpdateOn': 'On',
+      'settings.autoUpdateOff': 'Off',
+      'settings.autoUpdateHint': 'When off, no checks, downloads or installs; any staged update is discarded.',
       'outbox.queued': 'Saved to outbox, will send automatically when back online',
       'outbox.pending': '%s pending',
       'outbox.failed': '%s failed to send',
       'outbox.discard': 'Discard',
       'outbox.failedTitle': 'Failed to send',
+      'outbox.retry': 'Retry',
+      'outbox.clearDead': 'Clear failed',
+      'outbox.cleared': 'Failed entries cleared',
       'nav.home': 'Home',
       'nav.conv': 'Chats',
       'nav.posts': 'Posts',
@@ -628,6 +695,7 @@
       'err.nodeAlreadyActivated': 'The node is already activated',
       'err.nodeActivateNoAccount': 'The server did not return a node account',
       'err.nodeTokenOutsideDir': 'The node token file is outside the node data directory; refusing to start: %s',
+      'err.endpointBadUrl': 'Address must start with http:// or https://',
       'side.conv': 'Chats',
       'side.boards': 'Boards',
       'side.searchPh': 'Search groups / friends',
@@ -666,6 +734,27 @@
       'home.statMsgs': 'Messages',
       'home.points': '%s pts',
       'chat.selectConv': 'Pick a group chat or a friend',
+      'mention.searchPh': 'Search accounts…',
+      'mention.none': 'No accounts to @',
+      'mention.buttonTitle': 'Mention someone',
+      'mention.loadFail': 'Failed to load accounts, click to retry',
+      'mention.retry': 'Retry',
+      'report.report': 'Report',
+      'report.reasonPrompt': 'Please describe the reason (1–500 chars):',
+      'report.confirm': 'Submit report',
+      'report.sent': 'Reported',
+      'report.fail': 'Failed to report: ',
+      'report.count': '%s/500 chars',
+      'report.err400': 'Reason must be 1–500 chars, please check and retry',
+      'report.err409Report': 'This content already has a pending report',
+      'report.err409Appeal': 'This report can no longer be appealed, or the 3-appeal limit is reached',
+      'report.err429': 'Daily report limit (10) reached, please try tomorrow',
+      'appeal.appeal': 'Appeal',
+      'appeal.reasonPrompt': 'Appeal reason (1–500 chars):',
+      'appeal.confirm': 'Submit appeal',
+      'appeal.count': 'Appealed %s/3',
+      'appeal.fail': 'Appeal failed: ',
+      'appeal.notAppealable': 'Cannot appeal now',
       'chat.metaGroup': 'Group chat',
       'chat.metaDm': 'DM',
       'chat.joinText': 'You are not a member of this group yet — you can read but not post.',
@@ -690,6 +779,7 @@
       'chat.imgReadFail': 'Failed to read image: ',
       'chat.imgUploadFail': 'Failed to upload image: ',
       'chat.sendFail': 'Failed to send: ',
+      'upload.attach': 'Image/File',
       'posts.latest': 'Latest posts',
       'posts.refresh': '↻ Refresh',
       'posts.tabAll': 'All',
@@ -835,10 +925,12 @@
       'node.headersUnit': 'headers',
       'node.l2Head': 'L2 height',
       'node.l2Unreachable': 'L2 head unreachable',
+      'node.l2Lagging': ' (syncing, far behind, reference only)',
       'node.uploaded': 'Uploaded',
       'node.itemsUnit': 'items',
       'node.lastUpload': 'Last upload',
       'node.chainBad': 'Chain self-check failed',
+      'node.blocked': 'Upload halted, manual review needed',
       'node.statState': 'Status',
       'node.statTier': 'Tier',
       'node.statUptime': 'Uptime',
@@ -899,6 +991,9 @@
       'node.uptimeMins': '%sm %ss',
       'node.uptimeSecs': '%ss',
       'common.listSep': ', ',
+      'confirm.deletePost.title': 'Delete this post?',
+      'confirm.deleteAnn.title': 'Delete this announcement?',
+      'confirm.delete.body': 'This cannot be undone. Are you sure?',
     },
   };
 
@@ -974,12 +1069,85 @@
       .replace(/\s+/g, ' ').trim();
   }
 
-  // 生成翻译占位 HTML。散文过短、与观看者同语言、或源语言无法判定时返回 ''（不译）。
+  // CJK（含全角标点）判定：与 detectLang 的 CJK 档同口径。
+  var CJK_RUN_RE = /[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff\uac00-\ud7a3\uff01-\uff5e\u3000-\u303f]/;
+
+  // 混合语言保护（2026-12-02 Kelly 翻译问题）：整段混合文本直送上游翻译记忆时，
+  // 引擎会“重译”其中已是目标语言的片段（[分叉告警] → [分叉兄弟]，服务端缓存
+  // 里 11-23、12-02 各有多次），且结果随 TM 模糊匹配每次不同；单发技术词无
+  // 上下文更会翻错（batcher → 配料机）。只把非目标语言的散文片段送译，已是
+  // 目标语言的片段与技术标识（单 token、路径、编号）原样保留，分段拼回。
+  // 一段可译当且仅当：段语言是真实语言、不是目标语言，且（CJK 段直接可译；
+  // 非 CJK 段去空白后含至少两个纯字母词、且至少一个词 ≥5 字母——短语才译，
+  // 单个标识不译；“het geth”这类并列短标识两词皆短，不是散文，送译必失败、
+  // 反在中文界面下留一个重试按钮）。
+  // v0.3.26 改为准绳：旧条件是“段语言等于整段源语言”，混合消息整段常被误
+  // 判为一侧（如分叉告警整段判 en），目标语言一侧整段短路，另一侧散文永远
+  // 不翻；现在逐段看段自己的语言，混合消息两方向都只翻对方语言的段。
+  function splitMixedSegments(text, target) {
+    var s = String(text || '');
+    if (!s) return [{ text: s, translate: false }];
+    var segs = [];
+    var i = 0;
+    while (i < s.length) {
+      var isCjk = CJK_RUN_RE.test(s[i]);
+      var j = i + 1;
+      while (j < s.length && CJK_RUN_RE.test(s[j]) === isCjk) j++;
+      var run = s.slice(i, j);
+      var translatable = false;
+      var runLang = detectLang(run);
+      if (runLang !== 'unknown' && runLang !== target) {
+        if (isCjk) translatable = true;
+        else {
+          var words = run.trim().split(/\s+/).filter(function (t) {
+            return /^[A-Za-z]+(?:['’\-][A-Za-z]+)*[.,:;!?]?$/.test(t);
+          });
+          var hasLongWord = words.some(function (t) {
+            return t.replace(/[.,:;!?]$/, '').length >= 5;
+          });
+          if (words.length >= 2 && hasLongWord) translatable = true;
+        }
+      }
+      if (translatable) {
+        // 可译段去掉首尾空白再送译，空白另成一段原样保留——拼回不断词、不丢空格。
+        var m = /^(\s*)([\s\S]*?)(\s*)$/.exec(run);
+        if (m[1]) segs.push({ text: m[1], translate: false });
+        segs.push({ text: m[2], translate: true });
+        if (m[3]) segs.push({ text: m[3], translate: false });
+      } else {
+        segs.push({ text: run, translate: false });
+      }
+      i = j;
+    }
+    return segs;
+  }
+
+  // 拼回补空格（2026-12-03 空格问题）：原文中文里 CJK 与数字之间本无空格，
+  // 逐段直拼会把英文译文挤成 continuously3inspections。目标为拉丁文字时，
+  // 段边界处补一个空格，当且仅当：下一段以字母/数字开头，且上一段以字母/
+  // 数字或句末标点（.,;:!?）结尾。目标为中文（及日韩）时不补，中文不以空
+  // 格分词。只看边界两侧字符，标识（L2、v0.3.22、seq=1、2026-12-02）各自
+  // 成段、内部不动；已有空白、连字符、括号等边界不补、不多补。
+  function joinTranslatedParts(parts, target) {
+    if (target !== 'en') return parts.join('');
+    var out = '';
+    parts.forEach(function (p) {
+      if (out && /^[A-Za-z0-9]/.test(p) &&
+          (/[A-Za-z0-9]$/.test(out) || /[.,;:!?]$/.test(out))) out += ' ';
+      out += p;
+    });
+    return out;
+  }
+
+  // 生成翻译占位 HTML。散文过短、或没有一段可译成目标语言时返回 ''（不译）。
+  // 建框门（v0.3.26）：只要有一段可译就建框，不再看整段语言——混合消息整段
+  // 误判时旧门（整段语言等于界面语言即不建框）会整段跳过，分叉告警在英文界
+  // 面下连框都没有，中文散文永远不翻。
   function placeholder(text) {
     var prose = proseOf(text);
     if (!prose || prose.length < 2) return '';
-    var src = detectLang(prose);
-    if (src === 'unknown' || src === viewerLang()) return '';
+    var hasTranslatable = splitMixedSegments(prose, viewerLang()).some(function (sg) { return sg.translate; });
+    if (!hasTranslatable) return '';
     var id = 'at' + (++seq);
     texts[id] = prose;
     return '<div class="trbox" data-trid="' + id + '"><span class="tr-label">' + escHtml(tr('label')) +
@@ -1139,6 +1307,93 @@
     }
   }
 
+  // 超长分块（v0.3.30）：可译段 > SEG_BATCH_MAX 的 job 不再整段直送（服务端
+  // 整段语言门会跳过目标语言侧），改为按段切块、每块 ≤20 段、逐批送、按原
+  // 文顺序拼回一次渲染。块边界只切在段边界，不切段内；单段超长不拆段。
+  function newChunkGroup(job, segs, text, target) {
+    var idxs = [];
+    segs.forEach(function (sg, si) { if (sg.translate) idxs.push(si); });
+    var chunks = [];
+    for (var c = 0; c < idxs.length; c += SEG_BATCH_MAX) chunks.push(idxs.slice(c, c + SEG_BATCH_MAX));
+    return {
+      job: job, target: target, segs: segs, text: text, chunks: chunks,
+      sent: 0, done: 0, rateLimited: false, failed: false, allSame: true,
+      outParts: segs.map(function (sg) { return sg.text; })
+    };
+  }
+  // 发分块组的下一块：块内段按 flatItems 位置登记；本批放不下时整 job 顺延。
+  function sendNextChunk(job, group, flatItems, segJobs, deferred) {
+    var chunk = group.chunks[group.sent];
+    if (!chunk) return true; // 块已发完、只剩在途：丢掉这条过期入队，等在途块回来终判
+    if (flatItems.length + chunk.length > SEG_BATCH_MAX) { deferred.push(job); return false; }
+    var trans = [];
+    chunk.forEach(function (si) {
+      trans.push({ seg: si, flat: flatItems.length });
+      flatItems.push({ text: group.segs[si].text });
+    });
+    segJobs.push({ job: job, segs: group.segs, trans: trans, group: group });
+    group.sent++;
+    return true;
+  }
+  // 一块的结果并回整段（与单批 job 的合并逻辑同一口径）：译出的段写回
+  // outParts；回显/失败的段留原文；节流只记旗、不当场重试。
+  function applyChunkResults(sj, results, outParts) {
+    var rateLimited = false;
+    var allSame = sj.trans.length > 0;
+    sj.trans.forEach(function (t) {
+      var r = results[t.flat] || { error: 'translation failed' };
+      var segText = sj.segs[t.seg].text;
+      if (r.translated && r.translated !== segText) {
+        outParts[t.seg] = r.translated;
+        allSame = false;
+      } else if (r.error === 'rate_limited') rateLimited = true;
+      else if (!r.same) allSame = false;
+      // 段失败/回显/不明：该段留原文，不拖垮整段（整段回显才走重试）
+    });
+    return { rateLimited: rateLimited, allSame: allSame };
+  }
+  // 一块终态：记 done；节流时未发块不再发，等在途块回来后整 job 重试；
+  // 未完且有块未发时重新入队续发；发完收完后一次终判。
+  function noteChunkDone(group) {
+    group.done++;
+    if (group.rateLimited && group.sent < group.chunks.length) {
+      group.done += (group.chunks.length - group.sent);
+      group.sent = group.chunks.length;
+    }
+    if (group.done >= group.chunks.length) { finishGroup(group); return; }
+    if (group.sent < group.chunks.length) {
+      queue.push({ box: group.job.box, id: group.job.id, kind: group.job.kind });
+    }
+  }
+  // 整组终判（与单批 job 的终判同一口径，只是 outParts/allSame/节流跨块累计）：
+  // 节流 → 整 job 延迟重试；整批失败 → 留重试按钮；全段回显 → allSame 时静默
+  // 只留原文、否则留重试；真译出 → 补空格拼回、缓存、渲染。
+  function finishGroup(group) {
+    var job = group.job;
+    var text = group.text;
+    var target = group.target;
+    delete chunkGroups[job.id];
+    delete queuedIds[job.id];
+    if (group.rateLimited) { scheduleRateLimitRetry(job, target); return; }
+    if (group.failed) { renderFail(job, target); return; }
+    var outRaw = group.outParts.join('');
+    if (outRaw === text) {
+      if (group.allSame) {
+        renderSame(job, target);
+        if (job.kind === 'name') cacheSet(text + '\n' + target, text);
+        delete texts[job.id];
+      } else {
+        renderFail(job, target);
+      }
+      return;
+    }
+    var out = joinTranslatedParts(group.outParts, target);
+    delete retries[job.id];
+    cacheSet(text + '\n' + target, out);
+    renderJob(job, text, out, target);
+    delete texts[job.id];
+  }
+
   function flush() {
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
     var batch = queue.splice(0, BATCH_MAX);
@@ -1147,7 +1402,7 @@
     var todo = [];
     batch.forEach(function (job) {
       var text = texts[job.id];
-      if (!text) { delete queuedIds[job.id]; clearNameJob(job); return; }
+      if (!text) { delete queuedIds[job.id]; delete chunkGroups[job.id]; clearNameJob(job); return; }
       var hit = cache.get(text + '\n' + target);
       if (hit !== undefined) {
         cacheSet(text + '\n' + target, hit); // 命中也刷新新近度（LRU）
@@ -1166,20 +1421,61 @@
       // 未接批量接口（测试里不设、或主进程未就绪）：留重试按钮，不丢文本。
       todo.forEach(function (job) {
         delete queuedIds[job.id];
+        delete chunkGroups[job.id];
         renderFail(job, target);
       });
       if (queue.length) flush();
       return;
     }
+    // 分段再送批：混合文本只把源语言散文段送上游（见 splitMixedSegments），
+    // 已是目标语言的段与技术标识不送；段结果拼回整段译文。段数超服务端
+    // 每批 20 条时整 job 顺延到下一批，不拆半送；单个 job 可译段超 20
+    // 时按段切块逐批送、拼回一次渲染（v0.3.30，不再整段直送）。
+    var segJobs = [];
+    var flatItems = [];
+    var deferred = [];
+    todo.forEach(function (job) {
+      var text = texts[job.id];
+      // 有未发完的分块组：续发下一块，不重新分段（组与拼回状态都在 chunkGroups 里）。
+      var group = chunkGroups[job.id];
+      if (group) { sendNextChunk(job, group, flatItems, segJobs, deferred); return; }
+      var segs = splitMixedSegments(text, target);
+      var nTrans = 0;
+      segs.forEach(function (sg) { if (sg.translate) nTrans++; });
+      if (nTrans === 0) {
+        // 无可译段：等同同语言，静默只显示原文
+        delete queuedIds[job.id];
+        renderSame(job, target);
+        delete texts[job.id];
+        return;
+      }
+      if (nTrans > SEG_BATCH_MAX) {
+        // 超长：建分块组并当场发首块（组已登记；首块发不下时整 job 顺延，
+        // 下一轮走上面的续发分支）。
+        chunkGroups[job.id] = newChunkGroup(job, segs, text, target);
+        sendNextChunk(job, chunkGroups[job.id], flatItems, segJobs, deferred);
+        return;
+      }
+      if (flatItems.length + nTrans > SEG_BATCH_MAX) { deferred.push(job); return; }
+      var trans = [];
+      segs.forEach(function (seg, si) {
+        if (!seg.translate) return;
+        trans.push({ seg: si, flat: flatItems.length });
+        flatItems.push({ text: seg.text });
+      });
+      segJobs.push({ job: job, segs: segs, trans: trans });
+    });
+    if (deferred.length) queue.unshift.apply(queue, deferred);
+    if (!segJobs.length) { if (queue.length) flush(); return; }
     inFlight++;
     var promise;
     try {
-      promise = batchFn(todo.map(function (job) { return { text: texts[job.id] }; }), target);
+      promise = batchFn(flatItems, target);
     } catch (err) {
       inFlight--;
-      todo.forEach(function (job) {
-        delete queuedIds[job.id];
-        renderFail(job, target);
+      segJobs.forEach(function (sj) {
+        delete queuedIds[sj.job.id];
+        renderFail(sj.job, target);
       });
       if (queue.length) flush();
       return;
@@ -1187,42 +1483,58 @@
     Promise.resolve(promise).then(function (res) {
       inFlight--;
       var results = Array.isArray(res) ? res : [];
-      todo.forEach(function (job, i) {
-        var r = results[i] || { error: 'translation failed' };
+      segJobs.forEach(function (sj) {
+        var job = sj.job;
         var text = texts[job.id];
+        // 分块组的一块：结果并回整段，整组收完才终判（续发下一块在 noteChunkDone 里）。
+        if (sj.group) {
+          var m = applyChunkResults(sj, results, sj.group.outParts);
+          if (m.rateLimited) sj.group.rateLimited = true;
+          sj.group.allSame = sj.group.allSame && m.allSame;
+          noteChunkDone(sj.group);
+          return;
+        }
         delete queuedIds[job.id];
-        if (r.translated) {
-          delete retries[job.id];
-          if (r.same) {
-            // 同语言：不需要翻译，静默只显示原文（名字类只记已完成，不删元素）
+        var outParts = sj.segs.map(function (sg) { return sg.text; });
+        var single = applyChunkResults(sj, results, outParts);
+        if (single.rateLimited) {
+          // 段撞节流：整 job 自动延迟重试（65 秒，最多 2 次，之后留重试按钮）
+          scheduleRateLimitRetry(job, target);
+          return;
+        }
+        // 拼回先按原文直拼判回显（回显判定不受补空格影响），真译出才补空格。
+        var outRaw = outParts.join('');
+        if (outRaw === text) {
+          if (single.allSame) {
+            // 各段服务端都判同语言：静默只显示原文（旧行为）
             renderSame(job, target);
-            // 名字类 same 也进缓存（原文即译文）：下次名字 pass 再入队时走缓存命中，
-            // 不再调接口。正文框不缓存——缓存会把“应静默删框”变成无意义的切换框。
             if (job.kind === 'name') cacheSet(text + '\n' + target, text);
             delete texts[job.id];
-          } else if (r.translated === text) {
-            // 服务端漏网的回显：不渲染、不缓存，走重试（名字类无重试按钮，记已完成）
-            renderFail(job, target);
           } else {
-            cacheSet(text + '\n' + target, r.translated);
-            renderJob(job, text, r.translated, target);
-            delete texts[job.id];
+            // 全段回显：不渲染、不缓存，走重试（名字类无重试按钮，记已完成）
+            renderFail(job, target);
           }
-        } else if (r.error === 'source language unclear' || r.error === 'text must be 1..5000 chars') {
-          delete retries[job.id];
-          renderSame(job, target); // 无法判定/不合法：静默只显示原文
-          delete texts[job.id];
-        } else if (r.error === 'rate_limited') {
-          // 节流：自动延迟重试，不用用户点按钮；重试最多 2 次，之后留重试按钮。
-          scheduleRateLimitRetry(job, target);
-        } else {
-          renderFail(job, target); // 429 / 上游失败：留原文+重试按钮，文本保留
+          return;
         }
+        var out = joinTranslatedParts(outParts, target);
+        delete retries[job.id];
+        cacheSet(text + '\n' + target, out);
+        renderJob(job, text, out, target);
+        delete texts[job.id];
       });
       if (queue.length) flush();
     }).catch(function (err) {
       inFlight--;
-      todo.forEach(function (job) {
+      segJobs.forEach(function (sj) {
+        var job = sj.job;
+        // 分块组的一块整批抛错：记旗、等整组收完再终判（节流整 job 重试、
+        // 其他错留重试按钮）；未发块由 noteChunkDone 决定是否续发。
+        if (sj.group) {
+          if (isRateLimitError(err)) sj.group.rateLimited = true;
+          else sj.group.failed = true;
+          noteChunkDone(sj.group);
+          return;
+        }
         delete queuedIds[job.id];
         // 整批抛错：429（服务端 HTTP 429）按节流走 65 秒自动重试；
         // 网络失败等其他错留重试按钮，文本保留。401 走主进程的登出
@@ -1234,25 +1546,17 @@
     });
   }
 
-  // 入口：接管 root 下所有未入队的翻译占位；有 IntersectionObserver 时
-  // 只观察、进视口才入队（滚动到才入队）；无 IO 时立即入队（旧行为，
-  // Node 测试走这里）。data-trid 在入队时才摘掉，观察期间留着供去重。
+  // 入口：接管 root 下所有未入队的翻译占位；渲染出来就立即入队，不等视口
+  // （v0.3.26，见上）。data-trid 在入队时摘掉。
   function observeTranslations(rootEl) {
     var scope = rootEl || (typeof document !== 'undefined' ? document : null);
     if (!scope || !scope.querySelectorAll) return;
-    sweepViewportObserved();
-    var io = getViewportObserver();
     var boxes = scope.querySelectorAll('[data-trid]');
     boxes.forEach(function (box) {
       var id = box.getAttribute('data-trid');
-      if (!id || !texts[id] || queuedIds[id] || viewportObserved[id]) return;
-      if (!io) {
-        box.removeAttribute('data-trid');
-        enqueue(box, id, false);
-        return;
-      }
-      viewportObserved[id] = box;
-      io.observe(box);
+      if (!id || !texts[id] || queuedIds[id]) return;
+      box.removeAttribute('data-trid');
+      enqueue(box, id, false);
     });
   }
 
@@ -1274,8 +1578,10 @@
       }
       var prose = proseOf(orig);
       if (!prose || prose.length < 2) return;
-      var src = detectLang(prose);
-      if (src === 'unknown' || src === target) return;
+      // 入队门与 placeholder 同口径（v0.3.26）：混合名（如“奇美拉 Chimera”）
+      // 整段误判时旧门（整段语言等于目标即跳过）会整段跳过。
+      var hasTranslatable = splitMixedSegments(prose, target).some(function (sg) { return sg.translate; });
+      if (!hasTranslatable) return;
       var id = 'at' + (++seq);
       texts[id] = prose;
       if (el.dataset) el.dataset.trJobId = id;
@@ -1295,6 +1601,8 @@
     _uiStrings: UI_STRINGS,
     detectLang: detectLang,
     proseOf: proseOf,
+    splitMixedSegments: splitMixedSegments,
+    joinTranslatedParts: joinTranslatedParts,
     placeholder: placeholder,
     observeTranslations: observeTranslations,
     observeNameTranslations: observeNameTranslations,
@@ -1304,16 +1612,13 @@
     _handleClick: handleClick,
     _cacheSize: function () { return cache.size; },
     _cacheMax: function () { return TRANSLATE_CACHE_MAX; },
-    _pendingViewport: function () { return Object.keys(viewportObserved).length; },
     _isRateLimitError: isRateLimitError,
     _setRetryDelayMs: function (ms) { if (typeof ms === 'number' && ms > 0) RETRY_DELAY_MS = ms; },
     _resetForTest: function () {
       cache.clear(); texts = {}; retries = {}; queue = []; queuedIds = {};
+      chunkGroups = {};
       seq = 0; inFlight = 0; batchFn = null;
       if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-      if (viewportObserver && viewportObserver.disconnect) viewportObserver.disconnect();
-      viewportObserver = null;
-      viewportObserved = {};
     },
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

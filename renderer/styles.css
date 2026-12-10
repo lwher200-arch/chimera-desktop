@@ -48,6 +48,9 @@
   --scrollbar: #26355c;
   --scrollbar-hover: #33477a;
   --author: #ffd98a;
+  --bubble-other: #2d3748;
+  --bubble-mine: rgba(99, 179, 237, 0.28);
+  --bubble-mine-text: #e2e8f0;
   --r-lg: 16px;
   --r-md: 12px;
   --r-sm: 9px;
@@ -93,6 +96,9 @@
   --scrollbar: #d8d0ba;
   --scrollbar-hover: #c2b892;
   --author: #8a5a00;
+  --bubble-other: #ffffff;
+  --bubble-mine: #dcebfb;
+  --bubble-mine-text: #1a202c;
   --shadow: 0 10px 30px rgba(60, 50, 20, 0.18);
   --shadow-sm: 0 4px 14px rgba(60, 50, 20, 0.14);
 }
@@ -137,6 +143,8 @@ button { font-family: inherit; }
 }
 .btn.primary:hover { filter: brightness(1.07); box-shadow: 0 8px 22px rgba(226, 112, 63, 0.45); }
 .btn.ghost { background: transparent; }
+.btn.danger { background: #d92d20; color: #fff; border: none; }
+.btn.danger:hover { filter: brightness(1.08); }
 input[type="text"], input[type="password"], textarea {
   background: var(--input-bg); color: var(--text);
   border: 1px solid var(--border-strong); border-radius: var(--r-sm);
@@ -164,6 +172,7 @@ select {
   user-select: none;
 }
 .avatar-sm { width: 28px; height: 28px; font-size: 12px; }
+.avatar-md { width: 36px; height: 36px; font-size: 18px; }
 .avatar-lg { width: 56px; height: 56px; font-size: 22px; }
 .av-0 { background: linear-gradient(135deg, #f2c14e, #e2703f); color: #231303; }
 .av-1 { background: linear-gradient(135deg, #6dd6ff, #7b6cf0); }
@@ -387,31 +396,30 @@ select {
   border-radius: 999px; padding: 2px 9px;
 }
 .chat-box { flex: 1; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+[data-theme="light"] .chat-box { background: #ededed; }
 .chat-empty {
   margin: auto; text-align: center; color: var(--muted); max-width: 340px;
   display: flex; flex-direction: column; align-items: center; gap: 10px;
 }
 .chat-empty img { width: 72px; height: 72px; border-radius: 50%; opacity: 0.9; box-shadow: 0 0 0 2px rgba(234, 181, 67, 0.35); }
-.msg { display: flex; gap: 9px; align-items: flex-start; max-width: 78%; }
-.msg .bubble {
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: 4px var(--r-lg) var(--r-lg) var(--r-lg);
-  padding: 9px 13px; box-shadow: var(--shadow-sm);
-  overflow-wrap: anywhere; min-width: 0;
-}
-.msg .msg-head { display: flex; gap: 8px; align-items: baseline; margin-bottom: 2px; }
-.msg .msg-head b { font-size: 13px; color: var(--author); }
+.msg { display: flex; gap: 8px; align-items: flex-start; max-width: 78%; }
+.msg .msg-col { display: flex; flex-direction: column; min-width: 0; max-width: 100%; flex: 1; }
+.msg.mine .msg-col { align-items: flex-end; }
+.msg .msg-head { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); margin: 0 4px 3px; }
+.msg .msg-head b { font-size: 12px; color: var(--author); }
 .msg .msg-head time { font-size: 11px; color: var(--muted-2); }
+.msg .bubble {
+  background: var(--bubble-other); border: none;
+  border-radius: 16px;
+  padding: 8px 12px; box-shadow: none;
+  overflow-wrap: anywhere; min-width: 0; max-width: 100%; width: fit-content;
+}
+.msg:not(.mine) .bubble { border-bottom-left-radius: 4px; }
+.msg.mine .bubble { background: var(--bubble-mine); border-bottom-right-radius: 4px; }
 .msg .msg-body { font-size: 14px; line-height: 1.6; color: var(--text); }
 .msg .thumb { max-width: 260px; max-height: 200px; border-radius: 10px; margin-top: 7px; display: block; }
 .msg.mine { align-self: flex-end; flex-direction: row-reverse; }
-.msg.mine .bubble {
-  background: linear-gradient(135deg, #f6c95e, #e2703f);
-  border: none; border-radius: var(--r-lg) 4px var(--r-lg) var(--r-lg);
-}
-.msg.mine .msg-head b { color: #4a2405; }
-.msg.mine .msg-head time { color: rgba(74, 36, 5, 0.65); }
-.msg.mine .msg-body { color: #2a1503; }
+.msg.mine .msg-body { color: var(--bubble-mine-text); }
 .pending { padding: 6px 16px; display: flex; gap: 6px; flex-wrap: wrap; }
 .chip {
   background: var(--surface-2); border: 1px solid var(--border-strong);
@@ -420,9 +428,14 @@ select {
 }
 .chip a { color: #ff8a8a; text-decoration: none; font-weight: 700; }
 [data-theme="light"] .chip a { color: #c22; }
-.input-row { display: flex; gap: 9px; padding: 12px 16px 14px; border-top: 1px solid var(--border); background: var(--panel-bg); }
-.input-row input { flex: 1; border-radius: 999px; padding: 10px 16px; }
-.input-row .btn { border-radius: 999px; padding: 9px 18px; }
+.input-row { display: flex; gap: 10px; align-items: center; padding: 12px 16px 14px; border-top: 1px solid var(--border); background: var(--panel-bg); }
+.input-pill { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 24px; padding: 3px 6px 3px 14px; box-shadow: var(--shadow-sm); }
+.input-row .input-pill input { flex: 1; min-width: 0; width: auto; border: none; background: transparent; padding: 6px 0; box-shadow: none; }
+.input-row .input-pill input:focus { border-color: transparent; box-shadow: none; }
+.input-pill .icon-btn { flex: none; width: 32px; height: 32px; min-height: 0; padding: 0; margin: 0; border: none; background: transparent; color: var(--text-2); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 18px; cursor: pointer; }
+.input-pill .icon-btn:hover { background: var(--surface-2); }
+.send-btn { flex: none; width: 36px; height: 36px; min-height: 0; padding: 0; margin: 0; border: none; border-radius: 50%; background: #07c160; color: #fff; font-size: 18px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.send-btn:hover { background: #06ad56; }
 .sidebar-foot { margin-top: auto; text-align: center; color: var(--muted-2); font-size: 11px; padding: 8px 0 2px; }
 
 
@@ -473,9 +486,10 @@ select {
 .node-note summary { cursor: pointer; font-weight: 600; color: var(--text-2); }
 /* 翻译框（v0.3.1，与网页版 .trbox 同口径） */
 .trbox { margin-top: 6px; padding: 8px 10px; background: var(--input-bg); border: 1px dashed var(--border-strong); border-radius: var(--r-sm); font-size: 13px; color: var(--text-2); line-height: 1.6; }
-.msg.mine .trbox { background: rgba(42, 21, 3, 0.25); border-color: rgba(74, 36, 5, 0.4); color: #3a1e05; }
+.msg.mine .trbox { background: rgba(255, 255, 255, 0.55); border-color: rgba(26, 32, 44, 0.18); color: inherit; }
+[data-theme="dark"] .msg.mine .trbox { background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.18); color: inherit; }
 .tr-label { font-size: 11px; font-weight: 700; color: var(--gold); margin-right: 4px; }
-.msg.mine .tr-label { color: #7a4a12; }
+.msg.mine .tr-label { color: var(--gold); }
 .tr-toggle { background: transparent; border: 1px solid var(--border-strong); color: var(--text-2); border-radius: 999px; padding: 1px 9px; font-size: 11px; cursor: pointer; margin-left: 6px; }
 .tr-toggle:hover { border-color: var(--gold); color: var(--text); }
 .tr-toggle:disabled { opacity: 0.55; cursor: default; }
@@ -546,16 +560,20 @@ select {
 .profile-stats { margin: 8px 0; }
 .tag-chip { font-size: 12px; border-radius: 999px; padding: 1px 9px; background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--muted); }
 .modal-card .comm-form label { display: flex; flex-direction: column; gap: 4px; }
-/* 窄屏顶栏（v0.3.1 走查，v0.3.8 上提到 1400px，v0.3.16 提到 1500px）：
-   1500px 以下藏品牌副标题、收紧导航间距、收窄搜索框，让 7 个导航在 1280px
+/* 窄屏顶栏（v0.3.1 走查，v0.3.8 上提到 1400px，v0.3.16 提到 1500px，
+   v0.3.18 提到 1900px）：
+   1900px 以下藏品牌副标题、收紧导航间距、收窄搜索框，让 7 个导航在 1280px
    下中英文都放得下；v0.3.16 把上限从 1400 提至 1500：1440 英文下品牌副标
    题（沙箱探针 260px、lenghao 约 347px）把导航容器压到只剩约 145–176px、
    7 项共需 533px（6px 内边距时 449px），只有首页可见，藏副标题是最大一笔
    收回；v0.3.13：导航内边距 8px→6px——英文 1280 下 7 项共需 462px、容器只剩
    453px（右侧语言/退出按钮变宽 + 节点按钮带状态徽章最宽），8px 时节点
    被收进 More，6px 后余 19px 空隙；1000px 以下状态 pill 只留圆点，
-   不让导航与右侧按钮叠在一起。 */
-@media (max-width: 1500px) {
+   不让导航与右侧按钮叠在一起。v0.3.18：1501–1827px 英文仍溢出（1500 以上
+   副标题回来、带子脱出；沙箱登录态探针：1501 容器 184/需 533、1827 容器
+   510/需 533，差 23px；不收紧时容器 = 宽 − 1317，1850 起才自然放得下），
+   上限延至 1900px，悬崖落在自然放得下的位置（1901 容器 584/需 533）。 */
+@media (max-width: 1900px) {
   .brand .sub { display: none; }
   .nav-btn { padding: 7px 6px; }
   #topbar { gap: 8px; }
@@ -578,11 +596,18 @@ select {
    搜索框 100px→90px（10px）、右侧 gap 6px→4px（9 个间隙 × 2px = 18px）。
    修后实测：lenghao 1280 英文容器 462px（修前 421px、7 项需 433px，余 29px，见 §23）；
    沙箱（字体更宽）容器 458px、7 项需 449px，余 9px（沙箱 xvfb 探针
-   实测，见 §23）。1440 英文容器同步变宽。1024 仍在带子外，不动。 */
-@media (min-width: 1101px) and (max-width: 1500px) {
+   实测，见 §23）。1440 英文容器同步变宽。1024 仍在带子外，不动。
+   v0.3.18：上限 1500→1900px（见上条注释，1501–1827 缺口）；另补一条
+   ID 级覆盖——#themeToggle/#langToggle 自 v0.3.1/v0.3.4 起就有
+   padding: 7px 10px 的 ID 规则，特异度压过带子的 .btn.ghost 类规则，
+   所以 v0.3.17 的 ghost 收紧只对铃铛/设置/退出三钮生效（实收 12px 不是
+   20px），正是 §23 理论 48px、实收 41px 差的那 7px。本轮在带子内用同
+   级 ID 规则把它俩也收到 6px，补回 16px（1280 沙箱容器 441→457px，修后探针实测）。 */
+@media (min-width: 1101px) and (max-width: 1900px) {
   #topbar { gap: 6px; }
   .top-right { gap: 4px; }
   .top-right .btn.ghost { padding: 7px 6px; }
+  #themeToggle, #langToggle { padding: 7px 6px; }
   #globalSearchInput { width: 90px; }
 }
 @media (max-width: 1000px) {
@@ -595,3 +620,12 @@ select {
   .home-stats { grid-template-columns: repeat(2, 1fr); }
   .home-cards { grid-template-columns: 1fr 1fr; }
 }
+
+/* ---------- @ 选择器（v0.3.19）：与网页版 .mention-picker 同口径 ---------- */
+.mention-picker{display:none;margin:6px 0}
+.mention-picker.open{display:block}
+.mention-picker .mp-search{width:100%;margin-bottom:6px}
+.mention-picker .mp-list{max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.mention-picker .mp-item{display:flex;align-items:center;gap:8px;padding:6px 8px;cursor:pointer;font-size:14px;color:var(--text)}
+.mention-picker .mp-item.active,.mention-picker .mp-item:hover{background:var(--surface-2)}
+.mention-picker .mp-item .muted{color:var(--muted)}

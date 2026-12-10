@@ -44,6 +44,20 @@ contextBridge.exposeInMainWorld('chimera', {
     likePost: (id) => ipcRenderer.invoke('api:like-post', { id }),
     pinPost: (id, pinned) => ipcRenderer.invoke('api:pin-post', { id, pinned }),
     deletePost: (id) => ipcRenderer.invoke('api:delete-post', { id }),
+    // v0.3.19：举报帖子/消息（与网页端同口径）。
+    reportContent: (targetType, targetId, reason) => ipcRenderer.invoke('api:report-content', { targetType, targetId, reason }),
+    // v0.3.20：申诉（仅被举报内容的作者）+ 查单条举报（含 can_appeal）。
+    appealReport: (reportId, note) => ipcRenderer.invoke('api:appeal-report', { reportId, note }),
+    getReport: (reportId) => ipcRenderer.invoke('api:get-report', { reportId }),
+    // v0.3.20：改密码（设置页写操作）。
+    changePassword: (currentPassword, newPassword) => ipcRenderer.invoke('api:change-password', { currentPassword, newPassword }),
+    // v0.3.20：地址配置（设置页可改，本地持久化）。
+    getEndpoints: () => ipcRenderer.invoke('settings:endpoints'),
+    setEndpoints: (endpoints) => ipcRenderer.invoke('settings:set-endpoints', endpoints || {}),
+    // v0.3.20：已暂存更新版本（设置页常驻展示）。
+    updateStaged: () => ipcRenderer.invoke('api:update-staged'),
+    updateAuto: () => ipcRenderer.invoke('api:update-auto'),
+    setUpdateAuto: (enabled) => ipcRenderer.invoke('api:update-set-auto', !!enabled),
     // v0.3.5：全站搜索 / 关注 / 关注动态 / 改自己资料。
     search: (q, limit) => ipcRenderer.invoke('api:search', { q, limit }),
     getFollow: (name) => ipcRenderer.invoke('api:follow', { name }),
@@ -55,6 +69,9 @@ contextBridge.exposeInMainWorld('chimera', {
     markNotificationsRead: () => ipcRenderer.invoke('api:notifications-read'),
     outboxStatus: () => ipcRenderer.invoke('api:outbox-status'),
     outboxDiscard: (clientId) => ipcRenderer.invoke('api:outbox-discard', { clientId }),
+    // v0.3.20：发件箱逐条重试死信 + 一键清空死信（本地操作）。
+    outboxRetry: (clientId) => ipcRenderer.invoke('api:outbox-retry', { clientId }),
+    outboxClearDead: () => ipcRenderer.invoke('api:outbox-clear-dead'),
     joinGroup: (groupId) => ipcRenderer.invoke('api:join-group', { groupId }),
     // 工作区绑定（融合 P0）：challenge → 签名 → 注册（签名在主进程完成，
     // 渲染进程拿不到私钥）；bindings 只读展示；unlink 留接口，P0 无解绑按钮。
@@ -78,6 +95,14 @@ contextBridge.exposeInMainWorld('chimera', {
   // 重建菜单；Linux/Windows 上主进程直接忽略，不出菜单栏。
   app: {
     setLang: (lang) => ipcRenderer.invoke('app:set-lang', lang),
+    // v0.3.33: sidebar version stamp reads the runtime version
+    // (app.getVersion), no longer hardcoded in index.html.
+    getVersion: () => ipcRenderer.invoke('app:get-version'),
+  },
+  // v0.3.29：bug 上报（主进程 bug.log）与手动回传。
+  bug: {
+    report: (level, summary, context) => ipcRenderer.invoke('bug:report', { level, summary, context }),
+    uploadNow: () => ipcRenderer.invoke('bug:upload-now'),
   },
   // 实时（WS 优先）：typing / receipt 走 WS 通道；SSE 回落时返回 false，
   // 调用方仍可走 REST。渲染进程暂未调用，供后续接线用。
@@ -89,6 +114,9 @@ contextBridge.exposeInMainWorld('chimera', {
   onSseConnect: (fn) => ipcRenderer.on('sse:connect', (_e, payload) => fn(payload)),
   onSseDisconnect: (fn) => ipcRenderer.on('sse:disconnect', (_e, payload) => fn(payload)),
   onSseTruncated: (fn) => ipcRenderer.on('sse:truncated', (_e, payload) => fn(payload)),
+  // v0.3.20 (15)：SSE/WS seq 缺口（{expected, got, transport}），渲染进程
+  // 触发当前视图增量拉取（帖子/会话），不等轮询。
+  onSseGap: (fn) => ipcRenderer.on('sse:gap', (_e, payload) => fn(payload)),
   // 传输状态指示器（v0.2.1）：{state, detail}，state ∈ connecting | ws |
   // sse | disconnected | session-expired。渲染进程只按这个画指示器。
   onRealtimeTransport: (fn) => ipcRenderer.on('realtime:transport', (_e, payload) => fn(payload)),
