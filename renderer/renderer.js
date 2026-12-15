@@ -2842,7 +2842,7 @@ async function loadSettings() {
   const box = $('settingsBody');
   if (!box) return;
   try {
-    const [sess, accounts, bindings, outboxStatus, endpoints, staged, upd] = await Promise.all([
+    const [sess, accounts, bindings, outboxStatus, endpoints, staged, upd, appVersion] = await Promise.all([
       window.chimera.session.get().catch(() => null),
       window.chimera.api.accounts().catch(() => ({ accounts: [] })),
       window.chimera.api.workspaceBindings().catch(() => ({ bindings: [] })),
@@ -2850,17 +2850,42 @@ async function loadSettings() {
       window.chimera.api.getEndpoints().catch(() => ({ l2Rpc: null, apiFallback: null })),
       window.chimera.api.updateStaged().catch(() => ({ stagedVersion: null })),
       window.chimera.api.updateAuto().catch(() => ({ autoUpdate: true, stagedVersion: null })),
+      window.chimera.app.getVersion().catch(() => ''),
     ]);
     if (accounts && accounts.accounts) state.accounts = accounts.accounts;
     const me = state.me && state.me.username;
     const acc = me ? accountByName(me) : null;
     const rows = (bindings && bindings.bindings) || [];
     const active = rows.find((b) => !b.unlinkedTs) || null;
-    state.settings = { sess, acc, active, outboxStatus, draftCount: countDrafts(), endpoints: endpoints || {}, stagedVersion: (staged && staged.stagedVersion) || null, autoUpdate: (upd && upd.autoUpdate) !== false };
+    state.settings = { sess, acc, active, outboxStatus, draftCount: countDrafts(), endpoints: endpoints || {}, stagedVersion: (staged && staged.stagedVersion) || null, stagedNotes: (staged && staged.stagedNotes) || '', currentVersion: appVersion || (staged && staged.currentVersion) || '', autoUpdate: (upd && upd.autoUpdate) !== false, updateCheck: (state.settings && state.settings.updateCheck) || null };
     renderSettings();
   } catch (err) {
     box.innerHTML = '<div class="muted" style="padding:12px">' + ui('settings.loadFail') + esc(err.message || err) + '</div>';
   }
+}
+
+// 手动更新区 HTML：按 updateCheck 状态画按钮与状态文案；已暂存（自动或
+// 手动下载的都算）时露「立即重启更新」与清单 notes 更新内容。
+function updateCheckHtml(s, staged) {
+  const uc = s.updateCheck || {};
+  const checking = uc.status === 'checking';
+  const stagedVersion = (uc.status === 'staged' && uc.version) || staged || null;
+  const notes = uc.notes || s.stagedNotes || '';
+  let status = '';
+  if (uc.status === 'up-to-date') status = ui('settings.upToDate') + (s.currentVersion ? '（v' + s.currentVersion + '）' : '');
+  else if (uc.status === 'staged') status = uiFmt('settings.updateFound', uc.version);
+  else if (uc.status === 'download-failed') status = uiFmt('settings.updateDownloadFail', uc.version, uc.error || '');
+  else if (uc.status === 'error') status = uiFmt('settings.updateCheckFail', uc.error || '');
+  else if (stagedVersion) status = ui('settings.updateStagedHint');
+  let html = '<div class="form-row">'
+    + '<button class="btn" data-action="check-update"' + (checking ? ' disabled' : '') + '>' + esc(checking ? ui('settings.checkingUpdate') : ui('settings.checkUpdate')) + '</button>'
+    + (stagedVersion ? '<button class="btn primary" data-action="restart-update">' + esc(ui('settings.restartUpdate')) + '</button>' : '')
+    + '<span class="muted small" id="settingsUpdateStatus">' + esc(status) + '</span>'
+    + '<span class="comm-err" id="settingsRestartErr"></span></div>';
+  if (stagedVersion && notes) {
+    html += '<div class="muted small">' + esc(ui('settings.updateNotes')) + '（v' + esc(stagedVersion) + '）：' + esc(notes) + '</div>';
+  }
+  return html;
 }
 
 function renderSettings() {
@@ -2925,9 +2950,13 @@ function renderSettings() {
     + '</div></div>'
     // (13) 已暂存更新：常驻展示（顶栏 pill 点掉后这里还能看到）。
     // (v0.3.27) 自动更新开关：按钮文案与样式即状态（开 = primary + 开启）。
+    // 手动更新按钮：检查更新（开关关着也可用）四态——检查中禁用 /
+    // 已是最新版 / 发现新版展示清单 notes / 已下载「立即重启更新」。
     + '<div class="settings-sec"><h3>' + ui('settings.update') + '</h3><div class="settings-grid">'
+    + card(ui('settings.currentVersion'), s.currentVersion ? 'v' + s.currentVersion : '—')
     + card(ui('settings.stagedUpdate'), staged || ui('settings.noStagedUpdate'))
     + '</div><div class="comm-form">'
+    + updateCheckHtml(s, staged)
     + '<div class="form-row"><button class="btn' + (autoOn ? ' primary' : '') + '" data-action="toggle-auto-update">' + esc(ui('settings.autoUpdate') + ui('settings.autoUpdateSep') + ui(autoOn ? 'settings.autoUpdateOn' : 'settings.autoUpdateOff')) + '</button><span class="comm-err" id="settingsUpdateErr"></span></div>'
     + '<div class="muted small">' + esc(ui('settings.autoUpdateHint')) + '</div>'
     + '</div></div>'
@@ -2992,6 +3021,35 @@ $('settingsBody').addEventListener('click', async (e) => {
     clearAllDrafts();
     setErr('settingsDraftsErr', ui('settings.draftsCleared'));
     await loadSettings();
+    return;
+  }
+  if (action === 'check-update') {
+    if (!state.settings) state.settings = {};
+    state.settings.updateCheck = { status: 'checking' };
+    renderSettings();
+    try {
+      const r = await window.chimera.api.checkUpdate();
+      state.settings.updateCheck = r || { status: 'error', error: 'no-result' };
+      if (r && r.status === 'staged') {
+        state.settings.stagedVersion = r.version;
+        state.settings.stagedNotes = r.notes || '';
+      }
+    } catch (err) {
+      state.settings.updateCheck = { status: 'error', error: errText(err) };
+    }
+    renderSettings();
+    return;
+  }
+  if (action === 'restart-update') {
+    t.disabled = true;
+    try {
+      const r = await window.chimera.api.restartUpdate();
+      if (!r || !r.ok) {
+        setErr('settingsRestartErr', uiFmt('settings.restartFail', (r && r.error) || 'unknown'));
+        t.disabled = false;
+      }
+      // ok 时主进程已 relaunch+quit，本页马上被换掉，不用再画。
+    } catch (err) { setErr('settingsRestartErr', uiFmt('settings.restartFail', errText(err))); t.disabled = false; }
     return;
   }
   if (action === 'toggle-auto-update') {

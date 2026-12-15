@@ -6303,6 +6303,84 @@ async function main() {
     ok('自动更新开关接线：store 默认开 + AppUpdater 门 + main 双 IPC + preload + 渲染层按钮');
   }
 
+  console.log('== 30. 手动更新按钮（设置页检查更新 / 立即重启）==');
+  // 30a. 字典：手动更新文案 key 中英齐全、值非空。
+  {
+    for (const k of ['settings.currentVersion', 'settings.checkUpdate', 'settings.checkingUpdate', 'settings.upToDate', 'settings.updateFound', 'settings.updateNotes', 'settings.restartUpdate', 'settings.updateStagedHint', 'settings.updateCheckFail', 'settings.updateDownloadFail', 'settings.restartFail']) {
+      assert.strictEqual(typeof tr._uiStrings.zh[k], 'string', `字典应含中文 ${k}`);
+      assert.ok(tr._uiStrings.zh[k].length > 0, `中文 ${k} 不应为空串`);
+      assert.strictEqual(typeof tr._uiStrings.en[k], 'string', `字典应含英文 ${k}`);
+      assert.ok(tr._uiStrings.en[k].length > 0, `英文 ${k} 不应为空串`);
+    }
+    assert.strictEqual(tr._uiStrings.zh['settings.checkUpdate'], '检查更新', '中文按钮文案应为 检查更新');
+    assert.strictEqual(tr._uiStrings.zh['settings.restartUpdate'], '立即重启更新', '中文按钮文案应为 立即重启更新');
+    ok('手动更新字典：十一条 key 中英齐全');
+  }
+  // 30b. 行为：自动更新关着时，非手动一律拒绝；manual 查+下+暂存+换版全通，
+  // pending.json 带 notes，pendingUpdateInfo 读得回。
+  {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-upd-manual-'));
+    try {
+      const newBytes = Buffer.from('fake-asar-bytes-manual-v2');
+      const newSha = sha256Hex(newBytes);
+      const manifest = { version: '0.9.9', asarUrl: 'https://example.invalid/app.asar', sha256: newSha, notes: '修了翻译切换' };
+      const asarPath = path.join(tmp, 'app.asar');
+      fs.writeFileSync(asarPath, Buffer.from('old-asar-bytes'));
+      const up = new AppUpdater({
+        currentVersion: '0.9.8', userDataDir: tmp, appAsarPath: asarPath, enabled: false,
+        fetch: async (url) => (String(url).endsWith('/desktop-update.json')
+          ? mockResponse({ json: manifest })
+          : mockResponse({ bytes: newBytes })),
+      });
+      const auto = await up.checkAndStage();
+      assert.strictEqual(auto.available, false, '关着时非手动检查应拒绝');
+      assert.strictEqual(auto.reason, 'disabled', '关着时非手动原因应为 disabled');
+      assert.strictEqual(up.hasPendingUpdate(), false, '关着时非手动不应暂存');
+      const manual = await up.checkAndStage({ manual: true });
+      assert.strictEqual(manual.available, true, '关着时手动检查应查到新版');
+      assert.strictEqual(manual.version, '0.9.9');
+      assert.strictEqual(manual.notes, '修了翻译切换', '手动检查应带回清单 notes');
+      assert.strictEqual(manual.staged.ok, true, '关着时手动下载应暂存成功');
+      assert.strictEqual(up.hasPendingUpdate(), true, '手动暂存后应有待换更新');
+      const pending = up.pendingUpdateInfo();
+      assert.strictEqual(pending.version, '0.9.9', 'pendingUpdateInfo 应回暂存版本');
+      assert.strictEqual(pending.notes, '修了翻译切换', 'pendingUpdateInfo 应回暂存 notes');
+      assert.strictEqual(up.applyPendingUpdate(), false, '关着时非手动换版应拒绝');
+      assert.strictEqual(fs.readFileSync(asarPath, 'utf8'), 'old-asar-bytes', '拒绝换版后 asar 应原样');
+      assert.strictEqual(up.applyPendingUpdate({ manual: true }), true, '关着时手动换版应成功');
+      assert.strictEqual(fs.readFileSync(asarPath, 'utf8'), 'fake-asar-bytes-manual-v2', '换版后 asar 应为新版');
+      assert.strictEqual(fs.readFileSync(asarPath + '.bak', 'utf8'), 'old-asar-bytes', '旧版应备份为 .bak');
+      assert.strictEqual(up.hasPendingUpdate(), false, '换版后暂存应清掉');
+      assert.strictEqual(up.pendingUpdateInfo(), null, '无暂存时 pendingUpdateInfo 应回 null');
+      ok('手动更新行为：关着时非手动全拒、manual 查下暂存换版全通、notes 落 pending.json');
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  }
+  // 30c. 接线（源码级）：main 双 IPC、preload 暴露、渲染层按钮四态与委托分支。
+  {
+    const mainSrc30 = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    assert.ok(mainSrc30.includes("ipcMain.handle('api:update-check'"), 'main 应注册 api:update-check');
+    assert.ok(mainSrc30.includes("ipcMain.handle('api:update-restart'"), 'main 应注册 api:update-restart');
+    assert.ok(mainSrc30.includes('updater.checkAndStage({ manual: true })'), '手动检查应带 manual 调 checkAndStage');
+    assert.ok(mainSrc30.includes('updater.applyPendingUpdate({ manual: true })'), '立即重启应带 manual 换版');
+    assert.ok(mainSrc30.includes('app.relaunch()'), '立即重启应 relaunch');
+    const preloadSrc30 = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+    assert.ok(preloadSrc30.includes("checkUpdate: () => ipcRenderer.invoke('api:update-check')"), 'preload 应暴露 checkUpdate');
+    assert.ok(preloadSrc30.includes("restartUpdate: () => ipcRenderer.invoke('api:update-restart')"), 'preload 应暴露 restartUpdate');
+    const rendererSrc30 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    assert.ok(rendererSrc30.includes('data-action="check-update"'), '设置页应有检查更新按钮');
+    assert.ok(rendererSrc30.includes('data-action="restart-update"'), '设置页应有立即重启更新按钮');
+    assert.ok(rendererSrc30.includes("if (action === 'check-update')"), '设置页委托应有 check-update 分支');
+    assert.ok(rendererSrc30.includes("if (action === 'restart-update')"), '设置页委托应有 restart-update 分支');
+    assert.ok(rendererSrc30.includes('window.chimera.api.checkUpdate()'), '检查按钮应调 checkUpdate');
+    assert.ok(rendererSrc30.includes('window.chimera.api.restartUpdate()'), '重启按钮应调 restartUpdate');
+    assert.ok(rendererSrc30.includes("ui('settings.currentVersion')"), '设置页应展示当前版本');
+    assert.ok(rendererSrc30.includes("ui('settings.checkingUpdate')"), '检查中应有禁用转圈文案');
+    assert.ok(rendererSrc30.includes("ui('settings.upToDate')"), '已是最新应有文案');
+    assert.ok(rendererSrc30.includes("uiFmt('settings.updateFound'"), '发现新版应有文案');
+    assert.ok(rendererSrc30.includes("ui('settings.updateNotes')"), '应展示清单 notes 更新内容');
+    ok('手动更新接线：main 双 IPC + preload + 渲染层按钮四态');
+  }
+
   console.log(`\nPASS: ${passed} 项全过`);
 }
 

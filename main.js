@@ -539,9 +539,44 @@ function registerIpc() {
     return next;
   });
   // ---- 已暂存更新版本（v0.3.20 (13)）：设置页常驻展示；null = 无暂存更新。
-  ipcMain.handle('api:update-staged', () => ({
-    stagedVersion: (store.state.updater && store.state.updater.stagedVersion) || null,
-  }));
+  // 附当前版本与已暂存更新的 notes（pending.json），设置页展示更新内容用。
+  ipcMain.handle('api:update-staged', () => {
+    const pending = updater ? updater.pendingUpdateInfo() : null;
+    return {
+      stagedVersion: (pending && pending.version) || (store.state.updater && store.state.updater.stagedVersion) || null,
+      stagedNotes: (pending && pending.notes) || '',
+      currentVersion: app.getVersion(),
+    };
+  });
+  // ---- 手动检查更新（设置页「检查更新」按钮）：自动更新关着也可用。
+  // 查到新版即下载暂存（走 AppUpdater 现有路径，暂存后照常推顶栏提示
+  // 并写 store.stagedVersion）；结果结构化回渲染进程画按钮四态。
+  ipcMain.handle('api:update-check', async () => {
+    const currentVersion = app.getVersion();
+    if (!updater) return { status: 'error', currentVersion, error: 'updater-not-ready' };
+    const r = await updater.checkAndStage({ manual: true });
+    if (r.available && r.staged && r.staged.ok) {
+      return { status: 'staged', currentVersion, version: r.version, notes: r.notes || '' };
+    }
+    if (r.available) {
+      return { status: 'download-failed', currentVersion, version: r.version, notes: r.notes || '', error: (r.staged && r.staged.error) || 'download-failed' };
+    }
+    if (r.reason === 'up-to-date' || r.reason === 'no-manifest') {
+      return { status: 'up-to-date', currentVersion, version: r.version || currentVersion };
+    }
+    if (r.reason === 'checking') return { status: 'checking', currentVersion };
+    return { status: 'error', currentVersion, error: r.error || r.reason || 'check-failed' };
+  });
+  // ---- 立即重启更新：已暂存时换 asar 并 relaunch（手动，开关关着也换）。
+  // 换不上（开发模式无 asar 可换、校验失败等）回 ok:false，不退出。
+  ipcMain.handle('api:update-restart', () => {
+    if (!updater) return { ok: false, error: 'updater-not-ready' };
+    if (!updater.hasPendingUpdate()) return { ok: false, error: 'no-pending' };
+    if (!updater.applyPendingUpdate({ manual: true })) return { ok: false, error: 'apply-failed' };
+    app.relaunch();
+    app.quit();
+    return { ok: true };
+  });
   // ---- 自动更新开关（v0.3.27）：读/写 store.updater.autoUpdate（默认开）。
   // 关：停检查、abort 在途下载、丢弃已暂存并清 stagedVersion。
   ipcMain.handle('api:update-auto', () => ({
