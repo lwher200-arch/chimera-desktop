@@ -1175,10 +1175,14 @@
   function renderTranslated(box, text, out) {
     var body = linkedBody(box);
     if (body && isSwappableBody(body, text)) {
+      // 显示原文必须还原正文原样（含换行）：text 是 proseOf 压平空白后的散文，
+      // 直接拿它当原文，多行消息切回原文也只剩一整段（2026-12-15 Kelly 复测
+      // “按显示原文并没有让内容正确显示”）。换显前先存正文原文。
+      var rawOrig = body.textContent;
       body.textContent = out;
       if (body.dataset) body.dataset.trTarget = viewerLang();
       box.innerHTML = '<span class="tr-label">' + escHtml(tr('label')) + '</span>' +
-        ' <button class="tr-toggle" type="button" data-tr-orig="' + escHtml(encodeURIComponent(text)) +
+        ' <button class="tr-toggle" type="button" data-tr-orig="' + escHtml(encodeURIComponent(rawOrig)) +
         '" data-tr-text="' + escHtml(encodeURIComponent(out)) + '">' + escHtml(tr('showOriginal')) + '</button>';
       if (box.dataset) box.dataset.trSwap = '1';
       return;
