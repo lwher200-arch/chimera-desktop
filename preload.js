@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld('chimera', {
   },
   api: {
     health: () => ipcRenderer.invoke('api:health'),
+    // EternaTide 总控台（v0.3.43，只读）。
+    agents: (type) => ipcRenderer.invoke('api:agents', { type }),
+    publicRegistry: () => ipcRenderer.invoke('api:public-registry'),
     leaderboard: (limit) => ipcRenderer.invoke('api:leaderboard', limit),
     me: () => ipcRenderer.invoke('api:me'),
     accounts: () => ipcRenderer.invoke('api:accounts'),

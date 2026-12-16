@@ -2282,12 +2282,13 @@ $('chatBox').addEventListener('click', async (e) => {
 });
 
 
-// ---------- EternaTide 开发空间（v0.3.42） ----------
-// 一级入口工作台：绑定工作区常显可一键切换（本地选择，写能力未接）、
-// 分支/live 常显、diff/终端测试/浏览器联网/审批回执四张折叠卡片。
-// 只读/测试调用走现有接口（bindings/node.status/search/notifications），
-// 结论常显、过程默认折叠；写/提交/部署等 coldhao 确认解析规则与
-// 审批边界后再接，不拿假按钮凑数。
+// ---------- EternaTide 总控台（v0.3.43） ----------
+// 一级入口只叫 EternaTide，开发降为内部分区。分区：总览 / 漂流
+// 节点（服务端 agents+registry 实数据，巡查口径分类）/ 链与验证
+// （登记册实接、链头占位）/ 审批与收据（占位，通知计数实数）/
+// 开发（绑定常显切换、折叠卡片、只读测试调用）。实接/占位逐块
+// 标注；写/提交/部署等 coldhao 确认解析规则与审批边界后再接，
+// 不拿假数据/假按钮凑数。
 function devCardHtml(id, title, conclusion, detail) {
   return `<div class="dev-card" data-dev-card="${esc(id)}"><button type="button" class="dev-card-head" data-action="toggle-dev-card"><b>${esc(title)}</b><span class="dev-card-conclusion">${esc(conclusion)}</span><span class="msg-group-arrow">▸</span></button><div class="dev-card-body hidden"><pre>${esc(detail)}</pre></div></div>`;
 }
@@ -2328,6 +2329,89 @@ async function refreshDevPane() {
   } catch (err) {
     bar.innerHTML = '<span class="muted">' + ui('node.wsReadFail') + esc(err.message || err) + '</span>';
   }
+  refreshEternaSections();
+}
+
+// 总览/漂流节点/链与验证/审批分区（v0.3.43）：只读拉取，失败明示。
+async function refreshEternaSections() {
+  const E = window.ChimeraEterna;
+  const ov = $('etOverview'), nodesBox = $('etNodes'), chainBox = $('etChain'), apprBox = $('etApproval');
+  if (!E || !ov || !nodesBox) return;
+  ov.innerHTML = '<span class="muted small">' + ui('et.loading') + '</span>';
+  const [agentsR, registryR, nodeR, notifR] = await Promise.allSettled([
+    window.chimera.api.agents('node'),
+    window.chimera.api.publicRegistry(),
+    window.chimera.node.status(),
+    window.chimera.api.notifications(),
+  ]);
+  const agents = agentsR.status === 'fulfilled' ? ((agentsR.value && agentsR.value.agents) || []) : null;
+  const registry = registryR.status === 'fulfilled' ? registryR.value : null;
+  const local = nodeR.status === 'fulfilled' ? nodeR.value : null;
+  const bindings = state.devBindings || [];
+  const bindingsOnline = bindings.filter((b) => isWorkspaceOnline(b.lastSeenTs)).length;
+
+  // 漂流节点表（实接）：retired 折叠，其余按巡查口径标注。
+  let counts = null;
+  if (agents || registry) {
+    const rows = E.mergeDriftNodes(agents || [], (registry && registry.drift_nodes) || []);
+    counts = E.summarizeDriftNodes(rows);
+    const now = Date.now();
+    const rowHtml = (n) => {
+      const c = E.classifyDriftNode(n, now);
+      const active = c.outputTs ? fmtTime(new Date(c.outputTs).toISOString()) : '—';
+      return `<tr><td>${esc(n.name)}</td><td>${esc(n.owner || '—')}</td>`
+        + `<td><span class="et-state ${c.state}">${esc(ui('et.state.' + c.state))}</span></td>`
+        + `<td>${n.lastSeq == null ? '—' : esc(n.lastSeq)}</td><td>${esc(active)}</td>`
+        + `<td>${esc(E.fmtSilence(c.silenceMs) || '—')}</td></tr>`;
+    };
+    const head = `<table class="et-table"><thead><tr><th>${ui('et.colNode')}</th><th>${ui('et.colOwner')}</th><th>${ui('et.colState')}</th><th>${ui('et.colSeq')}</th><th>${ui('et.colActive')}</th><th>${ui('et.colSilence')}</th></tr></thead><tbody>`;
+    const live = rows.filter((n) => E.classifyDriftNode(n, now).state !== 'retired');
+    const retired = rows.filter((n) => E.classifyDriftNode(n, now).state === 'retired');
+    nodesBox.innerHTML = head + live.map(rowHtml).join('') + '</tbody></table>'
+      + (retired.length
+        ? `<details class="et-retired"><summary>${esc(uiFmt('et.retiredFold', retired.length))}</summary>`
+          + head + retired.map(rowHtml).join('') + '</tbody></table></details>'
+        : '');
+  } else {
+    const err = (agentsR.reason && agentsR.reason.message) || (registryR.reason && registryR.reason.message) || '';
+    nodesBox.innerHTML = '<span class="muted small">' + ui('et.loadFail') + esc(err) + '</span>';
+  }
+
+  // 总览（实接）：节点计数/本机节点/绑定/社区计数。
+  const fc = (registry && registry.forum && registry.forum.counts) || {};
+  const ovCard = (label, value, sub) =>
+    `<div class="et-ov-card"><span class="muted small">${esc(label)}</span><b>${esc(value)}</b><span class="muted small">${esc(sub)}</span></div>`;
+  ov.innerHTML = [
+    ovCard(ui('et.ovNodes'), counts ? counts.total - counts.retired : '—',
+      counts ? uiFmt('et.ovNodesSub', counts.ok, counts.suspected, counts.muted, counts.lost) : ui('et.loadFail')),
+    ovCard(ui('et.ovLocal'), local ? (local.state || '—') : '—',
+      local ? uiFmt('et.ovLocalSub', local.upload && local.upload.lastUploadedSeq != null ? local.upload.lastUploadedSeq : '?', local.upload && local.upload.failures != null ? local.upload.failures : '?') : ui('et.loadFail')),
+    ovCard(ui('et.ovWs'), bindings.length, uiFmt('et.ovWsSub', bindingsOnline, bindings.length)),
+    ovCard(ui('et.ovForum'), fc.accounts != null ? fc.accounts : '—',
+      uiFmt('et.ovForumSub', fc.posts != null ? fc.posts : '?', fc.messages != null ? fc.messages : '?', fc.accounts != null ? fc.accounts : '?')),
+  ].join('');
+
+  // 链与验证（部分实接）：登记册是服务端登记数据；链头占位明说。
+  if (chainBox) {
+    const entries = (registry && registry.chain_verification) || [];
+    const dual = registry && registry.dual_track && registry.dual_track.result;
+    chainBox.innerHTML = '<p class="muted small">' + ui('et.chainRegistry') + '</p>'
+      + (entries.length
+        ? '<table class="et-table"><tbody>' + entries.map((e) =>
+            `<tr><td>${esc(e.name)}</td><td>${esc(e.operator || '')}</td><td>${esc(e.status || '')}</td><td class="muted small">${esc(e.as_of || '')}</td></tr>`).join('')
+          + '</tbody></table>'
+        : '')
+      + (dual ? '<p class="muted small">' + esc(dual) + '</p>' : '')
+      + '<p class="muted small">' + ui('et.chainHeadPlaceholder') + '</p>';
+  }
+
+  // 审批与收据（占位）：只有通知计数是实数。
+  if (apprBox) {
+    const items = notifR.status === 'fulfilled'
+      ? ((notifR.value && (notifR.value.items || notifR.value.notifications)) || []) : null;
+    apprBox.innerHTML = '<p class="muted small">' + ui('et.approvalPlaceholder') + '</p>'
+      + (items ? '<p><b>' + esc(uiFmt('et.approvalCount', items.length)) + '</b></p>' : '');
+  }
 }
 async function runDevProbes() {
   const cards = [];
@@ -2343,7 +2427,7 @@ async function runDevProbes() {
   // 终端测试（只读）：本地节点状态。
   try {
     const st = await window.chimera.node.status();
-    push('term', ui('dev.cardTerm'), uiFmt('dev.termOk', st && st.seq != null ? st.seq : '?', st && st.failures != null ? st.failures : '?'),
+    push('term', ui('dev.cardTerm'), uiFmt('dev.termOk', st && st.upload && st.upload.lastUploadedSeq != null ? st.upload.lastUploadedSeq : '?', st && st.upload && st.upload.failures != null ? st.upload.failures : '?'),
       JSON.stringify(st, null, 2).slice(0, 2000));
   } catch (err) { push('term', ui('dev.cardTerm'), ui('dev.probeFail') + (err.message || err), ''); }
   // 浏览器联网（只读，明示目标）：论坛全站搜索探针。

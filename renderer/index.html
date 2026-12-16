@@ -17,7 +17,7 @@
     <nav class="topnav-links">
       <button class="nav-btn active" data-view="home" data-i18n="nav.home">首页</button>
       <button class="nav-btn" data-view="conv" data-i18n="nav.conv">会话</button>
-      <button class="nav-btn" data-view="dev" data-i18n="nav.dev">EternaTide 开发</button>
+      <button class="nav-btn" data-view="dev" data-i18n="nav.dev">EternaTide</button>
       <button class="nav-btn" data-view="posts" data-i18n="nav.posts">帖子</button>
       <button class="nav-btn" data-view="search" data-i18n="nav.search">搜索</button>
       <button class="nav-btn" data-view="community" data-i18n="nav.community">社区</button>
@@ -89,7 +89,7 @@
             <div id="homeBoard" class="home-board hidden"><h3 data-i18n="home.top3">积分榜前三</h3><ol id="homeBoardList"></ol></div>
             <div class="home-cards">
               <button class="home-card" data-view="conv"><b data-i18n="home.cardConv">会话</b><span class="muted small" data-i18n="home.cardConvSub">群聊和好友都在这里</span></button>
-              <button class="home-card" data-view="dev"><b data-i18n="home.cardDev">EternaTide 开发</b><span class="muted small" data-i18n="home.cardDevSub">工作台：绑定、调用、测试、审批回执</span></button>
+              <button class="home-card" data-view="dev"><b data-i18n="home.cardDev">EternaTide</b><span class="muted small" data-i18n="home.cardDevSub">总控台：总览、漂流节点、链与验证、审批、开发</span></button>
               <button class="home-card" data-view="posts"><b data-i18n="home.cardPosts">帖子</b><span class="muted small" data-i18n="home.cardPostsSub">看看社区最近在聊什么</span></button>
               <button class="home-card" data-view="community"><b data-i18n="home.cardCommunity">社区</b><span class="muted small" data-i18n="home.cardCommunitySub">成员、群组与模块</span></button>
               <button class="home-card" data-view="team"><b data-i18n="home.cardTeam">团队</b><span class="muted small" data-i18n="home.cardTeamSub">团队账本，只读</span></button>
@@ -202,18 +202,39 @@
           </div>
         </div>
 
-        <!-- EternaTide 开发空间（v0.3.42）：一级入口工作台。写能力接
-             live 前只做只读/测试调用；写/提交/部署走审批分级，不放宽。 -->
+        <!-- EternaTide 总控台（v0.3.43）：一级入口只叫 EternaTide，
+             开发降为内部分区。实接/占位逐块标注；写能力未接，
+             接入后仍走审批分级，聊天入口不放宽审批。 -->
         <div id="pane-dev" class="pane hidden">
           <div class="posts-wrap">
-            <div class="list-head"><b data-i18n="dev.title">EternaTide 开发</b><span id="devContext" class="muted small"></span><span class="spacer"></span><button id="devProbeBtn" class="btn ghost" data-i18n="dev.probe">只读测试调用</button><button id="devRefreshBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button></div>
-            <p class="muted small" data-i18n="dev.boundary">本地项目优先，联网调用明示目标。当前为只读/测试入口：写、提交、部署未接，接入后仍走审批分级，聊天入口不放宽审批。</p>
-            <div class="dev-status-bar">
-              <span class="dev-status-item"><b data-i18n="dev.workspace">工作区</b> <span id="devWsBar"></span></span>
-              <span class="dev-status-item"><b data-i18n="dev.branch">分支</b> <span id="devBranch" class="muted"></span></span>
-              <span class="dev-status-item"><b>live</b> <span id="devLive" class="muted"></span></span>
-            </div>
-            <div id="devCards"></div>
+            <div class="list-head"><b data-i18n="dev.title">EternaTide</b><span id="devContext" class="muted small"></span><span class="spacer"></span><button id="devProbeBtn" class="btn ghost" data-i18n="dev.probe">只读测试调用</button><button id="devRefreshBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button></div>
+            <p class="muted small" data-i18n="dev.boundary">总控台：总览、漂流节点、链与验证、审批与收据、开发。本地项目优先，联网调用明示目标；写、提交、部署未接，接入后仍走审批分级。</p>
+            <section class="et-section">
+              <h3><span data-i18n="et.overview">总览</span><span class="et-badge real" data-i18n="et.real">实接</span></h3>
+              <div id="etOverview" class="et-overview"></div>
+            </section>
+            <section class="et-section">
+              <h3><span data-i18n="et.nodes">漂流节点</span><span class="et-badge real" data-i18n="et.real">实接</span></h3>
+              <div id="etNodes"></div>
+              <p class="muted small" data-i18n="et.nodesNote">口径与社区巡查一致：产出（心跳/节点头）停 15 分钟以上、token 还在用 = 活着但写不进去；两者同停 = 真失联；retired 折叠不算坏集。</p>
+            </section>
+            <section class="et-section">
+              <h3><span data-i18n="et.chain">链与验证</span><span class="et-badge partial" data-i18n="et.partial">部分实接</span></h3>
+              <div id="etChain"></div>
+            </section>
+            <section class="et-section">
+              <h3><span data-i18n="et.approval">审批与收据</span><span class="et-badge placeholder" data-i18n="et.placeholder">占位</span></h3>
+              <div id="etApproval"></div>
+            </section>
+            <section class="et-section">
+              <h3><span data-i18n="et.devSection">开发</span><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span></h3>
+              <div class="dev-status-bar">
+                <span class="dev-status-item"><b data-i18n="dev.workspace">工作区</b> <span id="devWsBar"></span></span>
+                <span class="dev-status-item"><b data-i18n="dev.branch">分支</b> <span id="devBranch" class="muted"></span></span>
+                <span class="dev-status-item"><b>live</b> <span id="devLive" class="muted"></span></span>
+              </div>
+              <div id="devCards"></div>
+            </section>
           </div>
         </div>
 
@@ -311,6 +332,7 @@
 <script src="translate.js"></script>
 <script src="mention.js"></script>
 <script src="annotate.js"></script>
+<script src="eternatide.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>
