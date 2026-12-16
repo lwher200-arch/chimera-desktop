@@ -440,6 +440,10 @@ function registerIpc() {
   apiHandle('api:group-context', (_e, { groupId }) => client.getGroupContext(groupId, sessionToken()));
   apiHandle('api:group-context-propose', (_e, { groupId, text, sourceMsgIds }) =>
     client.proposeGroupContext(groupId, sessionToken(), { text, sourceMsgIds: sourceMsgIds || [] }));
+  // 提议收件箱（2026-12-17 P1 第 4 步）：列表 + 确认/拒绝，服务端执法。
+  apiHandle('api:proposals', () => client.getProposals(sessionToken(), 'pending'));
+  apiHandle('api:proposal-decide', (_e, { id, verb, confirmText }) =>
+    client.decideProposal(id, sessionToken(), verb, confirmText || null));
   apiHandle('api:dms', () => client.getDms(sessionToken()));
   apiHandle('api:dm-read', (_e, { peer }) => client.markDmRead(peer, sessionToken()));
   apiHandle('api:dm-history', (_e, { peer, since, limit, before_id }) =>

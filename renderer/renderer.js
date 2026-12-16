@@ -109,6 +109,7 @@ const state = {
   foldAll: false, // 一键全折叠偏好（强档永不折，v0.3.42） // 发送时标重点开关（正文加重点前缀，发送后复位）
   quoteTarget: null, // 正在引用回复的那条消息 { id, author, excerpt }（2026-12-16 Kelly 要直接回复按钮）
   workflow: { groupId: null, data: null, dispatches: [], context: null, pendingProposals: [], panelOpen: false, contextOpen: false, loadErr: null }, // 群工作流呈现（2026-12-16 P0 第四步）
+  proposals: [], // 提议收件箱待确认列表（2026-12-17 P1 第 4 步）
   openMessages: [], // 当前会话最近消息（沉淀来源勾选用）
   pending: [], // { name, base64 } 待发送图片
   nodeStatus: null,
@@ -644,6 +645,7 @@ function showPane(v) {
   $('pane-node').classList.toggle('hidden', v !== 'node');
   $('pane-community').classList.toggle('hidden', v !== 'community');
   $('pane-team').classList.toggle('hidden', v !== 'team');
+  $('pane-proposals').classList.toggle('hidden', v !== 'proposals');
   $('pane-notif').classList.toggle('hidden', v !== 'notif');
   $('pane-settings').classList.toggle('hidden', v !== 'settings');
   $('pane-dev').classList.toggle('hidden', v !== 'dev');
@@ -663,6 +665,7 @@ function showPane(v) {
   if (v === 'node') refreshNodePanel();
   if (v === 'community') loadCommunity();
   if (v === 'team') loadTeam();
+  if (v === 'proposals') loadProposals();
   if (v === 'dev') refreshDevPane();
   layoutTopNav();
 }
@@ -676,7 +679,7 @@ document.querySelectorAll('.home-card').forEach((b) => {
 
 // 窄屏导航收进“更多”（v0.3.13）：溢出项恒为后缀；纯函数可单测。
 // widths 是各导航按钮宽（含 gap），moreWidth 是“更多”按钮宽（含 gap）。
-const NAV_ORDER = ['home', 'conv', 'dev', 'posts', 'search', 'community', 'team', 'node'];
+const NAV_ORDER = ['home', 'conv', 'dev', 'posts', 'search', 'community', 'team', 'proposals', 'node'];
 function greedyNavFit(widths, containerWidth, moreWidth) {
   let total = widths.reduce((a, b) => a + b, 0);
   let n = widths.length;
@@ -1468,6 +1471,59 @@ function renderWorkflowContext() {
     }
   });
 }
+
+// ---------- 提议收件箱（2026-12-17 P1 第 4 步） ----------
+// 待确认提议统一列表（wiki + 群上下文）：diff 查看、确认/拒绝。
+// 服务端执法：限人类、不能自确认、协议页站长、高档二次输入标题；
+// 确认是内容治理，不产生执行授权。
+function propDiffHtml(diff) {
+  return String(diff || '').split('\n').map((line) => {
+    const cls = line.startsWith('+') && !line.startsWith('+++') ? ' class="add"'
+      : line.startsWith('-') && !line.startsWith('---') ? ' class="del"' : '';
+    return '<div' + cls + '>' + esc(line || ' ') + '</div>';
+  }).join('');
+}
+function propCardHtml(pr) {
+  const kind = pr.target && pr.target.kind === 'group_context' ? ui('prop.kindContext') : ui('prop.kindWiki');
+  const high = pr.action === 'rewrite' || pr.action === 'delete';
+  return '<div class="prop-card"><div><b>' + esc(kind) + ' · ' + esc(pr.action || '') + '</b></div>'
+    + '<div class="prop-meta"><span>' + esc(ui('prop.by')) + ' ' + esc(pr.proposerName || pr.proposerId || '?') + '</span>'
+    + '<span>' + esc(pr.target && pr.target.ref || '') + '</span></div>'
+    + (pr.rationale ? '<div class="prop-meta">' + esc(pr.rationale) + '</div>' : '')
+    + '<div class="wf-diff">' + propDiffHtml(pr.diff) + '</div>'
+    + (high ? '<input id="propConfirmText-' + esc(pr.id) + '" placeholder="' + esc(ui('prop.confirmTextPh')) + '" autocomplete="off"> ' : '')
+    + '<button class="btn primary" type="button" data-prop-verb="confirm" data-prop-id="' + esc(pr.id) + '">' + esc(ui('prop.confirm')) + '</button> '
+    + '<button class="btn" type="button" data-prop-verb="reject" data-prop-id="' + esc(pr.id) + '">' + esc(ui('prop.reject')) + '</button> '
+    + '<span class="muted small" id="propMsg-' + esc(pr.id) + '"></span></div>';
+}
+async function loadProposals() {
+  const box = $('propList');
+  if (!box) return;
+  try {
+    const d = await window.chimera.api.proposals();
+    state.proposals = (d && d.proposals) || [];
+    box.innerHTML = state.proposals.length
+      ? state.proposals.map(propCardHtml).join('')
+      : '<p class="muted" style="padding:0 16px">' + esc(ui('prop.empty')) + '</p>';
+    box.querySelectorAll('[data-prop-verb]').forEach((btn) => {
+      btn.addEventListener('click', () => decideProposal(btn.dataset.propId, btn.dataset.propVerb));
+    });
+  } catch (err) {
+    box.innerHTML = '<p class="muted" style="padding:0 16px">' + esc(ui('prop.loadFail') + errText(err)) + '</p>';
+  }
+}
+async function decideProposal(id, verb) {
+  const msg = $('propMsg-' + id);
+  const input = $('propConfirmText-' + id);
+  try {
+    await window.chimera.api.proposalDecide(id, verb, verb === 'confirm' && input ? input.value.trim() : null);
+    await loadProposals();
+  } catch (err) {
+    if (msg) msg.textContent = ui('prop.decideFail') + errText(err);
+  }
+}
+const propRefreshBtn = $('propRefresh');
+if (propRefreshBtn) propRefreshBtn.addEventListener('click', loadProposals);
 
 function annotateLib() {
   return (typeof window !== 'undefined' && window.ChimeraAnnotate) ? window.ChimeraAnnotate : null;

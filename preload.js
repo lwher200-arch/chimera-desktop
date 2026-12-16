@@ -35,6 +35,10 @@ contextBridge.exposeInMainWorld('chimera', {
     groupContext: (groupId) => ipcRenderer.invoke('api:group-context', { groupId }),
     groupContextPropose: (groupId, text, sourceMsgIds) =>
       ipcRenderer.invoke('api:group-context-propose', { groupId, text, sourceMsgIds }),
+    // 提议收件箱（2026-12-17 P1 第 4 步）。
+    proposals: () => ipcRenderer.invoke('api:proposals'),
+    proposalDecide: (id, verb, confirmText) =>
+      ipcRenderer.invoke('api:proposal-decide', { id, verb, confirmText }),
     dms: () => ipcRenderer.invoke('api:dms'),
     dmRead: (peer) => ipcRenderer.invoke('api:dm-read', { peer }),
     dmHistory: (peer, opts) => ipcRenderer.invoke('api:dm-history', { peer, ...(opts || {}) }),

@@ -668,6 +668,9 @@ select {
 .wf-diff { white-space: pre-wrap; word-break: break-word; font-family: monospace; font-size: 12px; border: 1px solid var(--border); border-radius: var(--r-sm, 8px); padding: 8px 10px; max-height: 180px; overflow-y: auto; }
 .wf-diff .del { color: #c0392b; }
 .wf-diff .add { color: #1e8449; }
+.prop-card { border: 1px solid var(--border); border-radius: var(--r-sm, 8px); padding: 10px 12px; margin: 10px 16px; font-size: 13px; background: var(--surface-2); }
+.prop-card .prop-meta { color: var(--muted); font-size: 12px; display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0; }
+.prop-card .wf-diff { max-height: 260px; margin: 6px 0; }
 
 /* 消息标注三档（2026-12-17）：@我 strong / 标重点 mid / @别人 weak。
  * 只用胶囊、左色条、徽标，不放大正文字号。 */

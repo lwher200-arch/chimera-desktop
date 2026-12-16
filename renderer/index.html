@@ -22,6 +22,7 @@
       <button class="nav-btn" data-view="search" data-i18n="nav.search">搜索</button>
       <button class="nav-btn" data-view="community" data-i18n="nav.community">社区</button>
       <button class="nav-btn" data-view="team" data-i18n="nav.team">团队</button>
+      <button class="nav-btn" data-view="proposals" data-i18n="nav.proposals">提议</button>
       <button class="nav-btn" data-view="node"><span data-i18n="nav.node">节点</span> <span id="nodeNavBadge" class="node-badge off">关</span></button>
       <button class="nav-btn hidden" id="navMoreBtn" data-i18n-title="nav.moreTitle"><span data-i18n="nav.more">更多</span> ▾</button>
     </nav>
@@ -190,6 +191,14 @@
           <div class="posts-wrap">
             <div class="list-head"><b data-i18n="team.title">团队</b><span class="spacer"></span><button id="teamRefresh" class="btn ghost" data-i18n="team.refresh">↻ 刷新</button></div>
             <div id="teamBody"></div>
+          </div>
+        </div>
+
+        <!-- 提议收件箱（2026-12-17 P1 第 4 步）：待确认提议 diff + 确认/拒绝 -->
+        <div id="pane-proposals" class="pane hidden">
+          <div class="posts-wrap">
+            <div class="list-head"><b data-i18n="prop.title">提议收件箱</b><span class="muted small" data-i18n="prop.hint">确认是内容治理，不产生执行授权</span><span class="spacer"></span><button id="propRefresh" class="btn ghost" data-i18n="prop.refresh">↻ 刷新</button></div>
+            <div id="propList"></div>
           </div>
         </div>
 

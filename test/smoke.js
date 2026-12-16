@@ -3895,7 +3895,7 @@ async function main() {
     // + 2（v0.3.43：agents/public-registry 总控台只读）
     // + 2（v0.3.45：inbox-status/dispatch-anchor-status 审批只读）
     // + 1（v0.3.46：create-dispatch AI 入口）。
-    assert.strictEqual(n, 64, `需 token 的 api 处理器应有 63 个包进 guardApi，实际 ${n} 个`);
+    assert.strictEqual(n, 66, `需 token 的 api 处理器应有 66 个包进 guardApi，实际 ${n} 个`);
     for (const ch of ['api:leaderboard', 'api:accounts', 'api:boards']) {
       assert.ok(mainSrc18.includes(`apiHandle('${ch}'`), `${ch} 须包 guardApi、带 session token`);
       assert.ok(!mainSrc18.includes(`ipcMain.handle('${ch}'`), `${ch} 不应再是 plain ipcMain.handle`);
@@ -3904,7 +3904,7 @@ async function main() {
     assert.ok(!mainSrc18.includes(`apiHandle('api:health'`), 'api:health 不应包 guardApi');
     assert.ok(mainSrc18.includes("realtime.on('session-expired'"), 'realtime session-expired 应有订阅');
     assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\(\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
-    ok('main.js 401 接线：guardApi + onSessionExpired + 64 个处理器 + 仅 health 除外');
+    ok('main.js 401 接线：guardApi + onSessionExpired + 66 个处理器 + 仅 health 除外');
   }
   // 18f. resetToLogin：抽函数在假 DOM 上跑；setTransport 遇 session-expired 调它。
   {
@@ -6624,6 +6624,38 @@ async function main() {
       assert.strictEqual(typeof tr34._uiStrings.en[k], 'string', '字典应含英文 ' + k);
     }
     ok('工作流接线：三层 IPC / 徽标面板抽屉元素 / i18n 中英齐 / 操作按钮后置');
+  }
+
+  // 35. 提议收件箱（2026-12-17 P1 第 4 步）：三层接线 + pane/nav + i18n。
+  {
+    const renderer35 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    assert.ok(renderer35.includes('async function loadProposals()'), '应有 loadProposals');
+    assert.ok(renderer35.includes('window.chimera.api.proposals()'), '应拉 proposals');
+    assert.ok(renderer35.includes('window.chimera.api.proposalDecide(id, verb'), '确认/拒绝应走 proposalDecide');
+    assert.ok(renderer35.includes("if (v === 'proposals') loadProposals();"), '开收件箱应拉取');
+    assert.ok(renderer35.includes("'proposals', 'node'"), 'NAV_ORDER 应含 proposals');
+    const html35 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    for (const id of ['pane-proposals', 'propList', 'propRefresh']) {
+      assert.ok(html35.includes('id="' + id + '"'), 'index.html 应有 #' + id);
+    }
+    assert.ok(html35.includes('data-view="proposals"'), '导航应有 proposals 入口');
+    const main35 = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    for (const ch of ['api:proposals', 'api:proposal-decide']) {
+      assert.ok(main35.includes("apiHandle('" + ch + "'"), 'main 应注册 ' + ch);
+    }
+    const preload35 = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+    assert.ok(preload35.includes('proposalDecide:'), 'preload 应暴露 proposalDecide');
+    const client35 = fs.readFileSync(path.join(__dirname, '..', 'lib', 'forumClient.js'), 'utf8');
+    assert.ok(client35.includes('getProposals(token'), 'forumClient 应有 getProposals');
+    assert.ok(client35.includes('decideProposal(id, token, verb'), 'forumClient 应有 decideProposal');
+    const css35 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
+    assert.ok(css35.includes('.prop-card'), '收件箱样式应在 styles.css');
+    const tr35 = require(path.join(__dirname, '..', 'renderer', 'translate.js'));
+    for (const k of ['nav.proposals', 'prop.title', 'prop.confirm', 'prop.reject', 'prop.empty']) {
+      assert.strictEqual(typeof tr35._uiStrings.zh[k], 'string', '字典应含中文 ' + k);
+      assert.strictEqual(typeof tr35._uiStrings.en[k], 'string', '字典应含英文 ' + k);
+    }
+    ok('提议收件箱接线：三层 IPC / pane+nav / diff 确认拒绝 / i18n 中英齐');
   }
 
   console.log(`\nPASS: ${passed} 项全过`);
