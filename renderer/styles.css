@@ -704,3 +704,24 @@ select {
 .dev-card-head { font: inherit; display: flex; gap: 10px; align-items: center; width: 100%; background: transparent; border: none; cursor: pointer; padding: 8px 2px; text-align: left; color: inherit; }
 .dev-card-conclusion { color: var(--text-2); font-size: 13px; flex: 1; }
 .dev-card-body pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; max-height: 260px; overflow: auto; }
+
+/* EternaTide 总控台（v0.3.43）：分区 + 实接/占位徽标 + 节点表 */
+.et-section { margin: 18px 0; }
+.et-section h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 15px; }
+.et-badge { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border-strong); color: var(--text-2); }
+.et-badge.real { color: #1a7f37; border-color: #1a7f37; }
+.et-badge.partial { color: #9a6700; border-color: #9a6700; }
+.et-badge.placeholder { color: var(--text-2); border-style: dashed; }
+.et-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.et-ov-card { border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px; }
+.et-ov-card b { display: block; font-size: 20px; margin: 2px 0; }
+.et-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.et-table th, .et-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border-strong); }
+.et-state { font-weight: 600; }
+.et-state.ok { color: #1a7f37; }
+.et-state.suspected { color: #9a6700; }
+.et-state.muted { color: #bc4c00; }
+.et-state.lost { color: #cf222e; }
+.et-state.never, .et-state.retired { color: var(--text-2); }
+.et-retired { margin-top: 8px; }
+.et-retired summary { cursor: pointer; color: var(--text-2); font-size: 13px; }

@@ -400,6 +400,9 @@ function registerIpc() {
   });
 
   ipcMain.handle('api:health', () => client.getHealth());
+  // EternaTide 总控台（v0.3.43，只读）：漂流节点/登记册，不写线上状态。
+  apiHandle('api:agents', (_e, { type } = {}) => client.getAgents(sessionToken(), type || null));
+  apiHandle('api:public-registry', () => client.getPublicRegistry(sessionToken()));
   apiHandle('api:leaderboard', (_e, limit) => client.getLeaderboard(limit || 20, sessionToken()));
   apiHandle('api:me', () => client.getMe(sessionToken()));
   apiHandle('api:accounts', () => client.getAccounts(sessionToken()));
