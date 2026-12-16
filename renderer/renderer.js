@@ -615,6 +615,7 @@ function resetToLogin() {
   delete $('whoami').dataset.profile;
   setMeChip();
   $('logoutBtn').classList.add('hidden');
+  syncChatPlaceholder(); // open 已清：主区回占位，不留上一个账号的会话画面
   show('login');
 }
 
@@ -716,13 +717,38 @@ window.addEventListener('resize', layoutTopNav);
 window.addEventListener('load', layoutTopNav);
 
 // ---------- conv list ----------
-$('tabGroups').addEventListener('click', () => { state.tab = 'groups'; syncTabs(); renderConvList(); });
-$('tabFriends').addEventListener('click', () => { state.tab = 'friends'; syncTabs(); renderConvList(); });
+$('tabGroups').addEventListener('click', () => {
+  state.tab = 'groups'; syncTabs(); renderConvList(); syncChatPlaceholder();
+  // 切回群聊 tab 且正打开着群：占位期间攒的未读这时才算看过，清掉。
+  if (state.open?.kind === 'group') markGroupRead(state.open.id);
+});
+$('tabFriends').addEventListener('click', () => { state.tab = 'friends'; syncTabs(); renderConvList(); syncChatPlaceholder(); });
 $('convSearch').addEventListener('input', debounce(renderConvList, 150));
 
 function syncTabs() {
   $('tabGroups').classList.toggle('active', state.tab === 'groups');
   $('tabFriends').classList.toggle('active', state.tab === 'friends');
+}
+
+// 主区占位（2026-12-16 Kelly 报）：切到好友 tab 未选好友时，主区仍停在茶水间，
+// 标题、消息、输入框全是群聊的，还能误把话发进群。修法：当前 tab 没有对应的
+// 打开会话时主区只显示占位（CSS .placeholder-on 藏其余子元素）；state.open 与
+// 会话 DOM 都不清，切回原 tab 原会话、草稿、已渲染消息原样恢复。
+function chatPlaceholderOn() {
+  if (!state.open) return true;
+  return state.tab === 'friends' ? state.open.kind !== 'dm' : state.open.kind !== 'group';
+}
+
+function syncChatPlaceholder() {
+  const pane = $('chatPane');
+  if (!pane) return;
+  const on = chatPlaceholderOn();
+  pane.classList.toggle('placeholder-on', on);
+  if (on) {
+    const friend = state.tab === 'friends';
+    $('chatPlaceholderTitle').textContent = ui(friend ? 'chat.pickFriendTitle' : 'chat.pickGroupTitle');
+    $('chatPlaceholderSub').textContent = ui(friend ? 'chat.pickFriendSub' : 'chat.pickGroupSub');
+  }
 }
 
 async function loadAll() {
@@ -896,6 +922,11 @@ async function openConv(kind, id) {
     ? (state.groups.find((g) => g.id === id)?.name || id)
     : id;
   state.open = { kind, id, name };
+  // 打开的会话与 tab 对齐（通知跳转、资料页私聊、社区群等入口不经 tab 点击）：
+  // 不对齐会被主区占位盖住，刚打开的会话看不见。
+  const wantTab = kind === 'dm' ? 'friends' : 'groups';
+  if (state.tab !== wantTab) { state.tab = wantTab; syncTabs(); renderConvList(); }
+  syncChatPlaceholder();
   // 私聊里没有 @ 对象：隐藏 ＠ 按钮，打 @ 也不出选择器（2026-12-02 Kelly 报的 bug）。
   // 群聊恢复显示；切会话时若选择器开着，先关掉，免得群里的选择器带到私聊。
   const mentionBtn = $('chatMentionBtn');
@@ -3154,7 +3185,7 @@ window.chimera.onSseEvent(async ({ event, data, seq }) => {
       } else {
         await fetchNewMessages(true); // 断线补发 / SSE 路无 body：增量拉取
       }
-      markGroupRead(state.open.id); // 正看着这个群，顺手清未读
+      if (!chatPlaceholderOn()) markGroupRead(state.open.id); // 正看着这个群才清未读；好友 tab 占位时没在看，留徽章
       return;
     }
     if (data?.group_id) bumpUnread(data.group_id, 1); // 别的群：徽章本地 +1
@@ -3249,6 +3280,7 @@ function syncChrome() {
     refreshNodePanel();
   }
   renderConvList();
+  syncChatPlaceholder(); // 占位文案跟随语言
   renderBoardList(); // v0.3.9：“全部板块”是 chrome（字典 side.allBoards），
   // 但板块列表只在 loadBoards/点版块时重画，syncChrome 没它，语言切换后
   // 仍留启动时的语言；真实版块名靠 data-tr-name 名字队列翻，唯独它漏网。

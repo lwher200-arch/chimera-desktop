@@ -3931,9 +3931,10 @@ async function main() {
     let stopNotifCalls = 0;
     let paintBadgeCalls = 0;
     let saveDraftCalls = 0;
+    let placeholderCalls = 0;
     const shown = [];
-    const resetToLogin = new Function('state', '$', 'setMeChip', 'show', 'stopNotifTimer', 'paintNotifBadge', 'saveOpenDrafts',
-      `${extractFn18('resetToLogin')}; return resetToLogin;`)(fakeState, (id) => els[id], () => { chipCalls += 1; }, (v) => shown.push(v), () => { stopNotifCalls += 1; }, () => { paintBadgeCalls += 1; }, () => { saveDraftCalls += 1; });
+    const resetToLogin = new Function('state', '$', 'setMeChip', 'show', 'stopNotifTimer', 'paintNotifBadge', 'saveOpenDrafts', 'syncChatPlaceholder',
+      `${extractFn18('resetToLogin')}; return resetToLogin;`)(fakeState, (id) => els[id], () => { chipCalls += 1; }, (v) => shown.push(v), () => { stopNotifCalls += 1; }, () => { paintBadgeCalls += 1; }, () => { saveDraftCalls += 1; }, () => { placeholderCalls += 1; });
     resetToLogin();
     assert.strictEqual(saveDraftCalls, 1, '登出应先刷一次草稿防丢（v0.3.20 (9)）');
     assert.strictEqual(fakeState.me, null, '应清 me');
@@ -3947,6 +3948,7 @@ async function main() {
     assert.strictEqual(chipCalls, 1, '应重画 whoami chip');
     assert.ok(els.logoutBtn._classes.has('hidden'), '应藏退出按钮');
     assert.deepStrictEqual(shown, ['login'], '应切到登录页');
+    assert.strictEqual(placeholderCalls, 1, '登出应把主区回占位，不留上一个账号的会话画面');
     const TRANSPORT_UI18 = {
       connecting: { cls: 'off', key: 'top.connecting' },
       ws: { cls: 'on', key: 'top.wsConnected' },
@@ -5174,13 +5176,13 @@ async function main() {
     assert.doesNotThrow(() => tr.applyUiLang(null), 'doc 为 null 不应抛错');
     ok('applyUiLang：品牌名文本 + alt 双语切换');
   }
-  // 22c. index.html 静态接线：顶栏品牌名、首页大标题、三个品牌 logo alt 全走 brand.name；
+  // 22c. index.html 静态接线：顶栏品牌名、首页大标题、四个品牌 logo alt 全走 brand.name；
   // 登录标题早已是 data-i18n="login.title"（英文 Log in to Chimera），页脚跟版本号。
   {
     const html22 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
     assert.ok(html22.includes('<span class="brand-name" data-i18n="brand.name">'), '顶栏品牌名应走 data-i18n="brand.name"');
     assert.ok(html22.includes('<h1 data-i18n="brand.name">'), '首页大标题应走 data-i18n="brand.name"');
-    assert.strictEqual((html22.match(/data-i18n-alt="brand\.name"/g) || []).length, 3, '三个品牌 logo img（顶栏/登录页/空会话）都应有 data-i18n-alt="brand.name"');
+    assert.strictEqual((html22.match(/data-i18n-alt="brand\.name"/g) || []).length, 4, '四个品牌 logo img（顶栏/登录页/空会话/tab 占位）都应有 data-i18n-alt="brand.name"');
     assert.ok(html22.includes('<h1 data-i18n="login.title">'), '登录标题应仍走 data-i18n="login.title"');
     // v0.3.33: 页脚版本戳不再写死在 HTML 里，改由 renderer.js 启动时读
     // app.getVersion() 填；静态 HTML 里 sidebar-foot 为空，运行时才跟 package.json。
@@ -6379,6 +6381,40 @@ async function main() {
     assert.ok(rendererSrc30.includes("uiFmt('settings.updateFound'"), '发现新版应有文案');
     assert.ok(rendererSrc30.includes("ui('settings.updateNotes')"), '应展示清单 notes 更新内容');
     ok('手动更新接线：main 双 IPC + preload + 渲染层按钮四态');
+  }
+
+  // 31. 好友 tab 主区占位（2026-12-16 Kelly 报：切好友未选好友主区停留茶水间）。
+  // 31a. 字典：四条 key 中英齐全，中文文案 exact。
+  console.log('== 31. 好友 tab 主区占位（未选好友不残留茶水间）==');
+  {
+    const tr = require('../renderer/translate.js');
+    for (const k of ['chat.pickFriendTitle', 'chat.pickFriendSub', 'chat.pickGroupTitle', 'chat.pickGroupSub']) {
+      assert.strictEqual(typeof tr._uiStrings.zh[k], 'string', `字典应含中文 ${k}`);
+      assert.ok(tr._uiStrings.zh[k].length > 0, `中文 ${k} 不应为空串`);
+      assert.strictEqual(typeof tr._uiStrings.en[k], 'string', `字典应含英文 ${k}`);
+      assert.ok(tr._uiStrings.en[k].length > 0, `英文 ${k} 不应为空串`);
+    }
+    assert.strictEqual(tr._uiStrings.zh['chat.pickFriendTitle'], '选择一位好友开始聊天', '好友占位标题文案');
+    assert.strictEqual(tr._uiStrings.zh['chat.pickGroupTitle'], '选择一个群聊开始聊天', '群聊占位标题文案');
+    ok('占位字典：四条 key 中英齐全');
+  }
+  // 31b. 接线（源码级）：占位 DOM/CSS、tab 切换与 openConv 同步、占位时不清未读。
+  {
+    const html31 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    assert.ok(html31.includes('id="chatPlaceholder"'), '主区应有占位元素');
+    assert.ok(html31.includes('id="chatPlaceholderTitle"'), '占位应有标题元素');
+    assert.ok(html31.includes('id="chatPlaceholderSub"'), '占位应有副文案元素');
+    const css31 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
+    assert.ok(css31.includes('#chatPane.placeholder-on .chat-placeholder'), '占位开启时应显示占位层');
+    assert.ok(css31.includes('#chatPane.placeholder-on > :not(.chat-placeholder)'), '占位开启时应藏会话标题/消息/输入框');
+    const renderer31 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    assert.ok(renderer31.includes('function chatPlaceholderOn()'), '应有占位判定函数');
+    assert.ok(renderer31.includes("state.tab === 'friends' ? state.open.kind !== 'dm' : state.open.kind !== 'group'"), '占位判定应按 tab 与打开会话 kind 对齐');
+    assert.ok(renderer31.includes("$('tabFriends').addEventListener('click', () => { state.tab = 'friends'; syncTabs(); renderConvList(); syncChatPlaceholder(); })"), '切好友 tab 应同步占位');
+    assert.ok(renderer31.includes("const wantTab = kind === 'dm' ? 'friends' : 'groups';"), 'openConv 应把 tab 对齐到打开的会话');
+    assert.ok(renderer31.includes('if (!chatPlaceholderOn()) markGroupRead(state.open.id);'), '占位时实时消息不清未读');
+    assert.ok(renderer31.includes("ui(friend ? 'chat.pickFriendTitle' : 'chat.pickGroupTitle')"), '占位标题应按 tab 取文案');
+    ok('占位接线：DOM/CSS/tab 切换/openConv 对齐/未读守卫');
   }
 
   console.log(`\nPASS: ${passed} 项全过`);

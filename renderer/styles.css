@@ -402,6 +402,17 @@ select {
   display: flex; flex-direction: column; align-items: center; gap: 10px;
 }
 .chat-empty img { width: 72px; height: 72px; border-radius: 50%; opacity: 0.9; box-shadow: 0 0 0 2px rgba(234, 181, 67, 0.35); }
+/* tab 占位（2026-12-16）：好友 tab 未选好友 / 群聊 tab 未选群时主区只显示占位，
+   上一个会话的标题、消息、输入框全藏起（DOM 不动，切回原 tab 原样恢复）；
+   发件箱/待发状态行是全局提示，占位时保留可见。 */
+#chatPane .chat-placeholder { display: none; }
+#chatPane.placeholder-on .chat-placeholder {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; text-align: center; color: var(--muted); padding: 24px;
+}
+#chatPane.placeholder-on > :not(.chat-placeholder):not(#chatPending):not(#chatOutboxLine) { display: none !important; }
+.chat-placeholder img { width: 72px; height: 72px; border-radius: 50%; opacity: 0.9; box-shadow: 0 0 0 2px rgba(234, 181, 67, 0.35); }
+.chat-placeholder b { color: var(--text); font-size: 15px; }
 .msg { display: flex; gap: 8px; align-items: flex-start; max-width: 78%; }
 .msg .msg-col { display: flex; flex-direction: column; min-width: 0; max-width: 100%; flex: 1; }
 .msg.mine .msg-col { align-items: flex-end; }
