@@ -1868,7 +1868,7 @@ async function main() {
     }
     function parseChildren(html, parent) {
       const out = [];
-      const re = /<div class="msg" data-id="([^"]*)">/g;
+      const re = /<div class="msg[^"]*" data-id="([^"]*)"[^>]*>/g; // v0.3.42: data-hl/data-types 等标注属性
       let m;
       while ((m = re.exec(html)) !== null) out.push(makeEl('msg', m[1], parent));
       if (/data-empty="1"/.test(html)) {

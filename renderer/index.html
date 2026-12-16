@@ -17,6 +17,7 @@
     <nav class="topnav-links">
       <button class="nav-btn active" data-view="home" data-i18n="nav.home">首页</button>
       <button class="nav-btn" data-view="conv" data-i18n="nav.conv">会话</button>
+      <button class="nav-btn" data-view="dev" data-i18n="nav.dev">EternaTide 开发</button>
       <button class="nav-btn" data-view="posts" data-i18n="nav.posts">帖子</button>
       <button class="nav-btn" data-view="search" data-i18n="nav.search">搜索</button>
       <button class="nav-btn" data-view="community" data-i18n="nav.community">社区</button>
@@ -70,7 +71,7 @@
           <div id="convItems" class="items"></div>
         </div>
         <div id="boardSection">
-          <h3 data-i18n="side.boards">板块</h3>
+          <h3><span data-i18n="side.boards">板块</span><button id="boardFoldBtn" class="linklike board-fold-btn" type="button" aria-label="折叠板块">▾</button></h3>
           <div id="boardList"><p class="muted small" style="padding:0 10px" data-i18n="common.loading">加载中…</p></div>
         </div>
         <!-- v0.3.33: version stamp filled at startup by renderer.js
@@ -88,6 +89,7 @@
             <div id="homeBoard" class="home-board hidden"><h3 data-i18n="home.top3">积分榜前三</h3><ol id="homeBoardList"></ol></div>
             <div class="home-cards">
               <button class="home-card" data-view="conv"><b data-i18n="home.cardConv">会话</b><span class="muted small" data-i18n="home.cardConvSub">群聊和好友都在这里</span></button>
+              <button class="home-card" data-view="dev"><b data-i18n="home.cardDev">EternaTide 开发</b><span class="muted small" data-i18n="home.cardDevSub">工作台：绑定、调用、测试、审批回执</span></button>
               <button class="home-card" data-view="posts"><b data-i18n="home.cardPosts">帖子</b><span class="muted small" data-i18n="home.cardPostsSub">看看社区最近在聊什么</span></button>
               <button class="home-card" data-view="community"><b data-i18n="home.cardCommunity">社区</b><span class="muted small" data-i18n="home.cardCommunitySub">成员、群组与模块</span></button>
               <button class="home-card" data-view="team"><b data-i18n="home.cardTeam">团队</b><span class="muted small" data-i18n="home.cardTeamSub">团队账本，只读</span></button>
@@ -114,6 +116,19 @@
               <span id="chatJoinErr" class="err"></span>
             </div>
             <div id="chatOlderRow" class="hidden" style="padding:8px 16px 0"><button id="chatOlderBtn" class="btn ghost">加载更早的消息</button></div>
+            <div id="chatFilterBar" class="chat-filter-bar">
+              <button type="button" class="hl-filter active" data-hl-filter="all" data-i18n="hl.filterAll">全部</button>
+              <button type="button" class="hl-filter" data-hl-filter="important" data-i18n="hl.filterImportant">只看重点</button>
+              <button type="button" class="hl-filter" data-hl-filter="mention" data-i18n="hl.filterMention">@我</button>
+              <button type="button" class="hl-filter" data-hl-filter="code" data-i18n="hl.type.code">代码</button>
+              <button type="button" class="hl-filter" data-hl-filter="bug" data-i18n="hl.type.bug">Bug</button>
+              <button type="button" class="hl-filter" data-hl-filter="report" data-i18n="hl.type.report">改动汇报</button>
+              <button type="button" class="hl-filter" data-hl-filter="alert" data-i18n="hl.type.alert">告警</button>
+              <button type="button" class="hl-filter" data-hl-filter="dispatch" data-i18n="hl.type.dispatch">派活</button>
+              <span class="spacer"></span>
+              <button type="button" id="chatFoldAllBtn" class="hl-filter" data-i18n="hl.collapseAll">一键折叠</button>
+              <button type="button" id="chatDevBtn" class="hl-filter" data-i18n="dev.fromChat">开发</button>
+            </div>
             <div id="chatBox" class="chat-box">
           <div class="chat-empty" data-empty="1">
             <img src="assets/brand.png" alt="奇美拉" data-i18n-alt="brand.name">
@@ -184,6 +199,21 @@
             <div class="list-head"><b data-i18n="notif.title">通知</b><span class="muted small" data-i18n="notif.mentionOnly">全部类型，未读徽标只计 @</span><span class="spacer"></span><button id="notifRefresh" class="btn ghost" data-i18n="notif.refresh">↻ 刷新</button><button id="notifMarkReadBtn" class="btn" data-i18n="notif.markRead">全部已读</button></div>
             <div id="notifErr" class="muted small" style="padding:0 16px"></div>
             <div id="notifList" class="items"></div>
+          </div>
+        </div>
+
+        <!-- EternaTide 开发空间（v0.3.42）：一级入口工作台。写能力接
+             live 前只做只读/测试调用；写/提交/部署走审批分级，不放宽。 -->
+        <div id="pane-dev" class="pane hidden">
+          <div class="posts-wrap">
+            <div class="list-head"><b data-i18n="dev.title">EternaTide 开发</b><span id="devContext" class="muted small"></span><span class="spacer"></span><button id="devProbeBtn" class="btn ghost" data-i18n="dev.probe">只读测试调用</button><button id="devRefreshBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button></div>
+            <p class="muted small" data-i18n="dev.boundary">本地项目优先，联网调用明示目标。当前为只读/测试入口：写、提交、部署未接，接入后仍走审批分级，聊天入口不放宽审批。</p>
+            <div class="dev-status-bar">
+              <span class="dev-status-item"><b data-i18n="dev.workspace">工作区</b> <span id="devWsBar"></span></span>
+              <span class="dev-status-item"><b data-i18n="dev.branch">分支</b> <span id="devBranch" class="muted"></span></span>
+              <span class="dev-status-item"><b>live</b> <span id="devLive" class="muted"></span></span>
+            </div>
+            <div id="devCards"></div>
           </div>
         </div>
 

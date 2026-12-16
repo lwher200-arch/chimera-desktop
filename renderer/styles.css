@@ -684,3 +684,23 @@ select {
 .avatar-btn { border: none; background: transparent; padding: 0; margin: 0; cursor: pointer; flex: none; }
 #chatImportantBtn.active { background: var(--glow-gold); color: var(--gold); }
 .msg-flash .bubble { outline: 2px solid var(--gold); outline-offset: 1px; }
+
+/* v0.3.42 自动标注筛选 / 类型标签 / 折叠收敛 */
+.chat-filter-bar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 6px 16px 0; }
+.hl-filter { font: inherit; font-size: 12px; border: 1px solid var(--border-strong); background: var(--surface-3); color: var(--text-2); border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+.hl-filter.active { background: var(--grad-gold); color: #1a1206; font-weight: 700; border-color: transparent; }
+.msg-filtered { display: none !important; }
+.hl-badge { margin-right: 4px; }
+.hl-star { opacity: .55; }
+.hl-star.on { opacity: 1; color: var(--gold); }
+.msg-body.folded { max-height: 4.6em; overflow: hidden; position: relative; mask-image: linear-gradient(to bottom, black 55%, transparent); -webkit-mask-image: linear-gradient(to bottom, black 55%, transparent); }
+.msg-group { margin: 4px 16px; border: 1px dashed var(--border-strong); border-radius: 10px; padding: 2px 8px; }
+.msg-group-head { font: inherit; font-size: 12px; color: var(--text-2); background: transparent; border: none; cursor: pointer; padding: 4px 2px; }
+.board-fold-btn { float: right; }
+
+/* v0.3.42 EternaTide 开发空间 */
+.dev-status-bar { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border-strong); margin-bottom: 10px; }
+.dev-card { border: 1px solid var(--border-strong); border-radius: 10px; margin: 8px 0; padding: 2px 10px; }
+.dev-card-head { font: inherit; display: flex; gap: 10px; align-items: center; width: 100%; background: transparent; border: none; cursor: pointer; padding: 8px 2px; text-align: left; color: inherit; }
+.dev-card-conclusion { color: var(--text-2); font-size: 13px; flex: 1; }
+.dev-card-body pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; max-height: 260px; overflow: auto; }
