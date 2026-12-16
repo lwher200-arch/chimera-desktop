@@ -25,6 +25,7 @@ const { AppUpdater } = require('./lib/appUpdater');
 const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
 const { DevTools, CallLog } = require('./lib/devTools');
+const etLive = require('./lib/etLive');
 const doRegistry = require('./lib/doRegistry');
 const { applyAppMenu } = require('./lib/appMenu');
 const { _uiStrings } = require('./renderer/translate');
@@ -404,6 +405,19 @@ function registerIpc() {
   // EternaTide 总控台（v0.3.43，只读）：漂流节点/登记册，不写线上状态。
   apiHandle('api:agents', (_e, { type } = {}) => client.getAgents(sessionToken(), type || null));
   apiHandle('api:public-registry', () => client.getPublicRegistry(sessionToken()));
+  // 审批与收据（v0.3.45，只读）：inbox 本人状态 + dispatch 锚定队列。
+  apiHandle('api:inbox-status', () => client.getInboxStatus(sessionToken()));
+  apiHandle('api:dispatch-anchor-status', () => client.getDispatchAnchorStatus(sessionToken()));
+  // 链头/中继 live 探针（v0.3.45，只读）：RPC 与 nodeManager 同源
+  // 配置；论坛主/备 health + 本机 relay 可达性。失败明示不编造。
+  ipcMain.handle('et:live', async () => {
+    const rpc = nodeManager ? nodeManager.getL2Rpc() : null;
+    const [chain, relay] = await Promise.all([
+      etLive.chainHeads(rpc),
+      etLive.relayProbes({ primary: resolver.primary, fallback: resolver.fallback }),
+    ]);
+    return { chain, relay };
+  });
   apiHandle('api:leaderboard', (_e, limit) => client.getLeaderboard(limit || 20, sessionToken()));
   apiHandle('api:me', () => client.getMe(sessionToken()));
   apiHandle('api:accounts', () => client.getAccounts(sessionToken()));

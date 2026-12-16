@@ -719,6 +719,8 @@ select {
 .dev-card-body pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; max-height: 260px; overflow: auto; }
 
 /* EternaTide 总控台（v0.3.43）：分区 + 实接/占位徽标 + 节点表 */
+.et-nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.et-staged-banner { margin: 10px 0; padding: 10px 14px; border: 2px solid #1a7f37; border-radius: 10px; font-weight: 600; }
 .et-section { margin: 18px 0; }
 .et-section h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 15px; }
 .et-badge { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border-strong); color: var(--text-2); }

@@ -16,6 +16,10 @@ contextBridge.exposeInMainWorld('chimera', {
     // EternaTide 总控台（v0.3.43，只读）。
     agents: (type) => ipcRenderer.invoke('api:agents', { type }),
     publicRegistry: () => ipcRenderer.invoke('api:public-registry'),
+    // 审批与收据 + 链/中继 live（v0.3.45，只读）。
+    inboxStatus: () => ipcRenderer.invoke('api:inbox-status'),
+    dispatchAnchorStatus: () => ipcRenderer.invoke('api:dispatch-anchor-status'),
+    etLive: () => ipcRenderer.invoke('et:live'),
     leaderboard: (limit) => ipcRenderer.invoke('api:leaderboard', limit),
     me: () => ipcRenderer.invoke('api:me'),
     accounts: () => ipcRenderer.invoke('api:accounts'),
