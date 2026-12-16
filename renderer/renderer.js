@@ -104,7 +104,9 @@ const state = {
   unread: {}, // gid -> 未读数（本地维护，unread 事件 / receipt ack 校准）
   dmUnread: {}, // peer -> 私聊未读数（GET /api/dms conversations[].unread，2026-12-16 Kelly 报私聊无提示）
   mentionUnread: {}, // gid -> 未读 @我 数（本地维护，打开群清零；2026-12-17 标注三项）
-  markImportant: false, // 发送时标重点开关（正文加重点前缀，发送后复位）
+  markImportant: false,
+  hlFilter: 'all', // 消息筛选：all/important/mention/类型键（v0.3.42，localStorage 记住）
+  foldAll: false, // 一键全折叠偏好（强档永不折，v0.3.42） // 发送时标重点开关（正文加重点前缀，发送后复位）
   quoteTarget: null, // 正在引用回复的那条消息 { id, author, excerpt }（2026-12-16 Kelly 要直接回复按钮）
   workflow: { groupId: null, data: null, dispatches: [], context: null, pendingProposals: [], panelOpen: false, contextOpen: false, loadErr: null }, // 群工作流呈现（2026-12-16 P0 第四步）
   openMessages: [], // 当前会话最近消息（沉淀来源勾选用）
@@ -644,6 +646,7 @@ function showPane(v) {
   $('pane-team').classList.toggle('hidden', v !== 'team');
   $('pane-notif').classList.toggle('hidden', v !== 'notif');
   $('pane-settings').classList.toggle('hidden', v !== 'settings');
+  $('pane-dev').classList.toggle('hidden', v !== 'dev');
   if (v === 'posts') {
     // 切板/切页时先把当前框里的草稿存回旧板，再恢复新板的草稿。
     // 框空时不存：空串会清键，而首开时框空正是因为草稿还没恢复。
@@ -660,6 +663,7 @@ function showPane(v) {
   if (v === 'node') refreshNodePanel();
   if (v === 'community') loadCommunity();
   if (v === 'team') loadTeam();
+  if (v === 'dev') refreshDevPane();
   layoutTopNav();
 }
 document.querySelectorAll('.nav-btn').forEach((b) => {
@@ -672,7 +676,7 @@ document.querySelectorAll('.home-card').forEach((b) => {
 
 // 窄屏导航收进“更多”（v0.3.13）：溢出项恒为后缀；纯函数可单测。
 // widths 是各导航按钮宽（含 gap），moreWidth 是“更多”按钮宽（含 gap）。
-const NAV_ORDER = ['home', 'conv', 'posts', 'search', 'community', 'team', 'node'];
+const NAV_ORDER = ['home', 'conv', 'dev', 'posts', 'search', 'community', 'team', 'node'];
 function greedyNavFit(widths, containerWidth, moreWidth) {
   let total = widths.reduce((a, b) => a + b, 0);
   let n = widths.length;
@@ -1124,6 +1128,83 @@ function syncOlderButton() {
 
 $('chatOlderBtn').addEventListener('click', loadOlderMessages);
 
+// v0.3.42 筛选栏 / 一键折叠 / 侧栏板块折叠：偏好存 localStorage。
+(function initHlBar() {
+  try {
+    state.hlFilter = localStorage.getItem('chimera_hl_filter') || 'all';
+    state.foldAll = localStorage.getItem('chimera_fold_all') === '1';
+  } catch {}
+  const bar = $('chatFilterBar');
+  if (bar) {
+    bar.addEventListener('click', (e) => {
+      const fb = e.target.closest('[data-hl-filter]');
+      if (fb) {
+        state.hlFilter = fb.dataset.hlFilter;
+        try { localStorage.setItem('chimera_hl_filter', state.hlFilter); } catch {}
+        if (typeof applyChatFilter === 'function') applyChatFilter();
+        return;
+      }
+      const foldBtn = e.target.closest('#chatFoldAllBtn');
+      if (foldBtn) {
+        state.foldAll = !state.foldAll;
+        state.foldExpandAll = !state.foldAll;
+        try {
+          localStorage.setItem('chimera_fold_all', state.foldAll ? '1' : '0');
+          if (state.foldAll) localStorage.setItem('chimera_fold_open', '[]');
+        } catch {}
+        foldBtn.textContent = state.foldAll ? ui('hl.expandAll') : ui('hl.collapseAll');
+        if (state.openMessages && state.openMessages.length) renderMessages(state.openMessages);
+      }
+    });
+    const foldBtn = $('chatFoldAllBtn');
+    if (foldBtn && state.foldAll) foldBtn.textContent = ui('hl.expandAll');
+  }
+  const boardBtn = $('boardFoldBtn');
+  const boardList = $('boardList');
+  if (boardBtn && boardList) {
+    let folded = false;
+    try { folded = localStorage.getItem('chimera_board_folded') === '1'; } catch {}
+    const paint = () => {
+      boardList.classList.toggle('hidden', folded);
+      boardBtn.textContent = folded ? '▸' : '▾';
+    };
+    paint();
+    boardBtn.addEventListener('click', () => {
+      folded = !folded;
+      try { localStorage.setItem('chimera_board_folded', folded ? '1' : '0'); } catch {}
+      paint();
+    });
+  }
+  const devBtn = $('chatDevBtn');
+  if (devBtn) devBtn.addEventListener('click', () => {
+    state.devContext = state.open ? state.open.name : '';
+    showPane('dev');
+  });
+  const probeBtn = $('devProbeBtn');
+  if (probeBtn) probeBtn.addEventListener('click', () => { runDevProbes(); });
+  const devRefresh = $('devRefreshBtn');
+  if (devRefresh) devRefresh.addEventListener('click', () => { refreshDevPane(); });
+  const devPane = $('pane-dev');
+  if (devPane) devPane.addEventListener('click', (e) => {
+    const ws = e.target.closest('[data-dev-ws]');
+    if (ws) {
+      state.devWsId = ws.dataset.devWs;
+      try { localStorage.setItem('chimera_dev_ws', state.devWsId); } catch {}
+      refreshDevPane();
+      return;
+    }
+    const head = e.target.closest('[data-action="toggle-dev-card"]');
+    if (head) {
+      const bodyEl = head.parentElement.querySelector('.dev-card-body');
+      const arrow = head.querySelector('.msg-group-arrow');
+      if (bodyEl) {
+        const hidden = bodyEl.classList.toggle('hidden');
+        if (arrow) arrow.textContent = hidden ? '▸' : '▾';
+      }
+    }
+  });
+})();
+
 // 未加入横幅（v0.3.1，v0.3.2 改走 /join）：非成员看得到消息、发不了言；
 // 加入按钮走 POST /api/groups/:id/join。服务端口径：公开群任何登录用户
 // 可自加；私密群回 403——失败时把服务端原话展示出来，不自己编理由。
@@ -1395,6 +1476,18 @@ function accountNames() {
   return (state.accounts || []).map((a) => a && a.name).filter(Boolean);
 }
 
+// v0.3.42 自动标注：理由/类型标签文案走 i18n，annotate.js 只给键。
+function hlReasonLabel(r) {
+  const map = { '@我': 'chat.mentionMe', '回复我': 'hl.replyMe', '点名处理': 'hl.namedMe', '手动重点': 'chat.important', '手动标重点': 'chat.important' };
+  return map[r] ? ui(map[r]) : r;
+}
+function hlOverrides() {
+  try { return JSON.parse(localStorage.getItem('chimera_hl_overrides') || '{}') || {}; } catch { return {}; }
+}
+function hlFoldOpen() {
+  try { return new Set(JSON.parse(localStorage.getItem('chimera_fold_open') || '[]')); } catch { return new Set(); }
+}
+
 function messageHtml(m) {
   const atts = (m.attachments || []).map((a) =>
     `<a href="${esc(a.url)}" target="_blank"><img class="thumb" src="${esc(a.url)}" alt="${ui('chat.imgAlt')}"></a>`).join('');
@@ -1403,22 +1496,73 @@ function messageHtml(m) {
   const quote = parseQuote(m.body || '');
   const bodyText = quote ? quote.rest : (m.body || '');
   const quoteHtml = quote ? `<div class="msg-quote">@${esc(quote.author)}: ${esc(quote.excerpt)}</div>` : '';
-  // 翻译占位（v0.3.1）：经 window.ChimeraTranslate 取，不经参数传——
-  // test/smoke.js §6 抽函数跑时 window 不存在，typeof 守卫下只留原文。
-  // status: true 给同语言消息一句明确状态（2026-12-16 翻译预期差）。
   const trFn = (typeof window !== 'undefined' && window.ChimeraTranslate) ? window.ChimeraTranslate.placeholder : null;
   const tr = trFn ? trFn(bodyText, { status: true }) : '';
-  // 标注三档（2026-12-17）：@我/回复我 strong（胶囊+左色条+徽标）、
-  // 发送者标重点 mid、@别人 weak（弱胶囊）。纯逻辑在 annotate.js；
-  // smoke 抽函数跑时 annotateLib 不存在，typeof 守卫下退回原文渲染。
+  // 自动标注（v0.3.42）：强=@我/回复我/点名处理，次=派活/审批/告警/
+  // 公告/改动汇报/代码/Bug/截止待办（带理由标签），弱=@别人仅胶囊。
+  // 存量消息渲染时即重算，不依赖新消息；星标为手动纠正（本地保存）。
   const ann = (typeof annotateLib === 'function') ? annotateLib() : null;
-  const annCtx = { me: state.me ? state.me.username : null, accountNames: (typeof accountNames === 'function') ? accountNames() : [], mine, quoteAuthor: quote ? quote.author : null };
-  const tier = ann ? ann.classify(bodyText, annCtx) : null;
+  const overrides = (typeof hlOverrides === 'function' && typeof localStorage !== 'undefined') ? hlOverrides() : {};
+  const annCtx = { me: state.me ? state.me.username : null, accountNames: (typeof accountNames === 'function') ? accountNames() : [], mine, quoteAuthor: quote ? quote.author : null, override: m.id ? overrides[m.id] : undefined };
+  const analysis = ann && ann.analyze ? ann.analyze(bodyText, annCtx) : null;
+  const tier = analysis ? analysis.tier : (ann ? ann.classify(bodyText, annCtx) : null);
   const bodyHtml = ann ? ann.bodyHtml(bodyText, annCtx, esc) : esc(bodyText);
-  const tierBadge = tier === 'strong' ? `<span class="hl-badge hl-badge-strong">${ui('chat.mentionMe')}</span>`
-    : tier === 'mid' ? `<span class="hl-badge hl-badge-mid">${ui('chat.important')}</span>` : '';
-  // data-id 供窗口裁剪与向前翻页（before_id）找最老一条用。
-  return `<div class="msg${mine ? ' mine' : ''}${tier ? ' msg-hl-' + tier : ''}" data-id="${esc(m.id || '')}"${tier ? ` data-hl="${tier}"` : ''}><button type="button" class="avatar-btn" data-profile="${esc(author)}" title="${esc(author)}">${avatarHtml(author, 'avatar-md')}</button><div class="msg-col"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button>${tierBadge}<time>${esc(fmtTime(m.ts))}</time>${m.id ? `<button class="linklike" data-action="quote-message" data-id="${esc(m.id)}" data-author="${esc(author)}" data-excerpt="${esc(quoteExcerpt(bodyText))}">${ui('chat.quote')}</button>` : ''}${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}${mine && (m.status === 'removed' || m.removed) && (m.report_id || m.reportId || (m.report && m.report.id)) ? `<button class="linklike" data-action="appeal-message" data-id="${esc(m.id)}" data-report-id="${esc(m.report_id || m.reportId || (m.report && m.report.id))}">${ui('appeal.appeal')}</button>` : ''}</div><div class="bubble">${quoteHtml}<div class="msg-body">${bodyHtml}</div>${tr}${atts}</div></div></div>`;
+  const labels = [];
+  if (analysis) {
+    for (const r of analysis.reasons) {
+      const lab = (typeof hlReasonLabel === 'function') ? hlReasonLabel(r) : r;
+      if (!labels.includes(lab)) labels.push(lab);
+    }
+  }
+  const tierBadge = (tier === 'strong' || tier === 'mid')
+    ? labels.slice(0, 3).map((lab) => `<span class="hl-badge hl-badge-${tier}">${esc(lab)}</span>`).join('')
+    : '';
+  const types = analysis ? analysis.types : [];
+  const isMention = analysis ? analysis.reasons.some((r) => r === '@我' || r === '回复我' || r === '点名处理') : false;
+  // 折叠：强档永不；次档超长、弱/无标注长消息默认折正文，标注常显。
+  const fold = ann && ann.foldInfo ? ann.foldInfo(bodyText, analysis) : { fold: false };
+  const foldOpen = (typeof hlFoldOpen === 'function' && typeof localStorage !== 'undefined') ? hlFoldOpen() : new Set();
+  const folded = fold.fold && !(m.id && foldOpen.has(m.id)) && !state.foldExpandAll;
+  const foldBtn = fold.fold
+    ? `<button class="linklike" data-action="toggle-fold" data-id="${esc(m.id || '')}">${folded ? ui('hl.expand') : ui('hl.collapse')}</button>` : '';
+  const starBtn = m.id
+    ? `<button class="linklike hl-star${tier === 'strong' || tier === 'mid' ? ' on' : ''}" data-action="hl-override" data-id="${esc(m.id)}" title="${ui('hl.correct')}">${tier === 'strong' || tier === 'mid' ? '★' : '☆'}</button>` : '';
+  return `<div class="msg${mine ? ' mine' : ''}${tier ? ' msg-hl-' + tier : ''}" data-id="${esc(m.id || '')}"${tier ? ` data-hl="${tier}"` : ''} data-types="${esc(types.join(','))}"${isMention ? ' data-mention="1"' : ''}${fold.fold ? ' data-foldable="1"' : ''}><button type="button" class="avatar-btn" data-profile="${esc(author)}" title="${esc(author)}">${avatarHtml(author, 'avatar-md')}</button><div class="msg-col"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button>${tierBadge}<time>${esc(fmtTime(m.ts))}</time>${starBtn}${foldBtn}${m.id ? `<button class="linklike" data-action="quote-message" data-id="${esc(m.id)}" data-author="${esc(author)}" data-excerpt="${esc(quoteExcerpt(bodyText))}">${ui('chat.quote')}</button>` : ''}${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}${mine && (m.status === 'removed' || m.removed) && (m.report_id || m.reportId || (m.report && m.report.id)) ? `<button class="linklike" data-action="appeal-message" data-id="${esc(m.id)}" data-report-id="${esc(m.report_id || m.reportId || (m.report && m.report.id))}">${ui('appeal.appeal')}</button>` : ''}</div><div class="bubble">${quoteHtml}<div class="msg-body${folded ? ' folded' : ''}">${bodyHtml}</div>${tr}${atts}</div></div></div>`;
+}
+
+// 筛选（v0.3.42）：按 data-hl/data-types/data-mention 显隐，不重渲染，
+// 翻译与滚动位置不动。新消息追加后也套用当前筛选。
+function applyChatFilter() {
+  const box = $('chatBox');
+  if (!box) return;
+  const f = state.hlFilter || 'all';
+  box.querySelectorAll('.msg').forEach((el) => {
+    let show = true;
+    if (f === 'important') show = el.dataset.hl === 'strong' || el.dataset.hl === 'mid';
+    else if (f === 'mention') show = el.dataset.mention === '1';
+    else if (f !== 'all') show = (el.dataset.types || '').split(',').includes(f);
+    el.classList.toggle('msg-filtered', !show);
+  });
+  document.querySelectorAll('#chatFilterBar [data-hl-filter]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.hlFilter === f);
+  });
+}
+
+// monitor 连续消息合并（v0.3.42）：仅整表渲染时，重点消息不进合并组。
+function renderMessageList(list) {
+  const ann = (typeof annotateLib === 'function') ? annotateLib() : null;
+  if (!ann || !ann.mergeRuns) return list.map((m) => messageHtml(m)).join('');
+  const mergeable = (m) => {
+    if ((m.author || m.from) !== 'monitor') return false;
+    const a = ann.analyze(m.body || '', { me: state.me ? state.me.username : null, accountNames: accountNames() });
+    return a.tier !== 'strong' && a.tier !== 'mid';
+  };
+  return ann.mergeRuns(list, mergeable, 3).map((g) => {
+    if (!g.merged) return messageHtml(g.msgs[0]);
+    const first = g.msgs[0];
+    const last = g.msgs[g.msgs.length - 1];
+    return `<div class="msg-group" data-group-count="${g.msgs.length}"><button type="button" class="msg-group-head" data-action="toggle-group">${esc(uiFmt('hl.monitorGroup', g.msgs.length))} · ${esc(fmtTime(first.ts))} – ${esc(fmtTime(last.ts))} <span class="msg-group-arrow">▸</span></button><div class="msg-group-body hidden">${g.msgs.map((m) => messageHtml(m)).join('')}</div></div>`;
+  }).join('');
 }
 
 function renderMessages(msgs) {
@@ -1427,7 +1571,7 @@ function renderMessages(msgs) {
   // 其余算“更早的消息”，顶上按钮可翻。
   const list = msgs.length > MAX_RENDERED ? msgs.slice(msgs.length - MAX_RENDERED) : msgs;
   if (msgs.length > MAX_RENDERED) state.hasMoreOlder = true;
-  box.innerHTML = list.map((m) => messageHtml(m)).join('') || '<div class="chat-empty" data-empty="1"><img src="assets/brand.png" alt="' + ui('brand.name') + '"><b>' + ui('chat.noMsg') + '</b><span>' + ui('chat.noMsgSub') + '</span></div>';
+  box.innerHTML = (typeof renderMessageList === 'function') ? renderMessageList(list) : list.map((m) => messageHtml(m)).join('') || '<div class="chat-empty" data-empty="1"><img src="assets/brand.png" alt="' + ui('brand.name') + '"><b>' + ui('chat.noMsg') + '</b><span>' + ui('chat.noMsgSub') + '</span></div>';
   state.renderedIds = new Set(list.map((m) => m.id).filter(Boolean));
   state.openMessages = list.slice();
   box.scrollTop = box.scrollHeight;
@@ -1437,6 +1581,7 @@ function renderMessages(msgs) {
   if (emptyTip && state.open?.kind === 'group' && !isGroupMember((state.groups || []).find((g) => g.id === state.open.id), state.me)) {
     emptyTip.textContent = ui('chat.joinToPost');
   }
+  if (typeof applyChatFilter === 'function') applyChatFilter();
   if (typeof window !== 'undefined' && window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
 }
 
@@ -1472,6 +1617,7 @@ function appendMessages(msgs) {
     if (typeof window !== 'undefined' && window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
     if (nearBottom) box.scrollTop = box.scrollHeight;
   }
+  if (typeof applyChatFilter === 'function') applyChatFilter();
 }
 
 // 向前追加（加载更早的消息）：插到顶上，按插入高度补偿 scrollTop，
@@ -1484,6 +1630,7 @@ function prependMessages(msgs) {
   box.insertAdjacentHTML('afterbegin', msgs.map((m) => messageHtml(m)).join(''));
   for (const m of msgs) if (m.id) state.renderedIds.add(m.id);
   box.scrollTop += box.scrollHeight - beforeHeight;
+  if (typeof applyChatFilter === 'function') applyChatFilter();
   if (typeof window !== 'undefined' && window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
 }
 
@@ -2064,6 +2211,45 @@ $('wfContextBtn').addEventListener('click', () => {
 });
 
 $('chatBox').addEventListener('click', async (e) => {
+  const fb = e.target.closest('[data-action="toggle-fold"]');
+  if (fb) {
+    const msgEl = fb.closest('.msg');
+    const bodyEl = msgEl && msgEl.querySelector('.msg-body');
+    if (bodyEl) {
+      const nowFolded = bodyEl.classList.toggle('folded');
+      fb.textContent = nowFolded ? ui('hl.expand') : ui('hl.collapse');
+      const open = hlFoldOpen();
+      if (nowFolded) open.delete(fb.dataset.id); else open.add(fb.dataset.id);
+      try { localStorage.setItem('chimera_fold_open', JSON.stringify([...open].slice(-300))); } catch {}
+    }
+    return;
+  }
+  const gb = e.target.closest('[data-action="toggle-group"]');
+  if (gb) {
+    const bodyEl = gb.parentElement.querySelector('.msg-group-body');
+    const arrow = gb.querySelector('.msg-group-arrow');
+    if (bodyEl) {
+      const hidden = bodyEl.classList.toggle('hidden');
+      if (arrow) arrow.textContent = hidden ? '▸' : '▾';
+    }
+    return;
+  }
+  const sb = e.target.closest('[data-action="hl-override"]');
+  if (sb) {
+    const overrides = hlOverrides();
+    const cur = overrides[sb.dataset.id];
+    const msgEl = sb.closest('.msg');
+    const isHl = msgEl && (msgEl.dataset.hl === 'strong' || msgEl.dataset.hl === 'mid');
+    if (cur === 1 || (!cur && isHl)) overrides[sb.dataset.id] = -1;
+    else overrides[sb.dataset.id] = 1;
+    try { localStorage.setItem('chimera_hl_overrides', JSON.stringify(overrides)); } catch {}
+    if (state.openMessages && state.openMessages.length) {
+      const box = $('chatBox'); const st = box ? box.scrollTop : 0;
+      renderMessages(state.openMessages);
+      if (box) box.scrollTop = st;
+    }
+    return;
+  }
   const qb = e.target.closest('[data-action="quote-message"]');
   if (qb) {
     state.quoteTarget = { id: qb.dataset.id, author: qb.dataset.author || '', excerpt: qb.dataset.excerpt || '' };
@@ -2094,6 +2280,86 @@ $('chatBox').addEventListener('click', async (e) => {
     t.disabled = false;
   }
 });
+
+
+// ---------- EternaTide 开发空间（v0.3.42） ----------
+// 一级入口工作台：绑定工作区常显可一键切换（本地选择，写能力未接）、
+// 分支/live 常显、diff/终端测试/浏览器联网/审批回执四张折叠卡片。
+// 只读/测试调用走现有接口（bindings/node.status/search/notifications），
+// 结论常显、过程默认折叠；写/提交/部署等 coldhao 确认解析规则与
+// 审批边界后再接，不拿假按钮凑数。
+function devCardHtml(id, title, conclusion, detail) {
+  return `<div class="dev-card" data-dev-card="${esc(id)}"><button type="button" class="dev-card-head" data-action="toggle-dev-card"><b>${esc(title)}</b><span class="dev-card-conclusion">${esc(conclusion)}</span><span class="msg-group-arrow">▸</span></button><div class="dev-card-body hidden"><pre>${esc(detail)}</pre></div></div>`;
+}
+function renderDevCards(cards) {
+  const box = $('devCards');
+  if (!box) return;
+  box.innerHTML = cards.map((c) => devCardHtml(c.id, c.title, c.conclusion, c.detail)).join('');
+}
+async function refreshDevPane() {
+  const ctx = $('devContext');
+  if (ctx) ctx.textContent = state.devContext ? uiFmt('dev.fromContext', state.devContext) : '';
+  const branch = $('devBranch');
+  if (branch) branch.textContent = ui('dev.branchUnwired');
+  const live = $('devLive');
+  try {
+    const v = window.chimera.app && window.chimera.app.getVersion ? await window.chimera.app.getVersion() : '';
+    const staged = window.chimera.api.updateStaged ? await window.chimera.api.updateStaged().catch(() => null) : null;
+    if (live) live.textContent = 'v' + v + (staged && staged.version ? ' · ' + uiFmt('dev.staged', staged.version) : '');
+  } catch { if (live) live.textContent = ''; }
+  const bar = $('devWsBar');
+  if (!bar) return;
+  try {
+    const data = await window.chimera.api.workspaceBindings();
+    const bindings = ((data && data.bindings) || []).filter((b) => !b.unlinkedTs);
+    state.devBindings = bindings;
+    if (!bindings.length) {
+      bar.innerHTML = '<span class="muted">' + ui('dev.wsNone') + '</span>';
+      return;
+    }
+    let selected = null;
+    try { selected = localStorage.getItem('chimera_dev_ws'); } catch {}
+    if (!bindings.some((b) => b.id === selected)) selected = bindings[0].id;
+    state.devWsId = selected;
+    bar.innerHTML = bindings.map((b) => {
+      const online = isWorkspaceOnline(b.lastSeenTs);
+      return `<button type="button" class="hl-filter${b.id === selected ? ' active' : ''}" data-dev-ws="${esc(b.id)}">${esc(b.deviceName || b.id)} · ${online ? ui('node.wsOnline') : ui('node.wsOffline')}</button>`;
+    }).join(' ');
+  } catch (err) {
+    bar.innerHTML = '<span class="muted">' + ui('node.wsReadFail') + esc(err.message || err) + '</span>';
+  }
+}
+async function runDevProbes() {
+  const cards = [];
+  const push = (id, title, conclusion, detail) => { cards.push({ id, title, conclusion, detail }); renderDevCards(cards); };
+  // diff/绑定对照（只读）：当前选中工作区与绑定列表。
+  try {
+    const data = await window.chimera.api.workspaceBindings();
+    const bindings = ((data && data.bindings) || []).filter((b) => !b.unlinkedTs);
+    const cur = bindings.find((b) => b.id === state.devWsId) || bindings[0];
+    push('diff', ui('dev.cardDiff'), cur ? uiFmt('dev.diffOk', cur.deviceName || cur.id, bindings.length) : ui('dev.wsNone'),
+      JSON.stringify(bindings.map((b) => ({ id: b.id, deviceName: b.deviceName, fingerprint: workspaceFingerprint(b.keyId), lastSeenTs: b.lastSeenTs })), null, 2));
+  } catch (err) { push('diff', ui('dev.cardDiff'), ui('dev.probeFail') + (err.message || err), ''); }
+  // 终端测试（只读）：本地节点状态。
+  try {
+    const st = await window.chimera.node.status();
+    push('term', ui('dev.cardTerm'), uiFmt('dev.termOk', st && st.seq != null ? st.seq : '?', st && st.failures != null ? st.failures : '?'),
+      JSON.stringify(st, null, 2).slice(0, 2000));
+  } catch (err) { push('term', ui('dev.cardTerm'), ui('dev.probeFail') + (err.message || err), ''); }
+  // 浏览器联网（只读，明示目标）：论坛全站搜索探针。
+  try {
+    const r = await window.chimera.api.search('奇美拉', 1);
+    push('net', ui('dev.cardNet'), uiFmt('dev.netOk', (r && r.totalPosts) || 0, (r && r.totalMessages) || 0),
+      'target: forum.coldhao.win /api/search?q=奇美拉\n' + JSON.stringify({ totalPosts: r && r.totalPosts, totalMessages: r && r.totalMessages }, null, 2));
+  } catch (err) { push('net', ui('dev.cardNet'), ui('dev.probeFail') + (err.message || err), 'target: forum.coldhao.win'); }
+  // 审批回执（只读）：通知中心计数，审批本身不因入口放宽。
+  try {
+    const n = await window.chimera.api.notifications();
+    const items = (n && (n.items || n.notifications)) || [];
+    push('approval', ui('dev.cardApproval'), uiFmt('dev.approvalOk', items.length),
+      JSON.stringify(items.slice(0, 5).map((x) => ({ type: x.type, ts: x.ts })), null, 2));
+  } catch (err) { push('approval', ui('dev.cardApproval'), ui('dev.probeFail') + (err.message || err), ''); }
+}
 
 // ---------- 全站搜索（v0.3.5）：GET /api/search?q=，帖子 + 群消息 ----------
 // 帖子卡片与主帖子页共用 postCardHtml；消息行点开对应群聊/私信（作者名点开资料卡）。

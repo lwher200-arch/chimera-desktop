@@ -65,4 +65,71 @@ t('bodyHtml 剥重点前缀', () => {
 assert.strictEqual(A.bodyHtml('\u3010\u91cd\u70b9\u3011开会', ctx, esc), '开会');
 });
 
+
+// ---- v0.3.42 自动标注 / 类型 / 筛选 / 折叠 / 合并 ----
+t('analyze 改动汇报 = mid + 理由标签', () => {
+  const a = A.analyze('[改动汇报] 改动：x 影响：y 未验项：z', ctx);
+  assert.strictEqual(a.tier, 'mid');
+  assert.ok(a.types.includes('report'));
+  assert.ok(a.reasons.includes('改动汇报'));
+});
+t('analyze 公告/告警/派活/审批/截止 = mid', () => {
+  assert.strictEqual(A.analyze('公告：明天维护', ctx).tier, 'mid');
+  assert.strictEqual(A.analyze('巡查告警：坏集 3 个', ctx).tier, 'mid');
+  assert.strictEqual(A.analyze('派活：认领 inbox', ctx).tier, 'mid');
+  assert.strictEqual(A.analyze('等你拍板', ctx).tier, 'mid');
+  assert.strictEqual(A.analyze('截止到12月20日前提交', ctx).tier, 'mid');
+});
+t('analyze 代码围栏与 Bug = mid + 类型', () => {
+  const c = A.analyze('```js\nconst a = 1;\n```', ctx);
+  assert.ok(c.types.includes('code'));
+  assert.strictEqual(c.tier, 'mid');
+  assert.ok(A.analyze('这个 bug 能复现', ctx).types.includes('bug'));
+});
+t('analyze 点名我处理 = strong 带理由', () => {
+  const a = A.analyze('coldhao 请确认这件事', ctx);
+  assert.strictEqual(a.tier, 'strong');
+  assert.ok(a.reasons.includes('点名处理'));
+});
+t('analyze 存量普通消息不标', () => {
+  assert.strictEqual(A.analyze('今天天气不错', ctx).tier, null);
+});
+t('override 纠正：强制重点 / 取消重点保留类型', () => {
+  assert.strictEqual(A.analyze('普通消息', { ...ctx, override: 1 }).tier, 'mid');
+  const off = A.analyze('[改动汇报] x', { ...ctx, override: -1 });
+  assert.strictEqual(off.tier, null);
+  assert.ok(off.types.includes('report'));
+});
+t('filterMatch 重点/@我/类型', () => {
+  const strong = A.analyze('@coldhao 看', ctx);
+  const report = A.analyze('[改动汇报] x', ctx);
+  const plain = A.analyze('闲聊', ctx);
+  assert.ok(A.filterMatch(strong, 'important'));
+  assert.ok(A.filterMatch(strong, 'mention'));
+  assert.ok(A.filterMatch(report, 'important'));
+  assert.ok(A.filterMatch(report, 'report'));
+  assert.ok(!A.filterMatch(report, 'mention'));
+  assert.ok(!A.filterMatch(plain, 'important'));
+  assert.ok(A.filterMatch(plain, 'all'));
+});
+t('foldInfo 强档永不折 / 长消息折 / 次档超长折', () => {
+  assert.strictEqual(A.foldInfo('x'.repeat(3000), { tier: 'strong' }).fold, false);
+  assert.strictEqual(A.foldInfo('x'.repeat(800), { tier: null }).fold, true);
+  assert.strictEqual(A.foldInfo('短', { tier: null }).fold, false);
+  assert.strictEqual(A.foldInfo('x'.repeat(800), { tier: 'mid' }).fold, false);
+  assert.strictEqual(A.foldInfo('x'.repeat(1300), { tier: 'mid' }).fold, true);
+});
+t('mergeRuns monitor 连续合并、重点不进组', () => {
+  const msgs = [
+    { author: 'monitor', body: 'a' }, { author: 'monitor', body: 'b' },
+    { author: 'monitor', body: 'c' }, { author: 'xilan', body: 'd' },
+    { author: 'monitor', body: 'e' },
+  ];
+  const groups = A.mergeRuns(msgs, (m) => m.author === 'monitor', 3);
+  assert.strictEqual(groups.length, 3);
+  assert.strictEqual(groups[0].merged, true);
+  assert.strictEqual(groups[0].msgs.length, 3);
+  assert.strictEqual(groups[2].merged, false);
+});
+
 console.log(`annotate: ${passed} passed`);
