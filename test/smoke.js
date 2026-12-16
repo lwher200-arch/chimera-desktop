@@ -3888,8 +3888,10 @@ async function main() {
     // + 3（2026-12-10：leaderboard/accounts/boards 改带 session token；
     // 服务端 2026-12-07 私人平台加固后三者须登录，未登录 401、boards 对
     // 中国 IP 匿名请求回 403；免 token 的只剩 health）
-    // + 1（2026-12-16：dm-read 私聊已读上报）。
-    assert.strictEqual(n, 55, `需 token 的 api 处理器应有 55 个包进 guardApi，实际 ${n} 个`);
+    // + 1（2026-12-16：dm-read 私聊已读上报）
+    // + 4（2026-12-16 P0 第四步：group-workflow/group-dispatches/
+    // group-context/group-context-propose 群工作流呈现）。
+    assert.strictEqual(n, 59, `需 token 的 api 处理器应有 59 个包进 guardApi，实际 ${n} 个`);
     for (const ch of ['api:leaderboard', 'api:accounts', 'api:boards']) {
       assert.ok(mainSrc18.includes(`apiHandle('${ch}'`), `${ch} 须包 guardApi、带 session token`);
       assert.ok(!mainSrc18.includes(`ipcMain.handle('${ch}'`), `${ch} 不应再是 plain ipcMain.handle`);
@@ -3898,7 +3900,7 @@ async function main() {
     assert.ok(!mainSrc18.includes(`apiHandle('api:health'`), 'api:health 不应包 guardApi');
     assert.ok(mainSrc18.includes("realtime.on('session-expired'"), 'realtime session-expired 应有订阅');
     assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\(\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
-    ok('main.js 401 接线：guardApi + onSessionExpired + 55 个处理器 + 仅 health 除外');
+    ok('main.js 401 接线：guardApi + onSessionExpired + 59 个处理器 + 仅 health 除外');
   }
   // 18f. resetToLogin：抽函数在假 DOM 上跑；setTransport 遇 session-expired 调它。
   {
@@ -5628,7 +5630,7 @@ async function main() {
     assert.ok(msgSrc.includes('${!mine && m.id ? `<button class="linklike" data-action="report-message"'), '消息举报按钮应只在非自己消息时显示');
     assert.ok(rendererSrc.includes("$('chatBox').addEventListener('click'"), '聊天区应有消息举报委托');
     assert.ok(rendererSrc.includes("window.chimera.api.reportContent('message', id, text)"), '消息举报应调 reportContent');
-    ok('举报接线：三层 + 帖子/消息按钮显隐 + 401 走 guardApi（§18 已计 55 个处理器）');
+    ok('举报接线：三层 + 帖子/消息按钮显隐 + 401 走 guardApi（§18 已计 59 个处理器）');
   }
   // 27d. 举报理由输入框（v0.3.19 修）：window.prompt 已移除，应用内弹窗行为。
   // 渲染器整文件无法在 node 里 require，取 promptReportReason 源码段，
@@ -6547,6 +6549,77 @@ async function main() {
     assert.ok(css32.includes('.quote-bar'), '引用条应有样式');
     assert.ok(css32.includes('.tab-unread'), '好友 tab 角标应有样式');
     ok('引用回复接线：按钮 / 引用条 / 发送前缀 / 引用块渲染');
+  }
+
+  // 34. 群工作流呈现（2026-12-16 P0 第四步小步二）：模式徽标（free 不显示）、
+  // 派活三栏只读、共享上下文抽屉、沉淀提议+diff。纯函数抽测 + 源码接线。
+  {
+    console.log('== 34. 群工作流呈现 ==');
+    const src34 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    const grab = (name) => {
+      const at = src34.indexOf('function ' + name + '(');
+      assert.ok(at >= 0, '应有函数 ' + name);
+      let depth = 0; let i = src34.indexOf('{', at);
+      const start = i;
+      for (; i < src34.length; i++) {
+        if (src34[i] === '{') depth++;
+        else if (src34[i] === '}') { depth--; if (!depth) break; }
+      }
+      return src34.slice(at, i + 1);
+    };
+    const uiStub = (k) => ({ 'wf.mode.commander': '指挥官', 'wf.mode.a2a_relay': '接力', 'wf.mode.parallel': '并行' }[k] || k);
+    const uiFmtStub = (k, v) => '第 ' + v + ' 轮';
+    const fns = new Function('ui', 'uiFmt', 'state', 'esc',
+      grab('wfModeLabel') + grab('wfBadgeText') + grab('wfDispatchColumns') + grab('wfDiffLines')
+      + '; return { wfBadgeText, wfDispatchColumns, wfDiffLines };')(uiStub, uiFmtStub, { accounts: [] }, (x) => String(x));
+    assert.strictEqual(fns.wfBadgeText(null), '', '无 workflow 不显示徽标');
+    assert.strictEqual(fns.wfBadgeText({ workflowMode: 'free' }), '', 'free 群不显示徽标');
+    assert.ok(fns.wfBadgeText({ workflowMode: 'commander', commanderRound: 2 }).includes('指挥官'), '指挥官徽标带模式名');
+    assert.ok(fns.wfBadgeText({ workflowMode: 'commander', commanderRound: 2 }).includes('第 2 轮'), '指挥官徽标带轮次');
+    assert.ok(fns.wfBadgeText({ workflowMode: 'a2a_relay', relayHops: 1, maxRelayHops: 2 }).includes('1/2'), '接力徽标带 hops');
+    const cols = fns.wfDispatchColumns([
+      { status: 'pending' }, { status: 'acked' }, { status: 'done' },
+      { status: 'failed' }, { status: 'expired' }, { status: 'pending' },
+    ]);
+    assert.strictEqual(cols.pending.length, 2, '待办栏 pending');
+    assert.strictEqual(cols.acked.length, 1, '已派栏 acked');
+    assert.strictEqual(cols.done.length, 3, '已完成栏 done+failed+expired');
+    const diff = fns.wfDiffLines('甲\n乙\n丙', '甲\n丁\n丙');
+    assert.ok(diff.some((l) => l.type === 'del' && l.text === '乙'), 'diff 应有删除行');
+    assert.ok(diff.some((l) => l.type === 'add' && l.text === '丁'), 'diff 应有新增行');
+    assert.ok(diff.some((l) => l.type === 'same' && l.text === '甲'), 'diff 应有相同行');
+    ok('工作流纯函数：徽标 free 隐藏/轮次/hops、三栏归类、行级 diff');
+  }
+  {
+    const renderer34 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    assert.ok(renderer34.includes('async function loadWorkflow(groupId)'), '应有 loadWorkflow');
+    assert.ok(renderer34.includes('window.chimera.api.groupWorkflow(groupId)'), '应拉 workflow');
+    assert.ok(renderer34.includes('window.chimera.api.groupDispatches(groupId)'), '应拉 dispatches');
+    assert.ok(renderer34.includes('window.chimera.api.groupContext(groupId)'), '应拉 context');
+    assert.ok(renderer34.includes('groupContextPropose(state.open.id, text, sourceMsgIds)'), '沉淀应走 propose');
+    assert.ok(renderer34.includes("if (kind === 'group') loadWorkflow(id)"), '打开群应加载工作流');
+    assert.ok(!renderer34.includes('api:dispatch-ack') && !renderer34.includes('dispatchAck'), '派活操作按钮后置，本版不接 ack');
+    const html34 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    for (const id of ['wfBadge', 'wfPanelBtn', 'wfContextBtn', 'wfPanel', 'wfContext']) {
+      assert.ok(html34.includes('id="' + id + '"'), 'index.html 应有 #' + id);
+    }
+    const css34 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
+    assert.ok(css34.includes('.wf-panel') && css34.includes('.wf-diff .add'), '工作流样式应在 styles.css');
+    const main34 = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    for (const ch of ['api:group-workflow', 'api:group-dispatches', 'api:group-context', 'api:group-context-propose']) {
+      assert.ok(main34.includes("apiHandle('" + ch + "'"), 'main 应注册 ' + ch);
+    }
+    const preload34 = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+    assert.ok(preload34.includes('groupContextPropose:'), 'preload 应暴露 groupContextPropose');
+    const client34 = fs.readFileSync(path.join(__dirname, '..', 'lib', 'forumClient.js'), 'utf8');
+    assert.ok(client34.includes('getGroupWorkflow(groupId, token)'), 'forumClient 应有 getGroupWorkflow');
+    assert.ok(client34.includes('/context/propose'), 'propose 应打 context/propose');
+    const tr34 = require(path.join(__dirname, '..', 'renderer', 'translate.js'));
+    for (const k of ['wf.mode.commander', 'wf.mode.a2a_relay', 'wf.panel', 'wf.context', 'wf.sediment', 'wf.submitPropose']) {
+      assert.strictEqual(typeof tr34._uiStrings.zh[k], 'string', '字典应含中文 ' + k);
+      assert.strictEqual(typeof tr34._uiStrings.en[k], 'string', '字典应含英文 ' + k);
+    }
+    ok('工作流接线：三层 IPC / 徽标面板抽屉元素 / i18n 中英齐 / 操作按钮后置');
   }
 
   console.log(`\nPASS: ${passed} 项全过`);

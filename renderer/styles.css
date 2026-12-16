@@ -647,3 +647,24 @@ select {
 .mention-picker .mp-item{display:flex;align-items:center;gap:8px;padding:6px 8px;cursor:pointer;font-size:14px;color:var(--text)}
 .mention-picker .mp-item.active,.mention-picker .mp-item:hover{background:var(--surface-2)}
 .mention-picker .mp-item .muted{color:var(--muted)}
+
+/* 群工作流呈现（2026-12-16 P0 第四步）：模式徽标/派活三栏/上下文抽屉。
+   free 群不显示徽标与按钮，真人群不被打扰。 */
+#chatHead .spacer { flex: 1; }
+.wf-badge { font-size: 12px; color: var(--gold, #b8860b); border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; background: var(--surface-2); white-space: nowrap; }
+.wf-badge.hidden, .wf-panel.hidden, .wf-context.hidden { display: none; }
+.wf-panel { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--panel-bg); max-height: 300px; overflow-y: auto; }
+.wf-col h4 { margin: 0 0 8px; font-size: 12px; color: var(--muted); }
+.wf-card { border: 1px solid var(--border); border-radius: var(--r-sm, 8px); padding: 8px 10px; margin-bottom: 8px; font-size: 13px; background: var(--surface-2); }
+.wf-card .wf-inst { white-space: pre-wrap; word-break: break-word; }
+.wf-card .wf-meta { margin-top: 4px; font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
+.wf-status { border: 1px solid var(--border); border-radius: 999px; padding: 0 7px; font-size: 11px; }
+.wf-context { padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--panel-bg); max-height: 420px; overflow-y: auto; font-size: 13px; }
+.wf-ctx-text { white-space: pre-wrap; word-break: break-word; border: 1px solid var(--border); border-radius: var(--r-sm, 8px); padding: 10px; background: var(--surface-2); }
+.wf-ctx-meta { color: var(--muted); font-size: 12px; margin: 6px 0; display: flex; gap: 10px; flex-wrap: wrap; }
+.wf-sediment textarea { width: 100%; box-sizing: border-box; min-height: 90px; }
+.wf-sources { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; font-size: 12px; color: var(--text-2); }
+.wf-sources label { display: flex; gap: 6px; align-items: baseline; }
+.wf-diff { white-space: pre-wrap; word-break: break-word; font-family: monospace; font-size: 12px; border: 1px solid var(--border); border-radius: var(--r-sm, 8px); padding: 8px 10px; max-height: 180px; overflow-y: auto; }
+.wf-diff .del { color: #c0392b; }
+.wf-diff .add { color: #1e8449; }

@@ -104,6 +104,8 @@ const state = {
   unread: {}, // gid -> 未读数（本地维护，unread 事件 / receipt ack 校准）
   dmUnread: {}, // peer -> 私聊未读数（GET /api/dms conversations[].unread，2026-12-16 Kelly 报私聊无提示）
   quoteTarget: null, // 正在引用回复的那条消息 { id, author, excerpt }（2026-12-16 Kelly 要直接回复按钮）
+  workflow: { groupId: null, data: null, dispatches: [], context: null, pendingProposals: [], panelOpen: false, contextOpen: false, loadErr: null }, // 群工作流呈现（2026-12-16 P0 第四步）
+  openMessages: [], // 当前会话最近消息（沉淀来源勾选用）
   pending: [], // { name, base64 } 待发送图片
   nodeStatus: null,
   hasMoreOlder: false, // 顶上“加载更早的消息”是否可点（服务端 has_more）
@@ -1012,6 +1014,9 @@ async function openConv(kind, id) {
     : true;
   syncJoinBanner(kind, member);
   state.quoteTarget = null; syncQuoteBar(); // 引用只属于原会话，切会话即取消
+  state.openMessages = [];
+  if (kind === 'group') loadWorkflow(id).catch(() => {}); // 工作流徽标/面板（free 群零往返不显示）
+  else { state.workflow.data = null; syncWorkflowHead(); }
   $('chatBox').innerHTML = '<div class="muted">' + ui('chat.loading') + '</div>';
   await loadMessages();
   if (kind === 'group') markGroupRead(id);
@@ -1179,6 +1184,182 @@ function syncQuoteBar() {
   }
 }
 
+// ---------- 群工作流呈现（2026-12-16 P0 第四步小步二） ----------
+// 服务端执法、桌面只呈现：群头部模式徽标与轮次（free 不显示，真人群
+// 不被打扰）、派活面板三栏只读+状态徽标（ack/complete 操作按钮后置）、
+// 共享上下文抽屉、沉淀按钮+diff 呈现（旧/新比对、来源消息标注）。
+// 提议式沉淀：提交走 context/propose，未确认不生效，确认限人类。
+function wfModeLabel(mode) {
+  const key = 'wf.mode.' + String(mode || '');
+  const label = ui(key);
+  return label === key ? String(mode || '') : label;
+}
+function wfBadgeText(workflow) {
+  if (!workflow || !workflow.workflowMode || workflow.workflowMode === 'free') return '';
+  let text = wfModeLabel(workflow.workflowMode);
+  if (workflow.workflowMode === 'commander' && workflow.commanderRound) {
+    text += ' · ' + uiFmt('wf.round', workflow.commanderRound);
+  }
+  if (workflow.workflowMode === 'a2a_relay' && workflow.maxRelayHops != null) {
+    text += ' · ' + (workflow.relayHops || 0) + '/' + workflow.maxRelayHops;
+  }
+  return text;
+}
+// 派活三栏归类：待办 pending / 已派 acked / 已完成 done+failed+expired。
+function wfDispatchColumns(dispatches) {
+  const cols = { pending: [], acked: [], done: [] };
+  for (const d of dispatches || []) {
+    if (d && d.status === 'pending') cols.pending.push(d);
+    else if (d && d.status === 'acked') cols.acked.push(d);
+    else if (d) cols.done.push(d);
+  }
+  return cols;
+}
+function wfAccountName(id) {
+  const a = (state.accounts || []).find((x) => x && (x.id === id || x.name === id));
+  return a ? a.name : String(id || '?');
+}
+// 行级 diff（LCS）：旧版 -> 新版，输出 [{type:'same'|'del'|'add', text}]。
+// 上下文上限 8000 字，行数有限，O(n*m) 足够；超大时退化为整块替换。
+function wfDiffLines(oldText, newText) {
+  const a = String(oldText || '').split('\n');
+  const b = String(newText || '').split('\n');
+  if (a.length * b.length > 40000) {
+    return a.filter((x) => x).map((text) => ({ type: 'del', text }))
+      .concat(b.filter((x) => x).map((text) => ({ type: 'add', text })));
+  }
+  const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const out = [];
+  let i = 0; let j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { out.push({ type: 'same', text: a[i] }); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { out.push({ type: 'del', text: a[i] }); i++; }
+    else { out.push({ type: 'add', text: b[j] }); j++; }
+  }
+  while (i < a.length) { out.push({ type: 'del', text: a[i] }); i++; }
+  while (j < b.length) { out.push({ type: 'add', text: b[j] }); j++; }
+  return out;
+}
+function wfDiffHtml(oldText, newText) {
+  const lines = wfDiffLines(oldText, newText).filter((l) => l.type !== 'same' || l.text);
+  if (!lines.some((l) => l.type !== 'same')) return '<div class="muted">' + esc(ui('wf.diffNone')) + '</div>';
+  return lines.map((l) => {
+    const sign = l.type === 'del' ? '- ' : l.type === 'add' ? '+ ' : '  ';
+    const cls = l.type === 'same' ? '' : ' class="' + l.type + '"';
+    return '<div' + cls + '>' + esc(sign + l.text) + '</div>';
+  }).join('');
+}
+function syncWorkflowHead() {
+  const badge = $('wfBadge'); const panelBtn = $('wfPanelBtn'); const ctxBtn = $('wfContextBtn');
+  if (!badge || !panelBtn || !ctxBtn) return;
+  const wf = state.workflow;
+  const isGroup = !!(state.open && state.open.kind === 'group');
+  const text = isGroup ? wfBadgeText(wf.data) : '';
+  badge.textContent = text;
+  badge.classList.toggle('hidden', !text);
+  // 派活/上下文入口只在非 free 群出现；free 群呈现与此前完全一致。
+  const show = isGroup && !!text;
+  panelBtn.classList.toggle('hidden', !show);
+  ctxBtn.classList.toggle('hidden', !show);
+  panelBtn.textContent = ui('wf.panel');
+  ctxBtn.textContent = ui('wf.context');
+  if (!show) { $('wfPanel').classList.add('hidden'); $('wfContext').classList.add('hidden'); wf.panelOpen = false; wf.contextOpen = false; }
+}
+async function loadWorkflow(groupId) {
+  const wf = state.workflow;
+  wf.groupId = groupId; wf.data = null; wf.dispatches = []; wf.context = null;
+  wf.pendingProposals = []; wf.panelOpen = false; wf.contextOpen = false;
+  // 先用群列表自带的 workflow 摘要画徽标（零往返），再拉全量校准。
+  const g = (state.groups || []).find((x) => x.id === groupId);
+  if (g && g.workflow) wf.data = g.workflow;
+  syncWorkflowHead();
+  if (!wf.data || wf.data.workflowMode === 'free') return;
+  try {
+    const [w, d, c] = await Promise.all([
+      window.chimera.api.groupWorkflow(groupId),
+      window.chimera.api.groupDispatches(groupId),
+      window.chimera.api.groupContext(groupId),
+    ]);
+    if (state.open?.kind !== 'group' || state.open.id !== groupId) return; // 已切走
+    wf.data = (w && w.workflow) || wf.data;
+    wf.dispatches = (d && d.dispatches) || [];
+    wf.context = (c && c.context) || null;
+    wf.pendingProposals = (c && c.pendingProposals) || [];
+  } catch (err) {
+    wf.loadErr = errText(err);
+  }
+  syncWorkflowHead();
+  if (wf.panelOpen) renderWorkflowPanel();
+  if (wf.contextOpen) renderWorkflowContext();
+}
+function wfCardHtml(d) {
+  const statusKey = 'wf.status.' + String(d.status || '');
+  const statusLabel = ui(statusKey) === statusKey ? String(d.status || '') : ui(statusKey);
+  return '<div class="wf-card"><div class="wf-inst">' + esc(d.instruction || '') + '</div>'
+    + '<div class="wf-meta"><span class="wf-status">' + esc(statusLabel) + '</span>'
+    + '<span>' + esc(wfAccountName(d.fromId)) + ' → ' + esc(wfAccountName(d.toId)) + '</span>'
+    + (d.round ? '<span>' + esc(uiFmt('wf.round', d.round)) + '</span>' : '')
+    + (d.resultMsgId ? '<span>' + esc(d.resultMsgId) + '</span>' : '')
+    + '</div></div>';
+}
+function renderWorkflowPanel() {
+  const box = $('wfPanel');
+  if (!box) return;
+  const cols = wfDispatchColumns(state.workflow.dispatches);
+  const col = (titleKey, list) => '<div class="wf-col"><h4>' + esc(ui(titleKey)) + ' (' + list.length + ')</h4>'
+    + (list.map(wfCardHtml).join('') || '<div class="muted small">' + esc(ui('wf.emptyCol')) + '</div>') + '</div>';
+  box.innerHTML = col('wf.colPending', cols.pending) + col('wf.colAcked', cols.acked) + col('wf.colDone', cols.done);
+}
+function renderWorkflowContext() {
+  const box = $('wfContext');
+  if (!box) return;
+  const wf = state.workflow;
+  const ctx = wf.context || { text: '', version: 0, sourceMsgIds: [] };
+  const recent = (state.openMessages || []).slice(-10);
+  const sources = recent.map((m) => '<label><input type="checkbox" class="wf-src" value="' + esc(m.id || '') + '">'
+    + '<span>' + esc(m.author || m.from || '?') + ': ' + esc(quoteExcerpt(m.body || '')) + '</span></label>').join('');
+  box.innerHTML =
+    '<div class="wf-ctx-meta"><span>' + esc(uiFmt('wf.ctxVersion', ctx.version || 0)) + '</span>'
+    + (ctx.updatedBy ? '<span>' + esc(wfAccountName(ctx.updatedBy)) + '</span>' : '')
+    + (wf.pendingProposals.length ? '<span>' + esc(uiFmt('wf.ctxPending', wf.pendingProposals.length)) + '</span>' : '')
+    + ((ctx.sourceMsgIds || []).length ? '<span>' + esc((ctx.sourceMsgIds || []).join(', ')) + '</span>' : '')
+    + '</div>'
+    + '<div class="wf-ctx-text">' + esc(ctx.text || ui('wf.ctxEmpty')) + '</div>'
+    + '<div class="wf-sediment"><h4>' + esc(ui('wf.sediment')) + '</h4>'
+    + '<p class="muted small">' + esc(ui('wf.sedimentHint')) + '</p>'
+    + '<textarea id="wfSedimentText">' + esc(ctx.text || '') + '</textarea>'
+    + '<div class="wf-sources"><b>' + esc(ui('wf.sources')) + '</b>' + sources + '</div>'
+    + '<b>' + esc(ui('wf.diffTitle')) + '</b><div class="wf-diff" id="wfDiff"></div>'
+    + '<div class="form-row"><button class="btn primary" id="wfProposeBtn" type="button">' + esc(ui('wf.submitPropose')) + '</button>'
+    + '<span class="muted small" id="wfProposeMsg"></span></div></div>';
+  const ta = $('wfSedimentText');
+  const paintDiff = () => { $('wfDiff').innerHTML = wfDiffHtml(ctx.text || '', ta.value); };
+  ta.addEventListener('input', paintDiff);
+  paintDiff();
+  $('wfProposeBtn').addEventListener('click', async () => {
+    const msg = $('wfProposeMsg');
+    const text = ta.value;
+    if (text.length > 8000) { msg.textContent = uiFmt('wf.tooLong', text.length); return; }
+    const sourceMsgIds = Array.from(box.querySelectorAll('.wf-src:checked')).map((el) => el.value).filter(Boolean);
+    try {
+      await window.chimera.api.groupContextPropose(state.open.id, text, sourceMsgIds);
+      msg.textContent = ui('wf.proposeOk');
+      await loadWorkflow(state.open.id);
+      state.workflow.contextOpen = true;
+      $('wfContext').classList.remove('hidden');
+      renderWorkflowContext();
+      $('wfProposeMsg').textContent = ui('wf.proposeOk');
+    } catch (err) {
+      msg.textContent = ui('wf.proposeFail') + errText(err);
+    }
+  });
+}
+
 function messageHtml(m) {
   const atts = (m.attachments || []).map((a) =>
     `<a href="${esc(a.url)}" target="_blank"><img class="thumb" src="${esc(a.url)}" alt="${ui('chat.imgAlt')}"></a>`).join('');
@@ -1204,6 +1385,7 @@ function renderMessages(msgs) {
   if (msgs.length > MAX_RENDERED) state.hasMoreOlder = true;
   box.innerHTML = list.map((m) => messageHtml(m)).join('') || '<div class="chat-empty" data-empty="1"><img src="assets/brand.png" alt="' + ui('brand.name') + '"><b>' + ui('chat.noMsg') + '</b><span>' + ui('chat.noMsgSub') + '</span></div>';
   state.renderedIds = new Set(list.map((m) => m.id).filter(Boolean));
+  state.openMessages = list.slice();
   box.scrollTop = box.scrollHeight;
   if (list.length) state.lastTs = list[list.length - 1].ts;
   // 未加入的群没有发消息的入口：空态文案改成加入提示，免得误导。
@@ -1229,6 +1411,8 @@ function appendMessages(msgs) {
     if (id && state.renderedIds.has(id)) continue;
     if (id) state.renderedIds.add(id);
     box.insertAdjacentHTML('beforeend', messageHtml(m));
+    state.openMessages.push(m);
+    if (state.openMessages.length > MAX_RENDERED) state.openMessages.splice(0, state.openMessages.length - MAX_RENDERED);
     if (m.ts) state.lastTs = m.ts; // 消息按时间正序，最后一条即最新水位
     added = true;
   }
@@ -1809,6 +1993,18 @@ async function handleMessageAppeal(btn) {
 }
 
 $('chatQuoteCancel').addEventListener('click', () => { state.quoteTarget = null; syncQuoteBar(); });
+$('wfPanelBtn').addEventListener('click', () => {
+  const wf = state.workflow;
+  wf.panelOpen = !wf.panelOpen;
+  $('wfPanel').classList.toggle('hidden', !wf.panelOpen);
+  if (wf.panelOpen) renderWorkflowPanel();
+});
+$('wfContextBtn').addEventListener('click', () => {
+  const wf = state.workflow;
+  wf.contextOpen = !wf.contextOpen;
+  $('wfContext').classList.toggle('hidden', !wf.contextOpen);
+  if (wf.contextOpen) renderWorkflowContext();
+});
 
 $('chatBox').addEventListener('click', async (e) => {
   const qb = e.target.closest('[data-action="quote-message"]');
@@ -3394,6 +3590,9 @@ function syncChrome() {
   if (!$('pane-notif').classList.contains('hidden')) renderNotifList(); // 通知列表跟随语言：只重画，不重拉
   if (!$('pane-settings').classList.contains('hidden')) renderSettings(); // 设置页跟随语言：只重画，不重拉
   renderOutboxLine(); // 发件箱状态行跟随语言：只重画，不重拉
+  syncWorkflowHead(); // 工作流徽标/按钮跟随语言
+  if (state.workflow.panelOpen) renderWorkflowPanel();
+  if (state.workflow.contextOpen) renderWorkflowContext();
   refreshNodePanel(); // (P2) 节点面板也跟语言走一次（面板文案/状态同步重画）
 }
 

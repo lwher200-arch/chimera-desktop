@@ -20,6 +20,12 @@ contextBridge.exposeInMainWorld('chimera', {
     groupMessages: (groupId, opts) => ipcRenderer.invoke('api:group-messages', { groupId, ...(opts || {}) }),
     sendGroupMessage: (groupId, body, attachments) =>
       ipcRenderer.invoke('api:send-group-message', { groupId, body, attachments }),
+    // 群工作流呈现（2026-12-16 P0 第四步）：徽标/派活只读/上下文/沉淀提议。
+    groupWorkflow: (groupId) => ipcRenderer.invoke('api:group-workflow', { groupId }),
+    groupDispatches: (groupId, status) => ipcRenderer.invoke('api:group-dispatches', { groupId, status }),
+    groupContext: (groupId) => ipcRenderer.invoke('api:group-context', { groupId }),
+    groupContextPropose: (groupId, text, sourceMsgIds) =>
+      ipcRenderer.invoke('api:group-context-propose', { groupId, text, sourceMsgIds }),
     dms: () => ipcRenderer.invoke('api:dms'),
     dmRead: (peer) => ipcRenderer.invoke('api:dm-read', { peer }),
     dmHistory: (peer, opts) => ipcRenderer.invoke('api:dm-history', { peer, ...(opts || {}) }),

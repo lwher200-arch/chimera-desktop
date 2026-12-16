@@ -411,6 +411,13 @@ function registerIpc() {
       () => client.sendGroupMessage(groupId, sessionToken(), body, attachments || [])));
   apiHandle('api:read', (_e, { groupId, seq }) =>
     client.markGroupRead(sessionToken(), groupId, seq));
+  // 群工作流呈现（2026-12-16 P0 第四步）：模式徽标/派活三栏只读/
+  // 共享上下文抽屉/沉淀提议。dispatch 操作按钮后置，本版不接 ack 等。
+  apiHandle('api:group-workflow', (_e, { groupId }) => client.getGroupWorkflow(groupId, sessionToken()));
+  apiHandle('api:group-dispatches', (_e, { groupId, status }) => client.getGroupDispatches(groupId, sessionToken(), status || null));
+  apiHandle('api:group-context', (_e, { groupId }) => client.getGroupContext(groupId, sessionToken()));
+  apiHandle('api:group-context-propose', (_e, { groupId, text, sourceMsgIds }) =>
+    client.proposeGroupContext(groupId, sessionToken(), { text, sourceMsgIds: sourceMsgIds || [] }));
   apiHandle('api:dms', () => client.getDms(sessionToken()));
   apiHandle('api:dm-read', (_e, { peer }) => client.markDmRead(peer, sessionToken()));
   apiHandle('api:dm-history', (_e, { peer, since, limit, before_id }) =>
