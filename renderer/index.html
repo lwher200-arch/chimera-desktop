@@ -300,11 +300,35 @@
                     </div>
                   </div>
                 </div>
-                <div class="dev-tool-head"><b data-i18n="dev.toolGit">③ git status / diff</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span>
+                <div class="dev-tool-head"><b data-i18n="dev.toolAi">⑦ AI 改码入口</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span></div>
+                <p class="muted small" data-i18n="dev.aiNote">经论坛 dispatch 派给群内 AI（commander 群）：发送前明示完整内容并确认；AI 回执后在此看结果，补丁落盘走 A 档确认。AI 是否响应取决于对方在线状态。</p>
+                <div class="dev-tool-row">
+                  <select id="devAiGroup" class="dev-input"></select>
+                  <input id="devAiName" class="dev-input" value="xilan" spellcheck="false">
+                  <button id="devAiGroupsBtn" class="btn ghost" data-i18n="dev.aiLoadGroups">载入群</button>
+                </div>
+                <textarea id="devAiInstruction" class="dev-editor" data-i18n-ph="dev.aiPh" placeholder="要 AI 改什么？例：把 src/hello.js 的输出改成 hello v3"></textarea>
+                <div class="dev-tool-row">
+                  <label class="muted small"><input type="checkbox" id="devAiContext"> <span data-i18n="dev.aiContext">附当前打开文件内容</span></label>
+                  <button id="devAiSend" class="btn" data-i18n="dev.aiSend">派给 AI（先确认）</button>
+                  <button id="devAiPoll" class="btn ghost" data-i18n="dev.aiPoll">查回执</button>
+                  <span id="devAiMsg" class="muted small"></span>
+                </div>
+                <pre id="devAiOut" class="dev-out"></pre>
+                <div class="dev-tool-row">
+                  <button id="devAiApply" class="btn primary hidden" data-i18n="dev.aiApply">应用补丁（弹确认看 diff）</button>
+                </div>
+                <div class="dev-tool-head"><b data-i18n="dev.toolGit">③ git status / diff / 提交</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>
                   <button id="devGitBtn" class="btn ghost" data-i18n="dev.gitRefresh">刷新 status + diff</button>
-                  <button id="devCommitBtn" class="btn ghost" disabled data-i18n="dev.commitBlocked">提交（需 coldhao 批准，本版不执行）</button>
                 </div>
                 <pre id="devGitOut" class="dev-out"></pre>
+                <div id="devCommitFiles" class="dev-tree"></div>
+                <div class="dev-tool-row">
+                  <input id="devCommitMsg" class="dev-input dev-cmd" data-i18n-ph="dev.commitPh" placeholder="提交信息">
+                  <button id="devCommitBtn" class="btn" data-i18n="dev.commit">提交勾选文件（弹确认）</button>
+                  <span id="devCommitResult" class="muted small"></span>
+                </div>
+                <p class="muted small" data-i18n="dev.commitNote">只提交勾选文件，未勾选不进提交；只提交不推送，推送仍拦截需单独批准。</p>
                 <div class="dev-tool-head"><b data-i18n="dev.toolTerm">④ 终端 / ⑤ 测试·构建</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span></div>
                 <p class="muted small" data-i18n="dev.termNote">等效通道：非交互 shell 捕获输出（非 PTY），工作目录为绑定项目根，超时 120 秒。</p>
                 <div class="dev-tool-row">
@@ -314,6 +338,17 @@
                   <button class="btn ghost" data-dev-quick="git status --short">git status</button>
                 </div>
                 <pre id="devCmdOut" class="dev-out"></pre>
+                <div class="dev-tool-head"><b data-i18n="dev.toolPty">⑧ 真 PTY 终端</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>
+                  <button id="devPtyStart" class="btn ghost" data-i18n="dev.ptyStart">启动 PTY（弹确认）</button>
+                  <button id="devPtyKill" class="btn ghost" data-i18n="dev.ptyKill">结束</button>
+                </div>
+                <p class="muted small" data-i18n="dev.ptyNote">真 PTY（python pty 桥）：启动前强确认；会话内命令不再逐条确认，高危拦截不作用于会话内，输入行记调用日志。Windows 不支持，明示回退等效通道。</p>
+                <pre id="devPtyOut" class="dev-out dev-pty" tabindex="0"></pre>
+                <div class="dev-tool-row">
+                  <input id="devPtyInput" class="dev-input dev-cmd" spellcheck="false" placeholder="PTY 输入，回车发送">
+                  <button id="devPtySend" class="btn ghost" data-i18n="dev.ptySend">发送</button>
+                  <span id="devPtyMsg" class="muted small"></span>
+                </div>
                 <div class="dev-tool-head"><b data-i18n="dev.toolLog">⑥ 调用记录</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span>
                   <button id="devLogBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button>
                 </div>

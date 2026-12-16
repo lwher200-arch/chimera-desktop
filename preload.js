@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('chimera', {
     // 审批与收据 + 链/中继 live（v0.3.45，只读）。
     inboxStatus: () => ipcRenderer.invoke('api:inbox-status'),
     dispatchAnchorStatus: () => ipcRenderer.invoke('api:dispatch-anchor-status'),
+    createDispatch: (groupId, toName, instruction) =>
+      ipcRenderer.invoke('api:create-dispatch', { groupId, toName, instruction }),
     etLive: () => ipcRenderer.invoke('et:live'),
     leaderboard: (limit) => ipcRenderer.invoke('api:leaderboard', limit),
     me: () => ipcRenderer.invoke('api:me'),
@@ -120,6 +122,13 @@ contextBridge.exposeInMainWorld('chimera', {
     gitDiff: (rel) => ipcRenderer.invoke('dev:git-diff', { rel }),
     run: (command) => ipcRenderer.invoke('dev:run', { command }),
     callLog: (limit) => ipcRenderer.invoke('dev:call-log', { limit }),
+    gitCommit: (files, message) => ipcRenderer.invoke('dev:git-commit', { files, message }),
+    ptyStart: (rows, cols) => ipcRenderer.invoke('dev:pty-start', { rows, cols }),
+    ptyInput: (data) => ipcRenderer.invoke('dev:pty-input', { data }),
+    ptyResize: (rows, cols) => ipcRenderer.invoke('dev:pty-resize', { rows, cols }),
+    ptyKill: () => ipcRenderer.invoke('dev:pty-kill'),
+    onPtyData: (fn) => ipcRenderer.on('dev:pty-data', (_e, data) => fn(data)),
+    onPtyExit: (fn) => ipcRenderer.on('dev:pty-exit', (_e, payload) => fn(payload)),
   },
   // macOS 原生菜单跟语言（v0.3.17 修复轮）：启动与切换语言后通知主进程
   // 重建菜单；Linux/Windows 上主进程直接忽略，不出菜单栏。

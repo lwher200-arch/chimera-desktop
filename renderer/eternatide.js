@@ -179,7 +179,37 @@ function summarizeRelay(relay) {
   return out;
 }
 
+// AI 改码回复解析（v0.3.46）：约定格式 FILE: 相对路径 后跟
+// 代码块（全文件内容）。解析不到回 null，界面明示不猜。
+function parseAiPatch(text) {
+  var s = String(text || '');
+  var m = s.match(/FILE:\s*(\S[^\n]*)\n```[^\n]*\n([\s\S]*?)\n```/);
+  if (!m) return null;
+  var file = m[1].trim();
+  if (!file || file.indexOf('..') >= 0 || file.charAt(0) === '/') return null;
+  return { file: file, content: m[2] + '\n' };
+}
+
+// 暂存横幅状态（负向项）：无暂存/暂存==当前版不弹；有新版
+// 才弹且文案含重启生效（界面用 et.stagedBanner）。
+function stagedBannerState(stagedVersion, currentVersion) {
+  if (!stagedVersion) return { show: false, reason: 'none' };
+  if (stagedVersion === currentVersion) return { show: false, reason: 'same' };
+  return { show: true, stagedVersion: stagedVersion, currentVersion: currentVersion };
+}
+// 检查更新结果映射（负向项）：失败/下载失败不误报为已最新
+// 或已暂存；只有 staged 状态才提示重启换版。
+function updateCheckState(r) {
+  if (!r) return { kind: 'failed', error: 'empty' };
+  if (r.status === 'staged') return { kind: 'staged', version: r.version };
+  if (r.status === 'up-to-date') return { kind: 'up-to-date', version: r.version || r.currentVersion };
+  return { kind: 'failed', error: r.error || r.status || 'unknown' };
+}
+
 var api = {
+  stagedBannerState: stagedBannerState,
+  updateCheckState: updateCheckState,
+  parseAiPatch: parseAiPatch,
   summarizeChain: summarizeChain,
   summarizeApproval: summarizeApproval,
   summarizeRelay: summarizeRelay,
