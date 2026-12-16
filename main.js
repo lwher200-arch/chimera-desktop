@@ -97,6 +97,26 @@ function sessionToken() {
   return decToken(s.encToken);
 }
 
+// 改密/解绑 token 轮换（论坛 P2）：服务端响应带新 token 时替换本地
+// 存储（旧 token 即刻失效，不替换当前设备下一次请求就 401）；
+// 实时流同步换 token，下一次重连用新值。响应 token 不回渲染进程。
+function adoptRotatedToken(data) {
+  if (!data || typeof data.token !== 'string' || !data.token) return data;
+  const rotated = data.token;
+  store.update((s) => {
+    if (s.session) {
+      s.session = {
+        ...s.session,
+        encToken: encToken(rotated),
+        expiresAt: Date.now() + 7 * 24 * 3600 * 1000,
+      };
+    }
+  });
+  if (realtime) realtime.setToken(rotated);
+  const { token: _dropped, ...rest } = data;
+  return rest;
+}
+
 // 错误码（v0.3.13）：IPC 只透传 message，code 嵌在消息里供渲染层翻译；
 // 格式 ERR_CODE 或 ERR_CODE: 细节。未知错误不走这里，原样抛。
 function codedError(code, detail) {
@@ -467,8 +487,8 @@ function registerIpc() {
   apiHandle('api:get-report', (_e, { reportId }) => client.getReport(sessionToken(), reportId));
   // v0.3.20：改密码（设置页写操作；lib/forumClient 已有 changePassword，
   // 这里只补 IPC + 界面接线；密码本身只过内存，不落盘）。
-  apiHandle('api:change-password', (_e, { currentPassword, newPassword }) =>
-    client.changePassword(sessionToken(), currentPassword, newPassword));
+  apiHandle('api:change-password', async (_e, { currentPassword, newPassword }) =>
+    adoptRotatedToken(await client.changePassword(sessionToken(), currentPassword, newPassword)));
   // v0.3.5：全站搜索 / 关注 / 关注动态 / 改自己资料。
   apiHandle('api:search', (_e, { q, limit }) => client.search(sessionToken(), q, limit || 20));
   apiHandle('api:follow', (_e, { name }) => client.getFollow(sessionToken(), name));
@@ -689,7 +709,7 @@ function registerIpc() {
   apiHandle('api:workspace-unlink', async (_e, { id } = {}) => {
     const data = await client.unlinkWorkspaceBinding(sessionToken(), id);
     if (id && workspaceActiveBindingId === id) stopWorkspaceSeenTimer();
-    return data;
+    return adoptRotatedToken(data);
   });
   // api:workspace-seen：手动打一次 lastSeen（定时器在主进程另跑）。
   apiHandle('api:workspace-seen', (_e, { id } = {}) =>

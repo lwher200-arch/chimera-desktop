@@ -6417,6 +6417,77 @@ async function main() {
     ok('占位接线：DOM/CSS/tab 切换/openConv 对齐/未读守卫');
   }
 
+  // 32. WS/SSE 一次性票据 + 改密 token 轮换（论坛 P1/P2 桌面适配）。
+  console.log('== 32. stream ticket + token rotation ==');
+  {
+    const { fetchStreamTicket } = require('../lib/streamTicket');
+    const seen = [];
+    const srv = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      seen.push({ method: req.method, path: u.pathname, auth: req.headers.authorization || null, ticket: u.searchParams.get('ticket'), token: u.searchParams.get('token') });
+      if (u.pathname === '/api/stream-ticket') {
+        if (req.headers.authorization === 'Bearer good-token') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, ticket: 'ticket-abc', expiresInMs: 60000 }));
+        } else { res.writeHead(401, { 'Content-Type': 'application/json' }); res.end('{"ok":false}'); }
+        return;
+      }
+      if (u.pathname === '/api/stream') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.end('event: hello\ndata: {"seq":1}\n\n');
+        return;
+      }
+      res.writeHead(404); res.end();
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const base32 = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      assert.strictEqual(await fetchStreamTicket(base32, 'good-token'), 'ticket-abc', '换票应回 ticket');
+      assert.strictEqual(await fetchStreamTicket(base32, 'bad-token'), null, '换票 401 应回 null 走回退');
+      assert.strictEqual(await fetchStreamTicket(base32, null), null, '匿名不换票');
+      ok('streamTicket：换票成功/401 回退/匿名跳过');
+      // SSE 带 token 建连：先换票，/api/stream 只带 ticket 不带 token。
+      seen.length = 0;
+      const sse32 = new SseClient(base32, { token: 'good-token' });
+      await new Promise((resolve, reject) => {
+        sse32.on('connect', resolve);
+        sse32.on('disconnect', reject);
+        sse32.start();
+        setTimeout(() => reject(new Error('SSE ticket 建连超时')), 5000);
+      });
+      sse32.stop();
+      const streamReq = seen.find((r) => r.path === '/api/stream');
+      assert.ok(seen.some((r) => r.path === '/api/stream-ticket' && r.method === 'POST' && r.auth === 'Bearer good-token'), 'SSE 建连前应 POST 换票');
+      assert.strictEqual(streamReq.ticket, 'ticket-abc', 'SSE 应带 ?ticket=');
+      assert.strictEqual(streamReq.token, null, 'SSE 不应再带长期 token');
+      ok('SseClient：换票后以 ?ticket= 建连，不带 token');
+      // SSE 换票失败（bad token）：回退兼容期 ?token=。
+      seen.length = 0;
+      const sse32b = new SseClient(base32, { token: 'bad-token' });
+      await new Promise((resolve, reject) => {
+        sse32b.on('connect', resolve);
+        sse32b.on('disconnect', reject);
+        sse32b.start();
+        setTimeout(() => reject(new Error('SSE 回退建连超时')), 5000);
+      });
+      sse32b.stop();
+      const streamReqB = seen.find((r) => r.path === '/api/stream');
+      assert.strictEqual(streamReqB.ticket, null, '换票失败不应带 ticket');
+      assert.strictEqual(streamReqB.token, 'bad-token', '换票失败应回退 ?token=');
+      ok('SseClient：换票失败回退兼容期 ?token=');
+    } finally { srv.close(); }
+    // WS 与改密轮换接线（源码级，与既有口径一致）。
+    const wsSrc32 = fs.readFileSync(path.join(__dirname, '..', 'lib', 'wsClient.js'), 'utf8');
+    assert.ok(wsSrc32.includes('fetchStreamTicket(ticketBase, this.token)'), 'WS 建连前应换票');
+    assert.ok(wsSrc32.includes("url.searchParams.set('ticket', ticket)"), 'WS 应带 ?ticket=');
+    assert.ok(wsSrc32.includes("else if (this.token) url.searchParams.set('token', this.token)"), 'WS 换票失败应回退 ?token=');
+    const mainSrc32 = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    assert.ok(mainSrc32.includes('adoptRotatedToken(await client.changePassword(sessionToken(), currentPassword, newPassword))'), '改密响应应走 token 轮换替换');
+    assert.ok(mainSrc32.includes('encToken: encToken(rotated)'), '轮换 token 应加密落盘');
+    assert.ok(mainSrc32.includes('realtime.setToken(rotated)'), '轮换后实时流应换 token');
+    ok('WsClient 换票 + 改密 token 轮换接线');
+  }
+
   console.log(`\nPASS: ${passed} 项全过`);
 }
 
