@@ -2330,6 +2330,7 @@ async function refreshDevPane() {
     bar.innerHTML = '<span class="muted">' + ui('node.wsReadFail') + esc(err.message || err) + '</span>';
   }
   refreshEternaSections();
+  refreshDevTools();
 }
 
 // 总览/漂流节点/链与验证/审批分区（v0.3.43）：只读拉取，失败明示。
@@ -2413,6 +2414,115 @@ async function refreshEternaSections() {
       + (items ? '<p><b>' + esc(uiFmt('et.approvalCount', items.length)) + '</b></p>' : '');
   }
 }
+// 开发工具六件（v0.3.44，A 档）：界面只调 window.chimera.dev，
+// 写/跑命令的确认在主进程弹，取消结果如实显示；调用记录只读。
+let devTreeRel = '.';
+let devEditRel = null;
+async function refreshDevTools() {
+  if (!window.chimera.dev) return;
+  try {
+    const r = await window.chimera.dev.root();
+    const input = $('devRootInput');
+    if (input && r.root) input.value = r.root;
+    const msg = $('devRootMsg');
+    if (msg) msg.textContent = r.error || '';
+    if (r.root) { await devList(devTreeRel); await devGit(); await devLog(); }
+  } catch (err) {
+    const msg = $('devRootMsg');
+    if (msg) msg.textContent = ui('dev.openFail') + (err.message || err);
+  }
+}
+async function devList(rel) {
+  const tree = $('devTree'); if (!tree) return;
+  try {
+    const data = await window.chimera.dev.list(rel);
+    devTreeRel = data.rel;
+    $('devTreePath').textContent = data.root + ' / ' + data.rel;
+    tree.innerHTML = data.entries.map((e) =>
+      `<button type="button" data-dev-entry="${esc(e.rel)}" data-dev-dir="${e.dir ? 1 : 0}">${e.dir ? '▸ ' : ''}${esc(e.name)}${e.skipped ? ' <span class="muted small">(skip)</span>' : ''}</button>`).join('');
+  } catch (err) { tree.innerHTML = '<span class="muted small">' + esc(ui('dev.openFail') + (err.message || err)) + '</span>'; }
+}
+async function devOpen(rel) {
+  try {
+    const f = await window.chimera.dev.read(rel);
+    devEditRel = f.rel;
+    $('devEditPath').textContent = f.rel + ' · ' + f.bytes + ' B · sha256 ' + f.sha256.slice(0, 12);
+    $('devEditor').value = f.content;
+    $('devSaveMsg').textContent = '';
+  } catch (err) { $('devSaveMsg').textContent = ui('dev.openFail') + (err.message || err); }
+}
+async function devGit() {
+  const out = $('devGitOut'); if (!out) return;
+  try {
+    const st = await window.chimera.dev.gitStatus();
+    const d = await window.chimera.dev.gitDiff();
+    const branch = $('devBranch');
+    if (branch) branch.textContent = st.branch || ui('dev.branchUnwired');
+    out.textContent = 'branch: ' + st.branch + '\n' + (st.status || '(clean)') + '\n--- diff ---\n' + (d.diff || '(no diff)');
+  } catch (err) { out.textContent = ui('dev.openFail') + (err.message || err); }
+}
+async function devLog() {
+  const box = $('devCallLog'); if (!box) return;
+  try {
+    const rows = await window.chimera.dev.callLog(50);
+    box.innerHTML = rows.map((r) =>
+      `<div>${esc(r.ts || '')} <b>${esc(r.kind || '')}</b> ${esc(r.rel || r.command || r.query || '')} ${esc(r.decision || '')} ${esc(r.result || '')}${r.code != null ? ' code=' + esc(r.code) : ''}</div>`).join('')
+      || '<span class="muted small">—</span>';
+  } catch (err) { box.textContent = ui('dev.openFail') + (err.message || err); }
+}
+async function devRun(command) {
+  const out = $('devCmdOut'); if (!out) return;
+  out.textContent = '…';
+  try {
+    const r = await window.chimera.dev.run(command);
+    if (r.blocked) out.textContent = uiFmt('dev.runBlocked', r.why);
+    else if (r.cancelled) out.textContent = ui('dev.runCancelled');
+    else out.textContent = '$ ' + r.command + '\n' + (r.stdout || '') + (r.stderr ? '\n[stderr]\n' + r.stderr : '') + '\n[exit ' + r.code + ' · ' + r.ms + 'ms]';
+  } catch (err) { out.textContent = ui('dev.openFail') + (err.message || err); }
+  devLog(); devGit();
+}
+(function wireDevTools() {
+  const pane = $('pane-dev'); if (!pane) return;
+  pane.addEventListener('click', async (e) => {
+    const entry = e.target.closest('[data-dev-entry]');
+    if (entry) {
+      if (entry.dataset.devDir === '1') devList(entry.dataset.devEntry);
+      else devOpen(entry.dataset.devEntry);
+      return;
+    }
+    const quick = e.target.closest('[data-dev-quick]');
+    if (quick) { $('devCmdInput').value = quick.dataset.devQuick; devRun(quick.dataset.devQuick); return; }
+    if (e.target.id === 'devRootSet') {
+      try {
+        const r = await window.chimera.dev.setRoot($('devRootInput').value.trim());
+        $('devRootMsg').textContent = r.root;
+        devTreeRel = '.'; refreshDevTools();
+      } catch (err) { $('devRootMsg').textContent = ui('dev.openFail') + (err.message || err); }
+    } else if (e.target.id === 'devTreeUp') {
+      const parts = devTreeRel.split('/').filter((p) => p && p !== '.');
+      parts.pop(); devList(parts.join('/') || '.');
+    } else if (e.target.id === 'devSearchBtn') {
+      const box = $('devSearchResults');
+      try {
+        const r = await window.chimera.dev.search($('devSearchInput').value);
+        box.innerHTML = r.hits.length
+          ? r.hits.map((h) => `<button type="button" data-dev-entry="${esc(h.rel)}" data-dev-dir="0">${esc(h.rel)}${h.line ? ':' + h.line : ''} (${esc(h.match)})</button>`).join('')
+          : '<span class="muted small">' + ui('dev.noHits') + '</span>';
+      } catch (err) { box.textContent = ui('dev.openFail') + (err.message || err); }
+      devLog();
+    } else if (e.target.id === 'devSaveBtn') {
+      if (!devEditRel) return;
+      try {
+        const r = await window.chimera.dev.write(devEditRel, $('devEditor').value);
+        $('devSaveMsg').textContent = r.cancelled ? ui('dev.saveCancelled') : uiFmt('dev.saved', r.added, r.removed);
+        if (r.written) devOpen(devEditRel);
+      } catch (err) { $('devSaveMsg').textContent = ui('dev.openFail') + (err.message || err); }
+      devLog(); devGit();
+    } else if (e.target.id === 'devGitBtn') { devGit(); devLog(); }
+    else if (e.target.id === 'devRunBtn') { devRun($('devCmdInput').value); }
+    else if (e.target.id === 'devLogBtn') { devLog(); }
+  });
+})();
 async function runDevProbes() {
   const cards = [];
   const push = (id, title, conclusion, detail) => { cards.push({ id, title, conclusion, detail }); renderDevCards(cards); };

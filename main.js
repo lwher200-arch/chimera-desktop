@@ -14,7 +14,7 @@
  * 渲染进程只能走 preload 暴露的 window.chimera，不能直接 require。
  */
 const path = require('path');
-const { app, BrowserWindow, ipcMain, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, dialog } = require('electron');
 const { Store } = require('./lib/store');
 const { ForumClient, ForumApiError } = require('./lib/forumClient');
 const { Outbox, isNetworkError } = require('./lib/outbox');
@@ -24,6 +24,7 @@ const { ServerResolver, PRIMARY_BASE, FALLBACK_BASE } = require('./lib/serverRes
 const { AppUpdater } = require('./lib/appUpdater');
 const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
+const { DevTools, CallLog } = require('./lib/devTools');
 const doRegistry = require('./lib/doRegistry');
 const { applyAppMenu } = require('./lib/appMenu');
 const { _uiStrings } = require('./renderer/translate');
@@ -796,6 +797,43 @@ function registerIpc() {
   // 校验 + 限流在主进程做，summary/context 再由 BugLog 脱敏。
   let bugReportCount = 0;
   let bugReportWindowStart = Date.now();
+  // EternaTide 开发工具（v0.3.44，A 档）：只读自动；写/跑命令每次
+  // 主进程弹确认（不记住选择），取消不落盘/不启动；确认/取消/结果
+  // 进只追加日志 userData/dev-calls.jsonl。本地操作，不走会话守卫。
+  const devTools = new DevTools({
+    getRoot: () => (store.state.dev && store.state.dev.root)
+      || process.env.CHIMERA_DEV_ROOT
+      || require('path').join(os.homedir(), 'workspace', 'chimera-desktop'),
+    log: new CallLog(userDataFile('dev-calls.jsonl')),
+    backupDir: userDataFile('dev-backups'),
+    confirm: async (req) => {
+      const r = await dialog.showMessageBox(win, {
+        type: 'question', title: req.title, message: req.title,
+        detail: req.detail, buttons: ['取消', '确认'], defaultId: 0, cancelId: 0,
+      });
+      return r.response === 1;
+    },
+  });
+  ipcMain.handle('dev:root', () => {
+    try { return { root: devTools.root() }; } catch (e) { return { root: null, error: e.message }; }
+  });
+  ipcMain.handle('dev:set-root', (_e, { root } = {}) => {
+    const fs = require('fs');
+    if (!root || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+      throw new Error('路径不存在或不是目录：' + root);
+    }
+    store.update((s) => { s.dev = { ...(s.dev || {}), root }; });
+    return { root: devTools.root() };
+  });
+  ipcMain.handle('dev:list', (_e, { rel } = {}) => devTools.listDir(rel));
+  ipcMain.handle('dev:read', (_e, { rel } = {}) => devTools.readFile(rel));
+  ipcMain.handle('dev:search', (_e, { query } = {}) => devTools.search(query));
+  ipcMain.handle('dev:write', (_e, { rel, content } = {}) => devTools.writeFile(rel, content));
+  ipcMain.handle('dev:git-status', () => devTools.gitStatus());
+  ipcMain.handle('dev:git-diff', (_e, { rel } = {}) => devTools.gitDiff(rel));
+  ipcMain.handle('dev:run', (_e, { command } = {}) => devTools.runCommand(command));
+  ipcMain.handle('dev:call-log', (_e, { limit } = {}) => devTools.callLog(limit));
+
   ipcMain.handle('bug:report', (_e, payload = {}) => {
     if (!bugLog) return { ok: false, error: 'bug-log-not-ready' };
     const now = Date.now();
