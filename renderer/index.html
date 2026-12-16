@@ -227,13 +227,65 @@
               <div id="etApproval"></div>
             </section>
             <section class="et-section">
-              <h3><span data-i18n="et.devSection">开发</span><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span></h3>
+              <h3><span data-i18n="et.devSection">开发</span><span class="et-badge real" data-i18n="dev.realATier">实接 · A 档确认</span></h3>
               <div class="dev-status-bar">
                 <span class="dev-status-item"><b data-i18n="dev.workspace">工作区</b> <span id="devWsBar"></span></span>
                 <span class="dev-status-item"><b data-i18n="dev.branch">分支</b> <span id="devBranch" class="muted"></span></span>
                 <span class="dev-status-item"><b>live</b> <span id="devLive" class="muted"></span></span>
               </div>
               <div id="devCards"></div>
+              <!-- 开发工具六件（v0.3.44，A 档）：文件树/查看/搜索、编辑保存、
+                   git status/diff、终端、测试/构建、调用记录。只读自动；
+                   写/跑命令每次弹确认不记住；提交/部署拦截明示。 -->
+              <div class="dev-tools">
+                <div class="dev-tool-row">
+                  <b data-i18n="dev.rootLabel">本地项目根</b>
+                  <input id="devRootInput" class="dev-input" spellcheck="false">
+                  <button id="devRootSet" class="btn ghost" data-i18n="dev.rootSet">绑定</button>
+                  <span id="devRootMsg" class="muted small"></span>
+                </div>
+                <p class="muted small" data-i18n="dev.aTier">A 档：只读自动；写文件/跑命令每次弹确认（不记住选择），取消不落盘/不启动；确认/取消/结果进本地调用日志。git 提交/部署/删数据/改权限/联网写本版拦截，需 coldhao 批准。</p>
+                <div class="dev-tool-grid">
+                  <div class="dev-tool-col">
+                    <div class="dev-tool-head"><b data-i18n="dev.toolFiles">① 文件树 / 查看</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span></div>
+                    <div class="dev-tool-row">
+                      <input id="devSearchInput" class="dev-input" data-i18n-ph="dev.searchPh" placeholder="搜索文件名/内容">
+                      <button id="devSearchBtn" class="btn ghost" data-i18n="dev.search">搜索</button>
+                      <button id="devTreeUp" class="btn ghost">↑</button>
+                    </div>
+                    <div id="devTreePath" class="muted small"></div>
+                    <div id="devTree" class="dev-tree"></div>
+                    <div id="devSearchResults" class="dev-tree"></div>
+                  </div>
+                  <div class="dev-tool-col">
+                    <div class="dev-tool-head"><b data-i18n="dev.toolEdit">② 编辑保存</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span></div>
+                    <div id="devEditPath" class="muted small" data-i18n="dev.editNone">未打开文件（点左侧文件）</div>
+                    <textarea id="devEditor" class="dev-editor" spellcheck="false"></textarea>
+                    <div class="dev-tool-row">
+                      <button id="devSaveBtn" class="btn" data-i18n="dev.save">保存（弹确认看 diff）</button>
+                      <span id="devSaveMsg" class="muted small"></span>
+                    </div>
+                  </div>
+                </div>
+                <div class="dev-tool-head"><b data-i18n="dev.toolGit">③ git status / diff</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span>
+                  <button id="devGitBtn" class="btn ghost" data-i18n="dev.gitRefresh">刷新 status + diff</button>
+                  <button id="devCommitBtn" class="btn ghost" disabled data-i18n="dev.commitBlocked">提交（需 coldhao 批准，本版不执行）</button>
+                </div>
+                <pre id="devGitOut" class="dev-out"></pre>
+                <div class="dev-tool-head"><b data-i18n="dev.toolTerm">④ 终端 / ⑤ 测试·构建</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span></div>
+                <p class="muted small" data-i18n="dev.termNote">等效通道：非交互 shell 捕获输出（非 PTY），工作目录为绑定项目根，超时 120 秒。</p>
+                <div class="dev-tool-row">
+                  <input id="devCmdInput" class="dev-input dev-cmd" spellcheck="false" placeholder="npm test">
+                  <button id="devRunBtn" class="btn" data-i18n="dev.run">运行（弹确认）</button>
+                  <button class="btn ghost" data-dev-quick="npm test">npm test</button>
+                  <button class="btn ghost" data-dev-quick="git status --short">git status</button>
+                </div>
+                <pre id="devCmdOut" class="dev-out"></pre>
+                <div class="dev-tool-head"><b data-i18n="dev.toolLog">⑥ 调用记录</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span>
+                  <button id="devLogBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button>
+                </div>
+                <div id="devCallLog" class="dev-log"></div>
+              </div>
             </section>
           </div>
         </div>

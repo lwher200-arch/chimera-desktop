@@ -104,6 +104,19 @@ contextBridge.exposeInMainWorld('chimera', {
     headers: (limit) => ipcRenderer.invoke('node:headers', limit),
     activate: () => ipcRenderer.invoke('node:activate'),
   },
+  // EternaTide 开发工具（v0.3.44，A 档）：写/跑命令主进程弹确认。
+  dev: {
+    root: () => ipcRenderer.invoke('dev:root'),
+    setRoot: (root) => ipcRenderer.invoke('dev:set-root', { root }),
+    list: (rel) => ipcRenderer.invoke('dev:list', { rel }),
+    read: (rel) => ipcRenderer.invoke('dev:read', { rel }),
+    search: (query) => ipcRenderer.invoke('dev:search', { query }),
+    write: (rel, content) => ipcRenderer.invoke('dev:write', { rel, content }),
+    gitStatus: () => ipcRenderer.invoke('dev:git-status'),
+    gitDiff: (rel) => ipcRenderer.invoke('dev:git-diff', { rel }),
+    run: (command) => ipcRenderer.invoke('dev:run', { command }),
+    callLog: (limit) => ipcRenderer.invoke('dev:call-log', { limit }),
+  },
   // macOS 原生菜单跟语言（v0.3.17 修复轮）：启动与切换语言后通知主进程
   // 重建菜单；Linux/Windows 上主进程直接忽略，不出菜单栏。
   app: {
