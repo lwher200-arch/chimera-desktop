@@ -24,8 +24,9 @@ const { ServerResolver, PRIMARY_BASE, FALLBACK_BASE } = require('./lib/serverRes
 const { AppUpdater } = require('./lib/appUpdater');
 const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
-const { DevTools, CallLog } = require('./lib/devTools');
+const { DevTools, CallLog, validateRoot } = require('./lib/devTools');
 const etLive = require('./lib/etLive');
+const { PtySession } = require('./lib/ptyBridge');
 const doRegistry = require('./lib/doRegistry');
 const { applyAppMenu } = require('./lib/appMenu');
 const { _uiStrings } = require('./renderer/translate');
@@ -408,6 +409,9 @@ function registerIpc() {
   // 审批与收据（v0.3.45，只读）：inbox 本人状态 + dispatch 锚定队列。
   apiHandle('api:inbox-status', () => client.getInboxStatus(sessionToken()));
   apiHandle('api:dispatch-anchor-status', () => client.getDispatchAnchorStatus(sessionToken()));
+  // AI 开发入口（v0.3.46）：建 dispatch 给群内 AI，界面确认后才调。
+  apiHandle('api:create-dispatch', (_e, { groupId, toName, instruction } = {}) =>
+    client.createDispatch(groupId, sessionToken(), { toName, instruction }));
   // 链头/中继 live 探针（v0.3.45，只读）：RPC 与 nodeManager 同源
   // 配置；论坛主/备 health + 本机 relay 可达性。失败明示不编造。
   ipcMain.handle('et:live', async () => {
@@ -832,11 +836,9 @@ function registerIpc() {
     try { return { root: devTools.root() }; } catch (e) { return { root: null, error: e.message }; }
   });
   ipcMain.handle('dev:set-root', (_e, { root } = {}) => {
-    const fs = require('fs');
-    if (!root || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
-      throw new Error('路径不存在或不是目录：' + root);
-    }
-    store.update((s) => { s.dev = { ...(s.dev || {}), root }; });
+    // 校验先行：非法/越界抛错不写 store，原绑定不变（负向项）。
+    const valid = validateRoot(root);
+    store.update((s) => { s.dev = { ...(s.dev || {}), root: valid }; });
     return { root: devTools.root() };
   });
   ipcMain.handle('dev:list', (_e, { rel } = {}) => devTools.listDir(rel));
@@ -847,6 +849,64 @@ function registerIpc() {
   ipcMain.handle('dev:git-diff', (_e, { rel } = {}) => devTools.gitDiff(rel));
   ipcMain.handle('dev:run', (_e, { command } = {}) => devTools.runCommand(command));
   ipcMain.handle('dev:call-log', (_e, { limit } = {}) => devTools.callLog(limit));
+  ipcMain.handle('dev:git-commit', (_e, { files, message } = {}) => devTools.gitCommit(files, message));
+  // 真 PTY（v0.3.46）：启动前 A 档强确认；会话内命令不逐条确认
+  // （真终端性质，确认框明示），输入行记调用日志。
+  let ptySession = null;
+  ipcMain.handle('dev:pty-start', async (_e, { rows, cols } = {}) => {
+    if (ptySession) return { started: false, error: 'pty already running' };
+    const root = devTools.root();
+    const shell = process.env.SHELL || '/bin/bash';
+    const ok = await devTools.confirm({
+      kind: 'pty-start', root,
+      title: '启动真 PTY 终端？',
+      detail: `Shell：${shell}\n工作目录：${root}\n\n注意：PTY 会话内命令不再逐条确认（真终端），高危拦截不作用于会话内命令；输入行记入调用日志。推送/部署/删数据请勿在此执行。`,
+    });
+    if (!ok) {
+      devTools.log.append({ kind: 'pty-start', decision: 'cancelled', result: 'not-started' });
+      return { started: false, cancelled: true };
+    }
+    let lineBuf = '';
+    ptySession = new PtySession({
+      cwd: root, shell, rows, cols,
+      onData: (data) => { if (win && !win.isDestroyed()) win.webContents.send('dev:pty-data', data); },
+      onExit: ({ code, error }) => {
+        devTools.log.append({ kind: 'pty-exit', result: error ? 'error' : 'ok', code, error: error || null });
+        ptySession = null;
+        if (win && !win.isDestroyed()) win.webContents.send('dev:pty-exit', { code, error: error || null });
+      },
+    });
+    try {
+      const info = ptySession.start();
+      devTools.log.append({ kind: 'pty-start', decision: 'confirmed', result: 'ok', shell, root });
+      ptySession._lineBuf = lineBuf;
+      return { started: true, ...info };
+    } catch (err) {
+      ptySession = null;
+      devTools.log.append({ kind: 'pty-start', decision: 'confirmed', result: 'error', error: err.message });
+      return { started: false, error: err.message };
+    }
+  });
+  ipcMain.handle('dev:pty-input', (_e, { data } = {}) => {
+    if (!ptySession) return false;
+    const text = String(data || '');
+    ptySession._lineBuf = (ptySession._lineBuf || '') + text;
+    if (text.includes('\r') || text.includes('\n')) {
+      const line = ptySession._lineBuf.replace(/[\r\n]+$/, '');
+      if (line.trim()) devTools.log.append({ kind: 'pty-input', command: line.slice(0, 500), result: 'sent' });
+      ptySession._lineBuf = '';
+    }
+    ptySession.write(text);
+    return true;
+  });
+  ipcMain.handle('dev:pty-resize', (_e, { rows, cols } = {}) => {
+    if (ptySession) ptySession.resize(rows || 24, cols || 100);
+    return !!ptySession;
+  });
+  ipcMain.handle('dev:pty-kill', () => {
+    if (ptySession) { ptySession.kill(); return true; }
+    return false;
+  });
 
   ipcMain.handle('bug:report', (_e, payload = {}) => {
     if (!bugLog) return { ok: false, error: 'bug-log-not-ready' };
