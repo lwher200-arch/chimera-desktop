@@ -1856,7 +1856,9 @@ async function main() {
     const avatarInitialFn = new Function(`${extractFn('avatarInitial')}; return avatarInitial;`)();
     const avatarHtmlFn = new Function('avatarClass', 'avatarInitial', 'esc', `${extractFn('avatarHtml')}; return avatarHtml;`)(avatarClassFn, avatarInitialFn, escFn);
     const fmtTimeFn = new Function(`${extractFn('fmtTime')}; return fmtTime;`)();
-    const messageHtmlFn = new Function('esc', 'state', 'avatarHtml', 'fmtTime', 'ui', `${extractFn('messageHtml')}; return messageHtml;`)(escFn, { me: null }, avatarHtmlFn, fmtTimeFn, tr.ui);
+    const parseQuoteFn = new Function(`${extractFn('parseQuote')}; return parseQuote;`)();
+    const quoteExcerptFn = new Function(`${extractFn('quoteExcerpt')}; return quoteExcerpt;`)();
+    const messageHtmlFn = new Function('esc', 'state', 'avatarHtml', 'fmtTime', 'ui', 'parseQuote', 'quoteExcerpt', `${extractFn('messageHtml')}; return messageHtml;`)(escFn, { me: null }, avatarHtmlFn, fmtTimeFn, tr.ui, parseQuoteFn, quoteExcerptFn);
 
     function makeEl(cls, id, parent) {
       return {
@@ -3018,7 +3020,9 @@ async function main() {
     const avatarInitialFn = new Function(`${extractFn('avatarInitial')}; return avatarInitial;`)();
     const avatarHtmlFn = new Function('avatarClass', 'avatarInitial', 'esc', `${extractFn('avatarHtml')}; return avatarHtml;`)(avatarClassFn, avatarInitialFn, escFn);
     const fmtTimeFn = new Function(`${extractFn('fmtTime')}; return fmtTime;`)();
-    const messageHtmlFn = new Function('esc', 'state', 'avatarHtml', 'fmtTime', 'ui', `${extractFn('messageHtml')}; return messageHtml;`)(escFn, { me: null }, avatarHtmlFn, fmtTimeFn, tr.ui);
+    const parseQuoteFn = new Function(`${extractFn('parseQuote')}; return parseQuote;`)();
+    const quoteExcerptFn = new Function(`${extractFn('quoteExcerpt')}; return quoteExcerpt;`)();
+    const messageHtmlFn = new Function('esc', 'state', 'avatarHtml', 'fmtTime', 'ui', 'parseQuote', 'quoteExcerpt', `${extractFn('messageHtml')}; return messageHtml;`)(escFn, { me: null }, avatarHtmlFn, fmtTimeFn, tr.ui, parseQuoteFn, quoteExcerptFn);
     const msg = { id: 'm1', author: 'alice', ts: new Date().toISOString(), body: 'Hello everyone, this is an English message.' };
     const plain = messageHtmlFn(msg);
     assert.ok(!plain.includes('trbox'), '无翻译模块时消息不应带翻译框');
@@ -3030,40 +3034,28 @@ async function main() {
       assert.ok(withTr.includes('class="trbox"'), '有翻译模块时英文消息应带翻译框');
       assert.ok(withTr.includes('Hello everyone'), '原文仍应在气泡里');
       const zhMsg = { id: 'm2', author: 'bob', ts: new Date().toISOString(), body: '大家好，这是一条中文消息。' };
-      assert.ok(!messageHtmlFn(zhMsg).includes('trbox'), '中文消息对中文用户不应带翻译框');
+      const zhHtml = messageHtmlFn(zhMsg);
+      assert.ok(zhHtml.includes('tr-status') && zhHtml.includes('已是中文，无需翻译'), '中文消息对中文用户应带同语言状态提示而非翻译框');
     } finally { delete globalThis.window; }
-    ok('messageHtml 接翻译：英文带 trbox、中文不带、无模块只留原文');
+    ok('messageHtml 接翻译：英文带 trbox、中文带状态提示、无模块只留原文');
   }
   // 10g. live 板块 / 社区 / 翻译（只读；上游翻译失败时记注不判败）。
   {
-    const boards = await withTimeout(client.getBoards(), 15000, 'GET /api/boards');
-    assert.strictEqual(boards.ok, true, 'GET /api/boards 应回 ok');
-    assert.ok(Array.isArray(boards.boards) && boards.boards.length > 0, '板块列表应非空');
-    const ids = boards.boards.map((b) => b.id);
-    assert.ok(ids.includes('general') && ids.includes('code'), '板块应含 general 与 code');
-    ok(`live GET /api/boards：${boards.boards.length} 个板块`);
-    const comms = await withTimeout(client.getCommunities(), 15000, 'GET /api/communities');
-    assert.strictEqual(comms.ok, true, 'GET /api/communities 应回 ok');
-    const eterna = (comms.communities || []).find((c) => c.name === 'eternatide');
-    assert.ok(eterna, '社区列表应有 eternatide');
-    // v0.3.18：live 值 5→6（社区 2026-11-27 后新增 1 名成员；只读 live 断言，
-    // 人数再变时按 live 值同步，不判产品错）。
-    assert.strictEqual(eterna.memberCount, 6, 'eternatide 成员应为 6 人');
-    ok(`live GET /api/communities：eternatide 成员 ${eterna.memberCount} 人、下挂 ${eterna.groupCount} 群`);
-    // 账本未登录应 401（成员 only 的边界）。
+    // 2026-12-16 匿名口子收口：boards 匿名不再可读，未登录应 401
+    // （登录态板块列表由 mock/界面路径覆盖，这里只验匿名边界）。
     await assert.rejects(
-      client.getCommunityLedger(null, eterna.id),
+      withTimeout(client.getBoards(), 15000, 'GET /api/boards'),
       (e) => e && e.status === 401,
-      '未登录取账本应回 401',
+      '未登录取板块应回 401',
     );
-    ok('live GET /api/communities/:id/ledger：未登录回 401（成员 only）');
-    // 团队讨论未登录应 401（成员 only 的边界；v0.3.4 新增端点只读探针，不写线上状态）。
+    ok('live GET /api/boards：未登录回 401（匿名收口）');
+    // 2026-12-16 匿名收口后 communities 同样须登录（此前匿名可读社区列表）。
     await assert.rejects(
-      client.getCommunityPosts(null, eterna.id),
+      withTimeout(client.getCommunities(), 15000, 'GET /api/communities'),
       (e) => e && e.status === 401,
-      '未登录取团队讨论应回 401',
+      '未登录取社区应回 401',
     );
-    ok('live GET /api/communities/:id/posts：未登录回 401（成员 only）');
+    ok('live GET /api/communities：未登录回 401（匿名收口）');
     // 翻译 live：M3 安全修复（2026-11-24）后须登录，匿名调用应回 401（不耗上游额度）；
     // 登录态翻译走同一路由（resolvePoster + Bearer 会话），由 mock 测试覆盖请求体与回包口径。
     await assert.rejects(
@@ -3895,8 +3887,9 @@ async function main() {
     // outbox-clear-dead）
     // + 3（2026-12-10：leaderboard/accounts/boards 改带 session token；
     // 服务端 2026-12-07 私人平台加固后三者须登录，未登录 401、boards 对
-    // 中国 IP 匿名请求回 403；免 token 的只剩 health）。
-    assert.strictEqual(n, 54, `需 token 的 api 处理器应有 54 个包进 guardApi，实际 ${n} 个`);
+    // 中国 IP 匿名请求回 403；免 token 的只剩 health）
+    // + 1（2026-12-16：dm-read 私聊已读上报）。
+    assert.strictEqual(n, 55, `需 token 的 api 处理器应有 55 个包进 guardApi，实际 ${n} 个`);
     for (const ch of ['api:leaderboard', 'api:accounts', 'api:boards']) {
       assert.ok(mainSrc18.includes(`apiHandle('${ch}'`), `${ch} 须包 guardApi、带 session token`);
       assert.ok(!mainSrc18.includes(`ipcMain.handle('${ch}'`), `${ch} 不应再是 plain ipcMain.handle`);
@@ -3905,7 +3898,7 @@ async function main() {
     assert.ok(!mainSrc18.includes(`apiHandle('api:health'`), 'api:health 不应包 guardApi');
     assert.ok(mainSrc18.includes("realtime.on('session-expired'"), 'realtime session-expired 应有订阅');
     assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\(\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
-    ok('main.js 401 接线：guardApi + onSessionExpired + 54 个处理器 + 仅 health 除外');
+    ok('main.js 401 接线：guardApi + onSessionExpired + 55 个处理器 + 仅 health 除外');
   }
   // 18f. resetToLogin：抽函数在假 DOM 上跑；setTransport 遇 session-expired 调它。
   {
@@ -3933,8 +3926,8 @@ async function main() {
     let saveDraftCalls = 0;
     let placeholderCalls = 0;
     const shown = [];
-    const resetToLogin = new Function('state', '$', 'setMeChip', 'show', 'stopNotifTimer', 'paintNotifBadge', 'saveOpenDrafts', 'syncChatPlaceholder',
-      `${extractFn18('resetToLogin')}; return resetToLogin;`)(fakeState, (id) => els[id], () => { chipCalls += 1; }, (v) => shown.push(v), () => { stopNotifCalls += 1; }, () => { paintBadgeCalls += 1; }, () => { saveDraftCalls += 1; }, () => { placeholderCalls += 1; });
+    const resetToLogin = new Function('state', '$', 'setMeChip', 'show', 'stopNotifTimer', 'paintNotifBadge', 'saveOpenDrafts', 'syncChatPlaceholder', 'paintDmBadges', 'syncQuoteBar',
+      `${extractFn18('resetToLogin')}; return resetToLogin;`)(fakeState, (id) => els[id], () => { chipCalls += 1; }, (v) => shown.push(v), () => { stopNotifCalls += 1; }, () => { paintBadgeCalls += 1; }, () => { saveDraftCalls += 1; }, () => { placeholderCalls += 1; }, () => {}, () => {});
     resetToLogin();
     assert.strictEqual(saveDraftCalls, 1, '登出应先刷一次草稿防丢（v0.3.20 (9)）');
     assert.strictEqual(fakeState.me, null, '应清 me');
@@ -5635,7 +5628,7 @@ async function main() {
     assert.ok(msgSrc.includes('${!mine && m.id ? `<button class="linklike" data-action="report-message"'), '消息举报按钮应只在非自己消息时显示');
     assert.ok(rendererSrc.includes("$('chatBox').addEventListener('click'"), '聊天区应有消息举报委托');
     assert.ok(rendererSrc.includes("window.chimera.api.reportContent('message', id, text)"), '消息举报应调 reportContent');
-    ok('举报接线：三层 + 帖子/消息按钮显隐 + 401 走 guardApi（§18 已计 54 个处理器）');
+    ok('举报接线：三层 + 帖子/消息按钮显隐 + 401 走 guardApi（§18 已计 55 个处理器）');
   }
   // 27d. 举报理由输入框（v0.3.19 修）：window.prompt 已移除，应用内弹窗行为。
   // 渲染器整文件无法在 node 里 require，取 promptReportReason 源码段，
@@ -6410,7 +6403,8 @@ async function main() {
     const renderer31 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
     assert.ok(renderer31.includes('function chatPlaceholderOn()'), '应有占位判定函数');
     assert.ok(renderer31.includes("state.tab === 'friends' ? state.open.kind !== 'dm' : state.open.kind !== 'group'"), '占位判定应按 tab 与打开会话 kind 对齐');
-    assert.ok(renderer31.includes("$('tabFriends').addEventListener('click', () => { state.tab = 'friends'; syncTabs(); renderConvList(); syncChatPlaceholder(); })"), '切好友 tab 应同步占位');
+    assert.ok(renderer31.includes("$('tabFriends').addEventListener('click', () => {"), '切好友 tab 应有处理器');
+    assert.ok(renderer31.includes("if (state.open?.kind === 'dm') markDmRead(state.open.id);"), '切回好友 tab 正看着私聊应清未读');
     assert.ok(renderer31.includes("const wantTab = kind === 'dm' ? 'friends' : 'groups';"), 'openConv 应把 tab 对齐到打开的会话');
     assert.ok(renderer31.includes('if (!chatPlaceholderOn()) markGroupRead(state.open.id);'), '占位时实时消息不清未读');
     assert.ok(renderer31.includes("ui(friend ? 'chat.pickFriendTitle' : 'chat.pickGroupTitle')"), '占位标题应按 tab 取文案');
@@ -6486,6 +6480,73 @@ async function main() {
     assert.ok(mainSrc32.includes('encToken: encToken(rotated)'), '轮换 token 应加密落盘');
     assert.ok(mainSrc32.includes('realtime.setToken(rotated)'), '轮换后实时流应换 token');
     ok('WsClient 换票 + 改密 token 轮换接线');
+  }
+
+  // 33. 私聊提示 + 引用回复 + 翻译状态提示（2026-12-16 coldhao 茶水间指令：
+  // Kelly 报好友私聊新消息没提示、要针对某条消息的直接回复按钮；
+  // sentinel 建议翻译加状态提示免误报）。
+  console.log('== 33. 私聊未读角标 / 引用回复 / 翻译状态提示 ==');
+  // 33a. 翻译状态提示（功能级）：同语言给状态句、混合标注、列表场景不建框。
+  {
+    const tr = require('../renderer/translate.js');
+    const same = tr.placeholder('这是一条纯中文消息，没有英文部分。', { status: true });
+    assert.ok(same.includes('tr-status'), '纯中文消息应有翻译状态框');
+    assert.ok(same.includes('已是中文，无需翻译'), '状态框应明说已是中文无需翻译');
+    assert.strictEqual(tr.placeholder('这是一条纯中文消息，没有英文部分。'), '', '列表场景（无 status）同语言仍不建框');
+    const mixed = tr.placeholder('中文部分在这里 This is a long English sentence for testing.', { status: true });
+    assert.ok(mixed.includes('data-trid='), '混合消息应建翻译框');
+    assert.ok(mixed.includes('仅非中文部分会翻译'), '混合消息应标注仅非中文部分会翻译');
+    const pureEn = tr.placeholder('There are plenty of benefits, but I have been moving too slowly.', { status: true });
+    assert.ok(pureEn.includes('data-trid=') && !pureEn.includes('tr-status'), '纯英文应建翻译框而非状态框');
+    for (const k of ['chat.quote', 'chat.quoting', 'chat.quoteCancel', 'side.dmUnread']) {
+      assert.strictEqual(typeof tr._uiStrings.zh[k], 'string', `字典应含中文 ${k}`);
+      assert.strictEqual(typeof tr._uiStrings.en[k], 'string', `字典应含英文 ${k}`);
+    }
+    ok('翻译状态提示：同语言状态句 / 混合标注 / 列表不建框 / 字典中英齐');
+  }
+  // 33b. 私聊未读接线（源码级）：conversations 解析、双角标、已读上报、刷新时机。
+  {
+    const renderer32 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    assert.ok(renderer32.includes('function parseDmConversations(data)'), '应有 conversations 解析函数');
+    assert.ok(renderer32.includes('data.conversations'), '私聊未读应读 conversations（旧 .dms 恒空是根因）');
+    assert.ok(!renderer32.includes(').dms || []'), '不应再读 .dms');
+    assert.ok(renderer32.includes('data-dm-unread='), '好友行应有未读角标元素');
+    assert.ok(renderer32.includes("$('tabFriendsBadge')"), '好友 tab 应有总数角标');
+    assert.ok(renderer32.includes('async function refreshDmUnread()'), '应有私聊未读刷新');
+    assert.ok(renderer32.includes('async function markDmRead(peer)'), '应有私聊已读上报');
+    assert.ok(renderer32.includes('window.chimera.api.dmRead(peer)'), '已读应走 dmRead IPC');
+    assert.ok(renderer32.includes("if (kind === 'dm') markDmRead(id);"), '打开私聊应清未读');
+    assert.ok(renderer32.includes('refreshDmUnread().catch(() => {}); }, 60 * 1000)'), '60 秒轮询应刷私聊未读');
+    const html32 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    assert.ok(html32.includes('id="tabFriendsBadge"'), '好友 tab 角标元素应在 index.html');
+    const main32 = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    assert.ok(main32.includes("apiHandle('api:dm-read'"), 'main 应注册 api:dm-read');
+    const preload32 = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+    assert.ok(preload32.includes("dmRead: (peer) => ipcRenderer.invoke('api:dm-read', { peer })"), 'preload 应暴露 dmRead');
+    const client32 = fs.readFileSync(path.join(__dirname, '..', 'lib', 'forumClient.js'), 'utf8');
+    assert.ok(client32.includes('markDmRead(peer, token)'), 'forumClient 应有 markDmRead');
+    assert.ok(client32.includes('/read`'), 'markDmRead 应打 /api/dms/:peer/read');
+    ok('私聊未读接线：conversations 解析 / 双角标 / 已读 IPC 全链');
+  }
+  // 33c. 引用回复接线（源码级）：按钮、引用条、发送前缀、渲染解析、切会话取消。
+  {
+    const renderer32 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    assert.ok(renderer32.includes('data-action="quote-message"'), '每条消息应有引用回复按钮');
+    assert.ok(renderer32.includes("ui('chat.quote')"), '引用按钮文案应走字典');
+    assert.ok(renderer32.includes('function parseQuote(body)'), '应有引用行解析');
+    assert.ok(renderer32.includes('function quoteExcerpt(body)'), '应有引用摘录截断');
+    assert.ok(renderer32.includes('function syncQuoteBar()'), '应有引用条同步');
+    assert.ok(renderer32.includes('`> @${state.quoteTarget.author}: ${state.quoteTarget.excerpt}'), '发送应带引用行前缀');
+    assert.ok(renderer32.includes('class="msg-quote"'), '引用消息应渲染引用块');
+    assert.ok(renderer32.includes("trFn(bodyText, { status: true })"), '聊天翻译占位应带 status');
+    const html32 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    assert.ok(html32.includes('id="chatQuoteBar"'), '输入区应有引用条');
+    assert.ok(html32.includes('id="chatQuoteCancel"'), '引用条应有取消按钮');
+    const css32 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
+    assert.ok(css32.includes('.msg-quote'), '引用块应有样式');
+    assert.ok(css32.includes('.quote-bar'), '引用条应有样式');
+    assert.ok(css32.includes('.tab-unread'), '好友 tab 角标应有样式');
+    ok('引用回复接线：按钮 / 引用条 / 发送前缀 / 引用块渲染');
   }
 
   console.log(`\nPASS: ${passed} 项全过`);

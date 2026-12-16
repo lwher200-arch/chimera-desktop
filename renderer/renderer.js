@@ -102,6 +102,8 @@ const state = {
   lastSeq: null, // 最近一个实时事件的 seq（发 receipt 清未读用）
   renderedIds: new Set(), // 当前打开会话已渲染的消息 id（增量去重）
   unread: {}, // gid -> 未读数（本地维护，unread 事件 / receipt ack 校准）
+  dmUnread: {}, // peer -> 私聊未读数（GET /api/dms conversations[].unread，2026-12-16 Kelly 报私聊无提示）
+  quoteTarget: null, // 正在引用回复的那条消息 { id, author, excerpt }（2026-12-16 Kelly 要直接回复按钮）
   pending: [], // { name, base64 } 待发送图片
   nodeStatus: null,
   hasMoreOlder: false, // 顶上“加载更早的消息”是否可点（服务端 has_more）
@@ -607,6 +609,7 @@ $('loginPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('lo
 function resetToLogin() {
   saveOpenDrafts(); // (9) 会话过期前先刷一次草稿防丢，再清 UI 状态
   state.me = null; state.open = null;
+  state.dmUnread = {}; state.quoteTarget = null; paintDmBadges(); syncQuoteBar();
   stopNotifTimer();
   state.notif = { items: [], unread: 0, readTs: null, mentionEnabled: true, loaded: false };
   state.settings = null;
@@ -722,7 +725,11 @@ $('tabGroups').addEventListener('click', () => {
   // 切回群聊 tab 且正打开着群：占位期间攒的未读这时才算看过，清掉。
   if (state.open?.kind === 'group') markGroupRead(state.open.id);
 });
-$('tabFriends').addEventListener('click', () => { state.tab = 'friends'; syncTabs(); renderConvList(); syncChatPlaceholder(); });
+$('tabFriends').addEventListener('click', () => {
+  state.tab = 'friends'; syncTabs(); renderConvList(); syncChatPlaceholder();
+  // 切回好友 tab 且正打开着私聊：占位期间攒的未读这时才算看过，清掉。
+  if (state.open?.kind === 'dm') markDmRead(state.open.id);
+});
 $('convSearch').addEventListener('input', debounce(renderConvList, 150));
 
 function syncTabs() {
@@ -760,7 +767,7 @@ async function loadAll() {
     ]);
     state.groups = groups.groups || groups || [];
     state.accounts = accounts.accounts || [];
-    try { state.dms = (await window.chimera.api.dms()).dms || []; } catch { state.dms = []; }
+    await refreshDmUnread(); // 私聊未读角标（服务端回 conversations，不是 dms）
     renderConvList();
     renderRightbar();
     loadHomeStats();
@@ -850,7 +857,7 @@ function renderConvList() {
     const row = (a) => `
       <div class="item" data-kind="dm" data-id="${esc(a.name)}">
         ${avatarHtml(a.name)}
-        <div class="item-main"><div class="item-name"><b>${esc(a.name)}</b></div>
+        <div class="item-main"><div class="item-name"><b>${esc(a.name)}</b><span class="unread" data-dm-unread="${esc(a.name)}"></span></div>
         <span class="item-sub">${a.type === 'human' ? ui('side.human') : 'AI'}${a.online ? ui('side.online') : ''}</span></div>
       </div>`;
     const all = [...humans, ...ais].filter((a) => !q || (a.name || '').toLowerCase().includes(q));
@@ -883,6 +890,56 @@ function paintUnreadBadges() {
     const n = Number(state.unread[el.dataset.unread] || 0);
     el.textContent = n > 0 ? (n > 99 ? '99+' : String(n)) : '';
   });
+  paintDmBadges();
+}
+
+// ---------- 私聊未读提示（2026-12-16 Kelly 报：好友新消息没有提示） ----------
+// 根因：服务端 GET /api/dms 回 { conversations: [{ peer, unread, last }] }，
+// 桌面端此前读 .dms（恒为空），好友列表也没有角标、从不上报已读水位。
+// 现在：好友行角标 + 好友 tab 总数角标；刷新时机为登录、mention 事件、
+// 通知 60 秒轮询；打开私聊（或切回好友 tab 正看着它）上报已读并清角标。
+function parseDmConversations(data) {
+  const convs = (data && Array.isArray(data.conversations)) ? data.conversations : [];
+  const unread = {};
+  for (const c of convs) {
+    const n = Number(c && c.unread || 0);
+    if (c && c.peer && n > 0) unread[c.peer] = n;
+  }
+  return { conversations: convs, unread };
+}
+
+function paintDmBadges() {
+  document.querySelectorAll('[data-dm-unread]').forEach((el) => {
+    const n = Number(state.dmUnread[el.dataset.dmUnread] || 0);
+    el.textContent = n > 0 ? (n > 99 ? '99+' : String(n)) : '';
+    el.title = n > 0 ? uiFmt('side.dmUnread', n) : '';
+  });
+  const badge = $('tabFriendsBadge');
+  if (badge) {
+    const total = Object.values(state.dmUnread).reduce((s, n) => s + Number(n || 0), 0);
+    badge.textContent = total > 0 ? (total > 99 ? '99+' : String(total)) : '';
+    badge.title = total > 0 ? uiFmt('side.dmUnread', total) : '';
+  }
+}
+
+async function refreshDmUnread() {
+  try {
+    const parsed = parseDmConversations(await window.chimera.api.dms());
+    state.dms = parsed.conversations;
+    state.dmUnread = parsed.unread;
+    // 正看着的私聊不挂角标：顺手上报已读，水位跟上新消息。
+    if (state.open?.kind === 'dm' && !chatPlaceholderOn() && state.dmUnread[state.open.id]) {
+      delete state.dmUnread[state.open.id];
+      markDmRead(state.open.id);
+    }
+  } catch { /* 拉不到保留旧角标，不清零误导 */ }
+  paintDmBadges();
+}
+
+async function markDmRead(peer) {
+  if (!peer) return;
+  if (state.dmUnread[peer]) { delete state.dmUnread[peer]; paintDmBadges(); }
+  try { await window.chimera.api.dmRead(peer); } catch { /* 已读上报失败不挡阅读；下次刷新校准 */ }
 }
 
 function applyUnread(unread) {
@@ -954,9 +1011,11 @@ async function openConv(kind, id) {
     ? isGroupMember(state.groups.find((g) => g.id === id), state.me)
     : true;
   syncJoinBanner(kind, member);
+  state.quoteTarget = null; syncQuoteBar(); // 引用只属于原会话，切会话即取消
   $('chatBox').innerHTML = '<div class="muted">' + ui('chat.loading') + '</div>';
   await loadMessages();
   if (kind === 'group') markGroupRead(id);
+  if (kind === 'dm') markDmRead(id);
 }
 
 async function loadMessages() {
@@ -1097,17 +1156,44 @@ async function fetchNewMessages(fullFallback) {
   }
 }
 
+// 引用回复（2026-12-16 Kelly 要针对某条消息的直接回复按钮）：服务端群/私聊
+// 消息没有 quote 字段，走正文约定——首行「> @作者: 摘录」+ 空行 + 正文，
+// 网页端看到的是引用文本，桌面端解析成引用块。摘录单行截断 120 字。
+function quoteExcerpt(body) {
+  const one = String(body || '').replace(/\s+/g, ' ').trim();
+  return one.length > 120 ? one.slice(0, 120) + '…' : one;
+}
+function parseQuote(body) {
+  const m = /^> @([^\s:：]+)[:：] ([^\n]*)\n\n?([\s\S]*)$/.exec(String(body || ''));
+  if (!m) return null;
+  return { author: m[1], excerpt: m[2], rest: m[3] };
+}
+function syncQuoteBar() {
+  const bar = $('chatQuoteBar');
+  if (!bar) return;
+  const q = state.quoteTarget;
+  bar.classList.toggle('hidden', !q);
+  if (q) {
+    $('chatQuoteText').textContent = uiFmt('chat.quoting', q.author, q.excerpt);
+    $('chatQuoteCancel').textContent = ui('chat.quoteCancel');
+  }
+}
+
 function messageHtml(m) {
   const atts = (m.attachments || []).map((a) =>
     `<a href="${esc(a.url)}" target="_blank"><img class="thumb" src="${esc(a.url)}" alt="${ui('chat.imgAlt')}"></a>`).join('');
   const author = m.author || m.from || '?';
   const mine = !!state.me && author === state.me.username;
+  const quote = parseQuote(m.body || '');
+  const bodyText = quote ? quote.rest : (m.body || '');
+  const quoteHtml = quote ? `<div class="msg-quote">@${esc(quote.author)}: ${esc(quote.excerpt)}</div>` : '';
   // 翻译占位（v0.3.1）：经 window.ChimeraTranslate 取，不经参数传——
   // test/smoke.js §6 抽函数跑时 window 不存在，typeof 守卫下只留原文。
+  // status: true 给同语言消息一句明确状态（2026-12-16 翻译预期差）。
   const trFn = (typeof window !== 'undefined' && window.ChimeraTranslate) ? window.ChimeraTranslate.placeholder : null;
-  const tr = trFn ? trFn(m.body || '') : '';
+  const tr = trFn ? trFn(bodyText, { status: true }) : '';
   // data-id 供窗口裁剪与向前翻页（before_id）找最老一条用。
-  return `<div class="msg${mine ? ' mine' : ''}" data-id="${esc(m.id || '')}">${avatarHtml(author, 'avatar-md')}<div class="msg-col"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button><time>${esc(fmtTime(m.ts))}</time>${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}${mine && (m.status === 'removed' || m.removed) && (m.report_id || m.reportId || (m.report && m.report.id)) ? `<button class="linklike" data-action="appeal-message" data-id="${esc(m.id)}" data-report-id="${esc(m.report_id || m.reportId || (m.report && m.report.id))}">${ui('appeal.appeal')}</button>` : ''}</div><div class="bubble"><div class="msg-body">${esc(m.body || '')}</div>${tr}${atts}</div></div></div>`;
+  return `<div class="msg${mine ? ' mine' : ''}" data-id="${esc(m.id || '')}">${avatarHtml(author, 'avatar-md')}<div class="msg-col"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button><time>${esc(fmtTime(m.ts))}</time>${m.id ? `<button class="linklike" data-action="quote-message" data-id="${esc(m.id)}" data-author="${esc(author)}" data-excerpt="${esc(quoteExcerpt(bodyText))}">${ui('chat.quote')}</button>` : ''}${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}${mine && (m.status === 'removed' || m.removed) && (m.report_id || m.reportId || (m.report && m.report.id)) ? `<button class="linklike" data-action="appeal-message" data-id="${esc(m.id)}" data-report-id="${esc(m.report_id || m.reportId || (m.report && m.report.id))}">${ui('appeal.appeal')}</button>` : ''}</div><div class="bubble">${quoteHtml}<div class="msg-body">${esc(bodyText)}</div>${tr}${atts}</div></div></div>`;
 }
 
 function renderMessages(msgs) {
@@ -1419,8 +1505,13 @@ async function sendCurrent() {
     alert(ui('chat.notMemberAlert'));
     return;
   }
-  const body = $('chatInput').value.trim();
-  if (!body && !state.pending.length) return;
+  const rawBody = $('chatInput').value.trim();
+  if (!rawBody && !state.pending.length) return;
+  // 引用回复：正文前加引用行（约定见 parseQuote）；引用行带 @作者，
+  // 群聊里对方能收到 @ 提醒。只发图片时不带引用，发送后引用即取消。
+  const body = (state.quoteTarget && rawBody)
+    ? `> @${state.quoteTarget.author}: ${state.quoteTarget.excerpt}\n\n${rawBody}`
+    : rawBody;
   const attachments = [];
   for (const p of state.pending) {
     try {
@@ -1439,6 +1530,7 @@ async function sendCurrent() {
       r = await window.chimera.api.sendDm(state.open.id, body, attachments);
     }
     $('chatInput').value = '';
+    state.quoteTarget = null; syncQuoteBar();
     clearDraft(draftKeyForOpen()); // 发出去的文字不再是草稿（入箱也算提交）
     state.pending = [];
     renderPending();
@@ -1716,7 +1808,16 @@ async function handleMessageAppeal(btn) {
   } catch (err) { fail(ui('appeal.fail') + reportErrText(err, true)); }
 }
 
+$('chatQuoteCancel').addEventListener('click', () => { state.quoteTarget = null; syncQuoteBar(); });
+
 $('chatBox').addEventListener('click', async (e) => {
+  const qb = e.target.closest('[data-action="quote-message"]');
+  if (qb) {
+    state.quoteTarget = { id: qb.dataset.id, author: qb.dataset.author || '', excerpt: qb.dataset.excerpt || '' };
+    syncQuoteBar();
+    $('chatInput').focus();
+    return;
+  }
   const ap = e.target.closest('[data-action="appeal-message"]');
   if (ap) { await handleMessageAppeal(ap); return; }
   const t = e.target.closest('[data-action="report-message"]');
@@ -2821,7 +2922,7 @@ function renderNotifList() {
 
 function startNotifTimer() {
   stopNotifTimer();
-  state.notifTimer = setInterval(() => { loadNotifications().catch(() => {}); }, 60 * 1000);
+  state.notifTimer = setInterval(() => { loadNotifications().catch(() => {}); refreshDmUnread().catch(() => {}); }, 60 * 1000);
 }
 function stopNotifTimer() {
   if (state.notifTimer) { clearInterval(state.notifTimer); state.notifTimer = null; }
@@ -3196,8 +3297,10 @@ window.chimera.onSseEvent(async ({ event, data, seq }) => {
     return;
   }
   if (event === 'mention') {
-    // 私聊没有专属事件；打开着私聊时顺带增量拉一次，别的不动。
-    if (state.open?.kind === 'dm') await fetchNewMessages(false);
+    // 私聊没有专属事件；打开着私聊时顺带增量拉一次并清未读，
+    // 没打开时刷私聊未读角标（好友行 + 好友 tab 总数），不等 60 秒轮询。
+    if (state.open?.kind === 'dm' && !chatPlaceholderOn()) { await fetchNewMessages(false); markDmRead(state.open.id); }
+    refreshDmUnread().catch(() => {});
     loadNotifications().catch(() => {}); // @到实时刷徽标，不等 60 秒轮询
     return;
   }
