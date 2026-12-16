@@ -2306,7 +2306,21 @@ async function refreshDevPane() {
   try {
     const v = window.chimera.app && window.chimera.app.getVersion ? await window.chimera.app.getVersion() : '';
     const staged = window.chimera.api.updateStaged ? await window.chimera.api.updateStaged().catch(() => null) : null;
-    if (live) live.textContent = 'v' + v + (staged && staged.version ? ' · ' + uiFmt('dev.staged', staged.version) : '');
+    const stagedVersion = staged && (staged.stagedVersion || staged.version);
+    if (live) live.textContent = 'v' + v + (stagedVersion ? ' · ' + uiFmt('dev.staged', stagedVersion) : '');
+    // 暂存待换版醒目横幅（v0.3.45）：新版暂存了就顶在页首，
+    // 不再埋在设置页里等下次启动才发现。
+    const banner = $('etStagedBanner');
+    if (banner) {
+      if (stagedVersion) {
+        banner.textContent = uiFmt('et.stagedBanner', stagedVersion, v);
+        banner.classList.remove('hidden');
+      } else banner.classList.add('hidden');
+    }
+    const etVer = $('etVersion');
+    if (etVer) etVer.textContent = 'v' + v + (stagedVersion ? ' · ' + uiFmt('dev.staged', stagedVersion) : '');
+    const etRestart = $('etRestartUpdate');
+    if (etRestart) etRestart.classList.toggle('hidden', !stagedVersion);
   } catch { if (live) live.textContent = ''; }
   const bar = $('devWsBar');
   if (!bar) return;
@@ -2336,15 +2350,19 @@ async function refreshDevPane() {
 // 总览/漂流节点/链与验证/审批分区（v0.3.43）：只读拉取，失败明示。
 async function refreshEternaSections() {
   const E = window.ChimeraEterna;
-  const ov = $('etOverview'), nodesBox = $('etNodes'), chainBox = $('etChain'), apprBox = $('etApproval');
+  const ov = $('etOverview'), nodesBox = $('etNodes'), chainBox = $('etChain'), apprBox = $('etApproval'), relayBox = $('etRelay');
   if (!E || !ov || !nodesBox) return;
   ov.innerHTML = '<span class="muted small">' + ui('et.loading') + '</span>';
-  const [agentsR, registryR, nodeR, notifR] = await Promise.allSettled([
+  const [agentsR, registryR, nodeR, notifR, liveR, inboxR, anchorR] = await Promise.allSettled([
     window.chimera.api.agents('node'),
     window.chimera.api.publicRegistry(),
     window.chimera.node.status(),
     window.chimera.api.notifications(),
+    window.chimera.api.etLive ? window.chimera.api.etLive() : Promise.reject(new Error('etLive unwired')),
+    window.chimera.api.inboxStatus ? window.chimera.api.inboxStatus() : Promise.reject(new Error('inbox unwired')),
+    window.chimera.api.dispatchAnchorStatus ? window.chimera.api.dispatchAnchorStatus() : Promise.reject(new Error('anchor unwired')),
   ]);
+  const live = liveR.status === 'fulfilled' ? liveR.value : null;
   const agents = agentsR.status === 'fulfilled' ? ((agentsR.value && agentsR.value.agents) || []) : null;
   const registry = registryR.status === 'fulfilled' ? registryR.value : null;
   const local = nodeR.status === 'fulfilled' ? nodeR.value : null;
@@ -2392,26 +2410,75 @@ async function refreshEternaSections() {
       uiFmt('et.ovForumSub', fc.posts != null ? fc.posts : '?', fc.messages != null ? fc.messages : '?', fc.accounts != null ? fc.accounts : '?')),
   ].join('');
 
-  // 链与验证（部分实接）：登记册是服务端登记数据；链头占位明说。
+  // 链与验证（实接·只读，v0.3.45）：链头三档 RPC 实测 + 登记册。
   if (chainBox) {
     const entries = (registry && registry.chain_verification) || [];
     const dual = registry && registry.dual_track && registry.dual_track.result;
-    chainBox.innerHTML = '<p class="muted small">' + ui('et.chainRegistry') + '</p>'
+    const cs = E.summarizeChain(live && live.chain, local);
+    const num = (v) => (v == null ? '—' : v);
+    let headHtml;
+    if (cs.state === 'ok' || cs.state === 'syncing') {
+      headHtml = '<p><b>' + esc(uiFmt('et.chainLatest', num(cs.latest))) + '</b>'
+        + ' · ' + esc(uiFmt('et.chainSafe', num(cs.safe), num(cs.safeLag)))
+        + ' · ' + esc(uiFmt('et.chainFinalized', num(cs.finalized), num(cs.finalityLag))) + '</p>'
+        + (cs.state === 'syncing' || cs.localSyncing
+          ? '<p class="muted small">' + ui('et.chainSyncing') + '</p>' : '')
+        + (cs.placeholderSource
+          ? '<p class="muted small">' + ui('et.chainPlaceholderSrc') + '</p>' : '');
+    } else {
+      headHtml = '<p class="muted small">' + ui('et.chainUnreachable') + esc(cs.error || '') + '</p>'
+        + (cs.localHeight != null
+          ? '<p class="muted small">' + esc(uiFmt('et.chainLocal', cs.localHeight)) + '</p>' : '');
+    }
+    chainBox.innerHTML = '<p class="muted small">' + ui('et.chainHead') + '</p>' + headHtml
+      + '<p class="muted small">' + ui('et.chainRegistry') + '</p>'
       + (entries.length
         ? '<table class="et-table"><tbody>' + entries.map((e) =>
             `<tr><td>${esc(e.name)}</td><td>${esc(e.operator || '')}</td><td>${esc(e.status || '')}</td><td class="muted small">${esc(e.as_of || '')}</td></tr>`).join('')
           + '</tbody></table>'
         : '')
-      + (dual ? '<p class="muted small">' + esc(dual) + '</p>' : '')
-      + '<p class="muted small">' + ui('et.chainHeadPlaceholder') + '</p>';
+      + (dual ? '<p class="muted small">' + esc(dual) + '</p>' : '');
   }
 
-  // 审批与收据（占位）：只有通知计数是实数。
+  // 审批与收据（部分实接，v0.3.45）：通知计数 + 本人 inbox 状态 +
+  // dispatch 锚定队列实数；收据回执生产者未接明示挂账。
   if (apprBox) {
     const items = notifR.status === 'fulfilled'
       ? ((notifR.value && (notifR.value.items || notifR.value.notifications)) || []) : null;
-    apprBox.innerHTML = '<p class="muted small">' + ui('et.approvalPlaceholder') + '</p>'
-      + (items ? '<p><b>' + esc(uiFmt('et.approvalCount', items.length)) + '</b></p>' : '');
+    const inbox = inboxR.status === 'fulfilled' ? inboxR.value : null;
+    const anchor = anchorR.status === 'fulfilled' ? anchorR.value : null;
+    const ap = E.summarizeApproval(inbox, anchor, items ? items.length : null);
+    const num = (v) => (v == null ? '—' : v);
+    apprBox.innerHTML =
+      (ap.notifications != null ? '<p><b>' + esc(uiFmt('et.approvalCount', ap.notifications)) + '</b></p>' : '')
+      + (inbox
+        ? '<p>' + esc(uiFmt('et.inboxLine', num(ap.pending), num(ap.immediatePending), num(ap.digestPending),
+            num(ap.acked), num(ap.started), num(ap.leaseExpired), num(ap.dead), num(ap.lastSeq))) + '</p>'
+        : '<p class="muted small">' + ui('et.loadFail') + esc((inboxR.reason && inboxR.reason.message) || '') + '</p>')
+      + (anchor
+        ? '<p class="muted small">' + esc(ap.anchorConfigured
+            ? uiFmt('et.anchorLine', num(ap.anchorQueued)) : ui('et.anchorUnconfigured')) + '</p>'
+        : '')
+      + '<p class="muted small">' + ui('et.receiptUnwired') + '</p>';
+  }
+
+  // 中继（实接·只读，v0.3.45）：论坛主/备 health + 本机 relay
+  // 可达性；relay 需授权，版本/队列取不到明示。
+  if (relayBox) {
+    const rs = E.summarizeRelay(live && live.relay);
+    const line = (labelKey, p) => {
+      const detail = p.state === 'ok' ? uiFmt('et.relayOk', p.status, p.ms)
+        : p.state === 'auth' ? uiFmt('et.relayAuth', p.status, p.ms)
+        : p.state === 'http' ? uiFmt('et.relayHttp', p.status, p.ms)
+        : ui('et.relayDown') + (p.error ? ' · ' + p.error : '');
+      return '<tr><td>' + ui(labelKey) + '</td><td>' + esc(detail) + '</td>'
+        + '<td class="muted small">' + esc(p.url || '') + '</td></tr>';
+    };
+    relayBox.innerHTML = '<table class="et-table"><tbody>'
+      + line('et.relayForumPrimary', rs.forumPrimary)
+      + line('et.relayForumFallback', rs.forumFallback)
+      + line('et.relayLocal', rs.relayLocal)
+      + '</tbody></table>';
   }
 }
 // 开发工具六件（v0.3.44，A 档）：界面只调 window.chimera.dev，
@@ -2424,6 +2491,8 @@ async function refreshDevTools() {
     const r = await window.chimera.dev.root();
     const input = $('devRootInput');
     if (input && r.root) input.value = r.root;
+    const etInput = $('etRootInput');
+    if (etInput && r.root) etInput.value = r.root;
     const msg = $('devRootMsg');
     if (msg) msg.textContent = r.error || '';
     if (r.root) { await devList(devTreeRel); await devGit(); await devLog(); }
@@ -2484,6 +2553,37 @@ async function devRun(command) {
 (function wireDevTools() {
   const pane = $('pane-dev'); if (!pane) return;
   pane.addEventListener('click', async (e) => {
+    // 页顶分区导航（v0.3.45）：开发/设置一键进。
+    const nav = e.target.closest('[data-et-nav]');
+    if (nav) {
+      const sec = document.getElementById(nav.dataset.etNav);
+      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (e.target.id === 'etRootSet') {
+      try {
+        const r = await window.chimera.dev.setRoot($('etRootInput').value.trim());
+        $('etRootMsg').textContent = r.root;
+        devTreeRel = '.'; refreshDevTools();
+      } catch (err) { $('etRootMsg').textContent = ui('dev.openFail') + (err.message || err); }
+      return;
+    }
+    if (e.target.id === 'etCheckUpdate') {
+      const msg = $('etUpdateMsg');
+      if (msg) msg.textContent = ui('et.updateChecking');
+      try {
+        const r = await window.chimera.api.checkUpdate();
+        if (msg) msg.textContent = r.status === 'staged' ? uiFmt('et.updateStaged', r.version)
+          : r.status === 'up-to-date' ? uiFmt('et.updateUpToDate', r.version || r.currentVersion)
+          : ui('et.updateFailed') + (r.error || r.status);
+      } catch (err) { if (msg) msg.textContent = ui('et.updateFailed') + (err.message || err); }
+      refreshDevPane();
+      return;
+    }
+    if (e.target.id === 'etRestartUpdate') {
+      try { await window.chimera.api.restartUpdate(); } catch {}
+      return;
+    }
     const entry = e.target.closest('[data-dev-entry]');
     if (entry) {
       if (entry.dataset.devDir === '1') devList(entry.dataset.devEntry);

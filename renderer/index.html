@@ -209,24 +209,57 @@
           <div class="posts-wrap">
             <div class="list-head"><b data-i18n="dev.title">EternaTide</b><span id="devContext" class="muted small"></span><span class="spacer"></span><button id="devProbeBtn" class="btn ghost" data-i18n="dev.probe">只读测试调用</button><button id="devRefreshBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button></div>
             <p class="muted small" data-i18n="dev.boundary">总控台：总览、漂流节点、链与验证、审批与收据、开发。本地项目优先，联网调用明示目标；写、提交、部署未接，接入后仍走审批分级。</p>
-            <section class="et-section">
+            <!-- 页顶分区导航（v0.3.45）：开发/设置一键进，不埋页底。 -->
+            <nav class="et-nav" id="etNav">
+              <button type="button" class="hl-filter" data-et-nav="et-sec-dev" data-i18n="et.devSection">开发</button>
+              <button type="button" class="hl-filter" data-et-nav="et-sec-settings" data-i18n="et.settings">设置</button>
+              <button type="button" class="hl-filter" data-et-nav="et-sec-overview" data-i18n="et.overview">总览</button>
+              <button type="button" class="hl-filter" data-et-nav="et-sec-nodes" data-i18n="et.nodes">漂流节点</button>
+              <button type="button" class="hl-filter" data-et-nav="et-sec-chain" data-i18n="et.chain">链与验证</button>
+              <button type="button" class="hl-filter" data-et-nav="et-sec-approval" data-i18n="et.approval">审批与收据</button>
+              <button type="button" class="hl-filter" data-et-nav="et-sec-relay" data-i18n="et.relay">中继</button>
+            </nav>
+            <div id="etStagedBanner" class="et-staged-banner hidden"></div>
+            <section class="et-section" id="et-sec-overview">
               <h3><span data-i18n="et.overview">总览</span><span class="et-badge real" data-i18n="et.real">实接</span></h3>
               <div id="etOverview" class="et-overview"></div>
             </section>
-            <section class="et-section">
+            <section class="et-section" id="et-sec-nodes">
               <h3><span data-i18n="et.nodes">漂流节点</span><span class="et-badge real" data-i18n="et.real">实接</span></h3>
               <div id="etNodes"></div>
               <p class="muted small" data-i18n="et.nodesNote">口径与社区巡查一致：产出（心跳/节点头）停 15 分钟以上、token 还在用 = 活着但写不进去；两者同停 = 真失联；retired 折叠不算坏集。</p>
             </section>
-            <section class="et-section">
-              <h3><span data-i18n="et.chain">链与验证</span><span class="et-badge partial" data-i18n="et.partial">部分实接</span></h3>
+            <section class="et-section" id="et-sec-chain">
+              <h3><span data-i18n="et.chain">链与验证</span><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span></h3>
               <div id="etChain"></div>
             </section>
-            <section class="et-section">
-              <h3><span data-i18n="et.approval">审批与收据</span><span class="et-badge placeholder" data-i18n="et.placeholder">占位</span></h3>
+            <section class="et-section" id="et-sec-approval">
+              <h3><span data-i18n="et.approval">审批与收据</span><span class="et-badge partial" data-i18n="et.partial">部分实接</span></h3>
               <div id="etApproval"></div>
             </section>
-            <section class="et-section">
+            <section class="et-section" id="et-sec-relay">
+              <h3><span data-i18n="et.relay">中继</span><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span></h3>
+              <div id="etRelay"></div>
+            </section>
+            <!-- 模块内设置（v0.3.45）：项目根绑定 / A 档规则 / 版本与更新。 -->
+            <section class="et-section" id="et-sec-settings">
+              <h3><span data-i18n="et.settings">设置</span><span class="et-badge real" data-i18n="et.real">实接</span></h3>
+              <div class="dev-root-row">
+                <label data-i18n="dev.rootLabel">本地项目根</label>
+                <input id="etRootInput" class="dev-input" spellcheck="false">
+                <button type="button" id="etRootSet" class="btn" data-i18n="dev.rootSet">绑定</button>
+                <span id="etRootMsg" class="muted small"></span>
+              </div>
+              <p class="muted small" data-i18n="dev.aTier">A 档：只读自动；写文件/跑命令每次弹确认（不记住选择），取消不落盘/不启动；确认/取消/结果进本地调用日志。git 提交/部署/删数据/改权限/联网写本版拦截，需 coldhao 批准。</p>
+              <div class="dev-root-row">
+                <span><b data-i18n="et.version">版本</b> <span id="etVersion" class="muted"></span></span>
+                <button type="button" id="etCheckUpdate" class="btn" data-i18n="settings.checkUpdate">检查更新</button>
+                <button type="button" id="etRestartUpdate" class="btn primary hidden" data-i18n="settings.restartUpdate">立即重启更新</button>
+                <span id="etUpdateMsg" class="muted small"></span>
+              </div>
+              <p class="muted small" data-i18n="et.updateNote">每 30 分钟自动检查更新；新版暂存后顶部横幅提示，重启换版。</p>
+            </section>
+            <section class="et-section" id="et-sec-dev">
               <h3><span data-i18n="et.devSection">开发</span><span class="et-badge real" data-i18n="dev.realATier">实接 · A 档确认</span></h3>
               <div class="dev-status-bar">
                 <span class="dev-status-item"><b data-i18n="dev.workspace">工作区</b> <span id="devWsBar"></span></span>

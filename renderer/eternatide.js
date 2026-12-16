@@ -107,7 +107,82 @@ function fmtSilence(ms) {
   return Math.floor(hour / 24) + 'd';
 }
 
+// 链头汇总（v0.3.45）：heads 来自主进程 RPC 探针，local 为本机
+// 节点 status。state: ok | syncing | unreachable | unknown。
+// lag 只在两档都取到时算，取不到 null，界面明示不编造。
+function summarizeChain(heads, local) {
+  var localHeight = local && local.l2Head && local.l2Head.height != null
+    ? local.l2Head.height : null;
+  if (!heads || !heads.ok) {
+    return {
+      state: heads ? 'unreachable' : 'unknown',
+      latest: null, safe: null, finalized: null,
+      safeLag: null, finalityLag: null,
+      localHeight: localHeight,
+      localSyncing: !!(local && local.l2Syncing),
+      placeholderSource: !!(local && local.l2Placeholder),
+      error: heads && heads.error ? heads.error : null,
+    };
+  }
+  return {
+    state: heads.syncing ? 'syncing' : 'ok',
+    latest: heads.latest, safe: heads.safe, finalized: heads.finalized,
+    safeLag: heads.safe != null ? heads.latest - heads.safe : null,
+    finalityLag: heads.finalized != null ? heads.latest - heads.finalized : null,
+    localHeight: localHeight,
+    localSyncing: !!(local && local.l2Syncing),
+    placeholderSource: !!(local && local.l2Placeholder),
+    error: null,
+  };
+}
+
+// 审批与收据汇总（v0.3.45）：inbox status（本人）+ dispatch 锚定
+// 队列 + 通知计数。任一源取不到对应字段 null。收据回执生产者
+// 未接是已知挂账，界面明示，不在此造数。
+function summarizeApproval(inbox, anchor, notifCount) {
+  var lanes = (inbox && inbox.lanes) || {};
+  return {
+    pending: inbox ? inbox.pending : null,
+    immediatePending: lanes.immediate ? lanes.immediate.pending : null,
+    digestPending: lanes.digest ? lanes.digest.pending : null,
+    leaseExpired: inbox ? inbox.leaseExpired : null,
+    dead: inbox ? inbox.dead : null,
+    acked: inbox ? inbox.acked : null,
+    started: inbox ? inbox.started : null,
+    lastSeq: inbox ? inbox.lastSeq : null,
+    anchorQueued: anchor ? anchor.queued : null,
+    anchorConfigured: anchor ? !!anchor.configured : null,
+    notifications: notifCount != null ? notifCount : null,
+  };
+}
+
+// 中继探活汇总（v0.3.45）：state ok(2xx) | auth(401/403 可达需
+// 授权) | http(其他状态) | down(不可达)。
+function relayState(probe) {
+  if (!probe || !probe.reachable) return 'down';
+  if (probe.status >= 200 && probe.status < 300) return 'ok';
+  if (probe.status === 401 || probe.status === 403) return 'auth';
+  return 'http';
+}
+function summarizeRelay(relay) {
+  var out = {};
+  ['forumPrimary', 'forumFallback', 'relayLocal'].forEach(function (k) {
+    var p = relay && relay[k];
+    out[k] = {
+      state: relayState(p),
+      status: p ? p.status : null,
+      ms: p ? p.ms : null,
+      url: p ? p.url : null,
+      error: p ? p.error : null,
+    };
+  });
+  return out;
+}
+
 var api = {
+  summarizeChain: summarizeChain,
+  summarizeApproval: summarizeApproval,
+  summarizeRelay: summarizeRelay,
   SUSPECTED_MS: SUSPECTED_MS,
   ALERT_MS: ALERT_MS,
   mergeDriftNodes: mergeDriftNodes,
