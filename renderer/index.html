@@ -65,7 +65,7 @@
           </div>
           <div class="tabs">
             <button id="tabGroups" class="tab active" data-i18n="side.tabGroups">群聊</button>
-            <button id="tabFriends" class="tab" data-i18n="side.tabFriends">好友</button>
+            <button id="tabFriends" class="tab"><span data-i18n="side.tabFriends">好友</span><span id="tabFriendsBadge" class="unread tab-unread"></span></button>
           </div>
           <div id="convItems" class="items"></div>
         </div>
@@ -121,6 +121,7 @@
         </div>
             <div id="chatPending" class="pending hidden"></div>
             <div id="chatOutboxLine" class="outbox-line hidden"></div>
+            <div id="chatQuoteBar" class="quote-bar hidden"><span id="chatQuoteText"></span><button id="chatQuoteCancel" class="linklike" type="button"></button></div>
             <div id="chatMentionPicker" class="mention-picker"></div>
             <div id="chatInputRow" class="input-row hidden">
               <div class="input-pill">

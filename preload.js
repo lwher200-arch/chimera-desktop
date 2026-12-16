@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('chimera', {
     sendGroupMessage: (groupId, body, attachments) =>
       ipcRenderer.invoke('api:send-group-message', { groupId, body, attachments }),
     dms: () => ipcRenderer.invoke('api:dms'),
+    dmRead: (peer) => ipcRenderer.invoke('api:dm-read', { peer }),
     dmHistory: (peer, opts) => ipcRenderer.invoke('api:dm-history', { peer, ...(opts || {}) }),
     sendDm: (peer, body, attachments) => ipcRenderer.invoke('api:send-dm', { peer, body, attachments }),
     posts: (opts) => ipcRenderer.invoke('api:posts', opts || {}),

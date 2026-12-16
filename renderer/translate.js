@@ -62,8 +62,8 @@
   }
 
   var STRINGS = {
-    zh: { label: '翻译', loading: '翻译中…', showOriginal: '显示原文', showTranslation: '显示翻译' },
-    en: { label: 'Translation', loading: 'Translating…', showOriginal: 'Show original', showTranslation: 'Show translation' },
+    zh: { label: '翻译', loading: '翻译中…', showOriginal: '显示原文', showTranslation: '显示翻译', sameLang: '已是中文，无需翻译', mixedNote: '仅非中文部分会翻译' },
+    en: { label: 'Translation', loading: 'Translating…', showOriginal: 'Show original', showTranslation: 'Show translation', sameLang: 'Already in English — no translation needed', mixedNote: 'Only non-English parts will be translated' },
   };
   function tr(key) {
     var lang = viewerLang();
@@ -336,6 +336,10 @@
       'chat.imgReadFail': '图片读取失败：',
       'chat.imgUploadFail': '图片上传失败：',
       'chat.sendFail': '发送失败：',
+      'chat.quote': '引用回复',
+      'chat.quoting': '引用 %s：%s',
+      'chat.quoteCancel': '取消引用',
+      'side.dmUnread': '未读 %s 条',
       'upload.attach': '图片/文件',
       'posts.latest': '最新帖子',
       'posts.refresh': '↻ 刷新',
@@ -809,6 +813,10 @@
       'chat.imgReadFail': 'Failed to read image: ',
       'chat.imgUploadFail': 'Failed to upload image: ',
       'chat.sendFail': 'Failed to send: ',
+      'chat.quote': 'Quote reply',
+      'chat.quoting': 'Quoting %s: %s',
+      'chat.quoteCancel': 'Cancel quote',
+      'side.dmUnread': '%s unread',
       'upload.attach': 'Image/File',
       'posts.latest': 'Latest posts',
       'posts.refresh': '↻ Refresh',
@@ -1173,15 +1181,31 @@
   // 建框门（v0.3.26）：只要有一段可译就建框，不再看整段语言——混合消息整段
   // 误判时旧门（整段语言等于界面语言即不建框）会整段跳过，分叉告警在英文界
   // 面下连框都没有，中文散文永远不翻。
-  function placeholder(text) {
+  // opts.status（2026-12-16 Kelly 翻译预期差）：聊天消息无可译段且整段已是
+  // 界面语言时，给一句明确状态（已是中文，无需翻译），免得看起来像翻译坏了；
+  // 帖子摘要等列表场景不传 status，保持不建框，免得列表被状态行刷屏。
+  // 混合消息有可译段时在框里标注仅非界面语言部分会翻译，中文段原样保留。
+  function placeholder(text, opts) {
     var prose = proseOf(text);
     if (!prose || prose.length < 2) return '';
-    var hasTranslatable = splitMixedSegments(prose, viewerLang()).some(function (sg) { return sg.translate; });
-    if (!hasTranslatable) return '';
+    var target = viewerLang();
+    var segs = splitMixedSegments(prose, target);
+    var hasTranslatable = segs.some(function (sg) { return sg.translate; });
+    if (!hasTranslatable) {
+      if (opts && opts.status && detectLang(prose) === target) {
+        return '<div class="trbox tr-status"><span class="tr-label">' + escHtml(tr('label')) +
+          '</span> <span class="tr-note muted">' + escHtml(tr('sameLang')) + '</span></div>';
+      }
+      return '';
+    }
+    var hasTargetProse = segs.some(function (sg) {
+      return !sg.translate && sg.text.trim().length >= 2 && detectLang(sg.text) === target;
+    });
     var id = 'at' + (++seq);
     texts[id] = prose;
     return '<div class="trbox" data-trid="' + id + '"><span class="tr-label">' + escHtml(tr('label')) +
-      '</span> <span class="tr-loading muted">' + escHtml(tr('loading')) + '</span></div>';
+      '</span> <span class="tr-loading muted">' + escHtml(tr('loading')) + '</span>' +
+      (hasTargetProse ? ' <span class="tr-note muted">' + escHtml(tr('mixedNote')) + '</span>' : '') + '</div>';
   }
 
   function setBatchFn(fn) { batchFn = fn; }

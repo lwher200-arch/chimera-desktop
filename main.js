@@ -392,6 +392,7 @@ function registerIpc() {
   apiHandle('api:read', (_e, { groupId, seq }) =>
     client.markGroupRead(sessionToken(), groupId, seq));
   apiHandle('api:dms', () => client.getDms(sessionToken()));
+  apiHandle('api:dm-read', (_e, { peer }) => client.markDmRead(peer, sessionToken()));
   apiHandle('api:dm-history', (_e, { peer, since, limit, before_id }) =>
     client.getDmHistory(peer, sessionToken(), { since, limit, before_id }));
   apiHandle('api:send-dm', (_e, { peer, body, attachments }) =>

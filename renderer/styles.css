@@ -350,6 +350,13 @@ select {
   box-shadow: 0 2px 8px rgba(229, 72, 77, 0.45);
 }
 .unread:empty { display: none; }
+.tab-unread { margin-left: 6px; vertical-align: 1px; }
+.quote-bar { display: flex; gap: 10px; align-items: center; margin: 8px 16px 0; padding: 7px 10px; background: var(--input-bg); border-left: 3px solid var(--gold); border-radius: var(--r-sm); font-size: 12px; color: var(--text-2); }
+.quote-bar.hidden { display: none; }
+.quote-bar #chatQuoteText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-quote { border-left: 3px solid var(--gold); padding: 2px 8px; margin-bottom: 5px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.tr-status { border-style: dotted; }
+.tr-note { font-size: 12px; }
 
 /* 通知铃铛（v0.3.15）：角标红点，空时隐藏 */
 .notif-bell { position: relative; }
