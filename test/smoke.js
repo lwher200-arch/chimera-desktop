@@ -3177,7 +3177,9 @@ async function main() {
     classList: { contains: (c) => c === cls },
     dataset: {},
     get textContent() { return this._text; },
-    set textContent(v) { this._text = v; },
+    set textContent(v) { this._text = v; this._html = v; },
+    get innerHTML() { return this._html || this._text; },
+    set innerHTML(v) { this._html = v; this._text = String(v).replace(/<[^>]+>/g, ''); },
   });
   const makeBox13 = (id, bodyEl) => ({
     _html: '', _attrs: { 'data-trid': id },
@@ -3230,7 +3232,7 @@ async function main() {
     assert.strictEqual(btn.textContent, 'Show original', '按钮应变回“显示原文”');
     ok('正文换显：英文模式中文正文整段换译文，框只剩切换口子，点两次来回');
   }
-  // 13c. 带代码的正文不整换：旧框下翻译，正文原样保留（含代码块）。
+  // 13c. 带代码的正文替换式换显（v0.3.42）：代码受保护逐字保留，散文换译文。
   {
     tr._resetForTest();
     tr.setViewerLang('en');
@@ -3244,10 +3246,9 @@ async function main() {
     tr.observeTranslations({ querySelectorAll: () => [box] });
     tr.flushNow();
     await sleep13(100);
-    assert.strictEqual(bodyEl.textContent, orig, '带代码的正文不应被整段换掉');
-    assert.ok(box._html.includes('class="tr-text"'), '带代码的正文应走旧框下翻译');
-    assert.ok(box._html.includes('EN:你好世界'), '旧框应渲染出译文');
-    ok('带代码正文不整换：旧框下翻译，正文含代码原样保留');
+    assert.strictEqual(bodyEl.textContent, '```js\nconst a = 1;\n``` EN:你好世界', '带代码正文替换式：代码逐字保留、散文换译文');
+    assert.ok(box._html.includes('data-tr-orig='), '原文收进切换按钮');
+    ok('带代码正文替换式换显：代码受保护，原文可切回');
   }
   // 13d. 缓存命中即时恢复：同一文本第二对正文+框，不再调接口，当场换显。
   {

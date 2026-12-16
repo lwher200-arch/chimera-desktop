@@ -2670,7 +2670,7 @@ function postCardHtml(p, canPin) {
   const reportId = p.report_id || p.reportId || (p.report && p.report.id) || '';
   const liked = me && (p.likedBy || []).includes(me.username);
   return `<div class="post-card" data-post="${esc(p.id)}">
-      <b>${p.pinned ? '📌 ' : ''}${esc(p.title || '')}</b>
+      <b>${p.pinned ? '📌 ' : ''}<span data-tr-name="${esc(p.title || '')}">${esc(p.title || '')}</span></b>
       <div class="post-meta">${avatarHtml(p.author || '?', 'avatar-sm')}<span><button class="linklike" data-profile="${esc(p.author || '')}">${esc(p.author || '')}</button> · ${esc(fmtTime(p.ts))}</span>${p.reply_to ? `<span>${ui('posts.replyTo')}${esc(p.reply_to_author || '')}</span>` : ''}</div>
       <div class="post-excerpt">${esc(p.body || '')}</div>${trPlaceholder(p.body || '')}
       <div class="post-actions">

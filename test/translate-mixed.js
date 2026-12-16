@@ -15,7 +15,9 @@ const makeBodyEl = (text, cls) => ({
   classList: { contains: (c) => c === cls },
   dataset: {},
   get textContent() { return this._text; },
-  set textContent(v) { this._text = v; },
+  set textContent(v) { this._text = v; this._html = v; },
+  get innerHTML() { return this._html || this._text; },
+  set innerHTML(v) { this._html = v; this._text = String(v).replace(/<[^>]+>/g, ''); },
 });
 const makeBox = (id, bodyEl) => ({
   _html: '', _attrs: { 'data-trid': id }, _removed: false,
@@ -96,7 +98,7 @@ function ok(cond, msg) { assert.ok(cond, msg); passed++; console.log('ok - ' + m
     await sleep(100);
     assert.strictEqual(sent.length, 2, 'flush 只应送 2 段上游');
     ok(sent.includes(DERIV_SEG) && sent.includes('active sequencer'), '送的 2 段正是英文散文短语');
-    const expected = prose.replace(DERIV_SEG, DERIV_ZH).replace('active sequencer', '活动序列器');
+    const expected = KELLY_RAW.replace(DERIV_SEG, DERIV_ZH).replace('active sequencer', '活动序列器'); // v0.3.42 替换式保留原文换行
     assert.strictEqual(bodyEl.textContent, expected, '正文应换显为拼回译文');
     ok(bodyEl.textContent.includes('[分叉告警]'), '拼回译文里 [分叉告警] 原样保留');
     ok(bodyEl.textContent.includes('batcher 距上笔'), '拼回译文里 batcher 原样保留');

@@ -27,10 +27,13 @@ function ok(cond, msg) { assert.ok(cond, msg); passed++; console.log('ok - ' + m
 
   const bodyEl = {
     _text: RAW,
+    _html: RAW,
     classList: { contains: (c) => c === 'msg-body' },
     dataset: {},
     get textContent() { return this._text; },
-    set textContent(v) { this._text = v; },
+    set textContent(v) { this._text = v; this._html = v; },
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = v; this._text = v.replace(/<[^>]+>/g, ''); },
   };
   const html = tr.placeholder(RAW);
   ok(html.includes('data-trid='), '混合消息建翻译框');
@@ -54,12 +57,13 @@ function ok(cond, msg) { assert.ok(cond, msg); passed++; console.log('ok - ' + m
   ok(box.dataset.trSwap === '1', '走正文换显路径');
   const origAttr = /data-tr-orig="([^"]*)"/.exec(box.innerHTML)[1];
   const textAttr = /data-tr-text="([^"]*)"/.exec(box.innerHTML)[1];
+  const origHtmlAttr = (/data-tr-orig-html="([^"]*)"/.exec(box.innerHTML) || [])[1] || null;
   ok(decodeURIComponent(origAttr) === RAW, 'data-tr-orig 存的是含换行的正文原文');
 
   const btn = {
     dataset: {},
     textContent: '显示原文',
-    getAttribute(k) { return k === 'data-tr-orig' ? origAttr : (k === 'data-tr-text' ? textAttr : null); },
+    getAttribute(k) { return k === 'data-tr-orig' ? origAttr : (k === 'data-tr-text' ? textAttr : (k === 'data-tr-orig-html' ? origHtmlAttr : null)); },
     closest(sel) { return sel === '.tr-toggle' ? btn : (sel === '.trbox' ? box : null); },
   };
   tr._handleClick({ target: btn });

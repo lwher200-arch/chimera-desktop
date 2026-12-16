@@ -17,7 +17,9 @@ const makeBodyEl = (text, cls) => ({
   classList: { contains: (c) => c === cls },
   dataset: {},
   get textContent() { return this._text; },
-  set textContent(v) { this._text = v; },
+  set textContent(v) { this._text = v; this._html = v; },
+  get innerHTML() { return this._html || this._text; },
+  set innerHTML(v) { this._html = v; this._text = String(v).replace(/<[^>]+>/g, ''); },
 });
 const makeBox = (id, bodyEl) => ({
   _html: '', _attrs: { 'data-trid': id }, _removed: false,

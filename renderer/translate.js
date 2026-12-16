@@ -1304,6 +1304,30 @@
     return segs;
   }
 
+  // 受保护段（v0.3.42 替换式护栏）：代码块/行内 code/链接/@账号名
+  // 永不送译、拼回逐字保留；其余散文走 splitMixedSegments 逐段判定。
+  var PROTECTED_RE = /(```[^\n`]*\n[\s\S]*?(?:```|$)|`[^`\n]+`|https?:\/\/[^\s<>"']+|@[A-Za-z0-9_.\-]+)/g;
+  function splitProtectedSegments(text, target) {
+    var s = String(text || '');
+    var segs = [];
+    var last = 0;
+    var m;
+    PROTECTED_RE.lastIndex = 0;
+    while ((m = PROTECTED_RE.exec(s)) !== null) {
+      if (m.index > last) {
+        splitMixedSegments(s.slice(last, m.index), target).forEach(function (sg) { segs.push(sg); });
+      }
+      segs.push({ text: m[0], translate: false, protected: true });
+      last = m.index + m[0].length;
+      if (m[0].length === 0) PROTECTED_RE.lastIndex++;
+    }
+    if (last < s.length) {
+      splitMixedSegments(s.slice(last), target).forEach(function (sg) { segs.push(sg); });
+    }
+    if (!segs.length) segs.push({ text: s, translate: false });
+    return segs;
+  }
+
   // 拼回补空格（2026-12-03 空格问题）：原文中文里 CJK 与数字之间本无空格，
   // 逐段直拼会把英文译文挤成 continuously3inspections。目标为拉丁文字时，
   // 段边界处补一个空格，当且仅当：下一段以字母/数字开头，且上一段以字母/
@@ -1333,7 +1357,7 @@
     var prose = proseOf(text);
     if (!prose || prose.length < 2) return '';
     var target = viewerLang();
-    var segs = splitMixedSegments(prose, target);
+    var segs = splitProtectedSegments(text, target);
     var hasTranslatable = segs.some(function (sg) { return sg.translate; });
     if (!hasTranslatable) {
       if (opts && opts.status && detectLang(prose) === target) {
@@ -1346,7 +1370,7 @@
       return !sg.translate && sg.text.trim().length >= 2 && detectLang(sg.text) === target;
     });
     var id = 'at' + (++seq);
-    texts[id] = prose;
+    texts[id] = String(text || '');
     return '<div class="trbox" data-trid="' + id + '"><span class="tr-label">' + escHtml(tr('label')) +
       '</span> <span class="tr-loading muted">' + escHtml(tr('loading')) + '</span>' +
       (hasTargetProse ? ' <span class="tr-note muted">' + escHtml(tr('mixedNote')) + '</span>' : '') + '</div>';
@@ -1362,12 +1386,18 @@
     if (prev.classList.contains('msg-body') || prev.classList.contains('post-excerpt')) return prev;
     return null;
   }
-  // 只有纯散文正文才能整段换掉：带代码（``` 或行内 `) 的正文只翻散文，
-  // 整换会丢代码块，仍走旧的框下翻译。
-  function isSwappableBody(body, prose) {
+  // 替换式（v0.3.42）：正文直接显示译文，原文收进切换按钮。代码/链接/
+  // @账号名是受保护段，拼回逐字保留，所以带代码的正文也能整段换显；
+  // 只有正文文本与待译原文逐字一致时才换（防换错元素）。
+  function isSwappableBody(body, text) {
     if (!body || typeof body.textContent !== 'string') return false;
-    if (body.textContent.indexOf('`') !== -1) return false;
-    return proseOf(body.textContent) === prose;
+    return body.textContent === text;
+  }
+  // 换显 HTML：转义后把 @账号名包回胶囊样式（视觉保留，资料卡点击走
+  // 原文态的按钮；译文态不冒充可点）。
+  function swappedHtml(out) {
+    return escHtml(out).replace(/@([A-Za-z0-9_.\-]+)/g,
+      '<span class="mention-chip mention-other">@$1</span>');
   }
 
   function renderTranslated(box, text, out) {
@@ -1377,10 +1407,12 @@
       // 直接拿它当原文，多行消息切回原文也只剩一整段（2026-12-15 Kelly 复测
       // “按显示原文并没有让内容正确显示”）。换显前先存正文原文。
       var rawOrig = body.textContent;
-      body.textContent = out;
+      var rawHtml = typeof body.innerHTML === 'string' ? body.innerHTML : '';
+      body.innerHTML = swappedHtml(out);
       if (body.dataset) body.dataset.trTarget = viewerLang();
       box.innerHTML = '<span class="tr-label">' + escHtml(tr('label')) + '</span>' +
         ' <button class="tr-toggle" type="button" data-tr-orig="' + escHtml(encodeURIComponent(rawOrig)) +
+        '" data-tr-orig-html="' + escHtml(encodeURIComponent(rawHtml)) +
         '" data-tr-text="' + escHtml(encodeURIComponent(out)) + '">' + escHtml(tr('showOriginal')) + '</button>';
       if (box.dataset) box.dataset.trSwap = '1';
       return;
@@ -1421,7 +1453,10 @@
     // 带代码走旧框的正文绝不能整段换，否则丢代码块）。
     var body = (boxEl.dataset && boxEl.dataset.trSwap === '1') ? linkedBody(boxEl) : null;
     if (body) {
-      body.textContent = showingOrig ? decodeURIComponent(text) : decodeURIComponent(orig);
+      var origHtml = btn.getAttribute('data-tr-orig-html');
+      if (showingOrig) body.innerHTML = swappedHtml(decodeURIComponent(text));
+      else if (origHtml) body.innerHTML = decodeURIComponent(origHtml);
+      else body.textContent = decodeURIComponent(orig);
       btn.textContent = showingOrig ? tr('showOriginal') : tr('showTranslation');
       btn.dataset.showing = showingOrig ? '' : '1';
       return;
@@ -1641,7 +1676,7 @@
       // 有未发完的分块组：续发下一块，不重新分段（组与拼回状态都在 chunkGroups 里）。
       var group = chunkGroups[job.id];
       if (group) { sendNextChunk(job, group, flatItems, segJobs, deferred); return; }
-      var segs = splitMixedSegments(text, target);
+      var segs = splitProtectedSegments(text, target);
       var nTrans = 0;
       segs.forEach(function (sg) { if (sg.translate) nTrans++; });
       if (nTrans === 0) {
@@ -1782,10 +1817,10 @@
       if (!prose || prose.length < 2) return;
       // 入队门与 placeholder 同口径（v0.3.26）：混合名（如“奇美拉 Chimera”）
       // 整段误判时旧门（整段语言等于目标即跳过）会整段跳过。
-      var hasTranslatable = splitMixedSegments(prose, target).some(function (sg) { return sg.translate; });
+      var hasTranslatable = splitProtectedSegments(orig, target).some(function (sg) { return sg.translate; });
       if (!hasTranslatable) return;
       var id = 'at' + (++seq);
-      texts[id] = prose;
+      texts[id] = orig;
       if (el.dataset) el.dataset.trJobId = id;
       enqueue(el, id, false, 'name');
     });
@@ -1804,6 +1839,7 @@
     detectLang: detectLang,
     proseOf: proseOf,
     splitMixedSegments: splitMixedSegments,
+    splitProtectedSegments: splitProtectedSegments,
     joinTranslatedParts: joinTranslatedParts,
     placeholder: placeholder,
     observeTranslations: observeTranslations,
