@@ -103,6 +103,8 @@ const state = {
   renderedIds: new Set(), // 当前打开会话已渲染的消息 id（增量去重）
   unread: {}, // gid -> 未读数（本地维护，unread 事件 / receipt ack 校准）
   dmUnread: {}, // peer -> 私聊未读数（GET /api/dms conversations[].unread，2026-12-16 Kelly 报私聊无提示）
+  mentionUnread: {}, // gid -> 未读 @我 数（本地维护，打开群清零；2026-12-17 标注三项）
+  markImportant: false, // 发送时标重点开关（正文加重点前缀，发送后复位）
   quoteTarget: null, // 正在引用回复的那条消息 { id, author, excerpt }（2026-12-16 Kelly 要直接回复按钮）
   workflow: { groupId: null, data: null, dispatches: [], context: null, pendingProposals: [], panelOpen: false, contextOpen: false, loadErr: null }, // 群工作流呈现（2026-12-16 P0 第四步）
   openMessages: [], // 当前会话最近消息（沉淀来源勾选用）
@@ -849,7 +851,7 @@ function renderConvList() {
       return `
       <div class="item" data-kind="group" data-id="${esc(g.id)}">
         ${avatarHtml(g.name)}
-        <div class="item-main"><div class="item-name"><b data-tr-name="${esc(g.name)}">${esc(g.name)}</b>${member ? '' : '<span class="badge-not-joined">' + ui('side.notJoined') + '</span>'}<span class="unread" data-unread="${esc(g.id)}"></span></div>
+        <div class="item-main"><div class="item-name"><b data-tr-name="${esc(g.name)}">${esc(g.name)}</b>${member ? '' : '<span class="badge-not-joined">' + ui('side.notJoined') + '</span>'}<span class="mention-badge" data-mention-badge="${esc(g.id)}"></span><span class="unread" data-unread="${esc(g.id)}"></span></div>
         <span class="item-sub">${g.kind === 'chat' ? ui('side.groupChat') : esc(g.kind || '')}${g.private ? ui('side.private') : ''}</span></div>
       </div>`;
     }).join('') || '<div class="empty-note">' + ui('side.noGroups') + '</div>';
@@ -893,6 +895,26 @@ function paintUnreadBadges() {
     el.textContent = n > 0 ? (n > 99 ? '99+' : String(n)) : '';
   });
   paintDmBadges();
+  paintMentionBadges();
+}
+
+// 群列表「@我」徽标（2026-12-17）：未读 @我 数，打开群清零并直达
+// 第一条 strong 标注消息（openConv 里滚动）。
+function paintMentionBadges() {
+  document.querySelectorAll('[data-mention-badge]').forEach((el) => {
+    const n = Number(state.mentionUnread[el.dataset.mentionBadge] || 0);
+    el.textContent = n > 0 ? ui('side.mentionMeBadge') + (n > 1 ? ' ' + n : '') : '';
+  });
+}
+function bumpMentionUnread(gid) {
+  if (!gid) return;
+  state.mentionUnread[gid] = Number(state.mentionUnread[gid] || 0) + 1;
+  paintMentionBadges();
+}
+function bodyMentionsMe(body) {
+  const ann = annotateLib();
+  if (!ann || !state.me) return false;
+  return ann.parseMentions(body || '', accountNames()).some((m) => m.name === state.me.username);
 }
 
 // ---------- 私聊未读提示（2026-12-16 Kelly 报：好友新消息没有提示） ----------
@@ -961,6 +983,7 @@ function bumpUnread(gid, delta) {
 // POST /api/read。receipt 发不出去时下次 unread 事件再校准，不挡阅读。
 async function markGroupRead(gid) {
   if (state.unread[gid]) { state.unread[gid] = 0; paintUnreadBadges(); }
+  if (state.mentionUnread[gid]) { state.mentionUnread[gid] = 0; paintMentionBadges(); }
   if (!Number.isFinite(state.lastSeq)) return;
   const seq = state.lastSeq;
   try {
@@ -1018,7 +1041,12 @@ async function openConv(kind, id) {
   if (kind === 'group') loadWorkflow(id).catch(() => {}); // 工作流徽标/面板（free 群零往返不显示）
   else { state.workflow.data = null; syncWorkflowHead(); }
   $('chatBox').innerHTML = '<div class="muted">' + ui('chat.loading') + '</div>';
+  const hadMention = kind === 'group' && Number(state.mentionUnread[id] || 0) > 0;
   await loadMessages();
+  if (hadMention) {
+    const target = $('chatBox').querySelector('.msg[data-hl="strong"]');
+    if (target) { target.scrollIntoView({ block: 'center' }); target.classList.add('msg-flash'); }
+  }
   if (kind === 'group') markGroupRead(id);
   if (kind === 'dm') markDmRead(id);
 }
@@ -1360,6 +1388,13 @@ function renderWorkflowContext() {
   });
 }
 
+function annotateLib() {
+  return (typeof window !== 'undefined' && window.ChimeraAnnotate) ? window.ChimeraAnnotate : null;
+}
+function accountNames() {
+  return (state.accounts || []).map((a) => a && a.name).filter(Boolean);
+}
+
 function messageHtml(m) {
   const atts = (m.attachments || []).map((a) =>
     `<a href="${esc(a.url)}" target="_blank"><img class="thumb" src="${esc(a.url)}" alt="${ui('chat.imgAlt')}"></a>`).join('');
@@ -1373,8 +1408,17 @@ function messageHtml(m) {
   // status: true 给同语言消息一句明确状态（2026-12-16 翻译预期差）。
   const trFn = (typeof window !== 'undefined' && window.ChimeraTranslate) ? window.ChimeraTranslate.placeholder : null;
   const tr = trFn ? trFn(bodyText, { status: true }) : '';
+  // 标注三档（2026-12-17）：@我/回复我 strong（胶囊+左色条+徽标）、
+  // 发送者标重点 mid、@别人 weak（弱胶囊）。纯逻辑在 annotate.js；
+  // smoke 抽函数跑时 annotateLib 不存在，typeof 守卫下退回原文渲染。
+  const ann = (typeof annotateLib === 'function') ? annotateLib() : null;
+  const annCtx = { me: state.me ? state.me.username : null, accountNames: (typeof accountNames === 'function') ? accountNames() : [], mine, quoteAuthor: quote ? quote.author : null };
+  const tier = ann ? ann.classify(bodyText, annCtx) : null;
+  const bodyHtml = ann ? ann.bodyHtml(bodyText, annCtx, esc) : esc(bodyText);
+  const tierBadge = tier === 'strong' ? `<span class="hl-badge hl-badge-strong">${ui('chat.mentionMe')}</span>`
+    : tier === 'mid' ? `<span class="hl-badge hl-badge-mid">${ui('chat.important')}</span>` : '';
   // data-id 供窗口裁剪与向前翻页（before_id）找最老一条用。
-  return `<div class="msg${mine ? ' mine' : ''}" data-id="${esc(m.id || '')}">${avatarHtml(author, 'avatar-md')}<div class="msg-col"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button><time>${esc(fmtTime(m.ts))}</time>${m.id ? `<button class="linklike" data-action="quote-message" data-id="${esc(m.id)}" data-author="${esc(author)}" data-excerpt="${esc(quoteExcerpt(bodyText))}">${ui('chat.quote')}</button>` : ''}${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}${mine && (m.status === 'removed' || m.removed) && (m.report_id || m.reportId || (m.report && m.report.id)) ? `<button class="linklike" data-action="appeal-message" data-id="${esc(m.id)}" data-report-id="${esc(m.report_id || m.reportId || (m.report && m.report.id))}">${ui('appeal.appeal')}</button>` : ''}</div><div class="bubble">${quoteHtml}<div class="msg-body">${esc(bodyText)}</div>${tr}${atts}</div></div></div>`;
+  return `<div class="msg${mine ? ' mine' : ''}${tier ? ' msg-hl-' + tier : ''}" data-id="${esc(m.id || '')}"${tier ? ` data-hl="${tier}"` : ''}><button type="button" class="avatar-btn" data-profile="${esc(author)}" title="${esc(author)}">${avatarHtml(author, 'avatar-md')}</button><div class="msg-col"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button>${tierBadge}<time>${esc(fmtTime(m.ts))}</time>${m.id ? `<button class="linklike" data-action="quote-message" data-id="${esc(m.id)}" data-author="${esc(author)}" data-excerpt="${esc(quoteExcerpt(bodyText))}">${ui('chat.quote')}</button>` : ''}${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}${mine && (m.status === 'removed' || m.removed) && (m.report_id || m.reportId || (m.report && m.report.id)) ? `<button class="linklike" data-action="appeal-message" data-id="${esc(m.id)}" data-report-id="${esc(m.report_id || m.reportId || (m.report && m.report.id))}">${ui('appeal.appeal')}</button>` : ''}</div><div class="bubble">${quoteHtml}<div class="msg-body">${bodyHtml}</div>${tr}${atts}</div></div></div>`;
 }
 
 function renderMessages(msgs) {
@@ -1693,9 +1737,12 @@ async function sendCurrent() {
   if (!rawBody && !state.pending.length) return;
   // 引用回复：正文前加引用行（约定见 parseQuote）；引用行带 @作者，
   // 群聊里对方能收到 @ 提醒。只发图片时不带引用，发送后引用即取消。
-  const body = (state.quoteTarget && rawBody)
+  let body = (state.quoteTarget && rawBody)
     ? `> @${state.quoteTarget.author}: ${state.quoteTarget.excerpt}\n\n${rawBody}`
     : rawBody;
+  // 发送者标重点（2026-12-17）：正文加重点前缀，渲染端剥前缀打次强标注。
+  const annLib = annotateLib();
+  if (state.markImportant && rawBody && annLib) body = annLib.IMPORTANT_PREFIX + body;
   const attachments = [];
   for (const p of state.pending) {
     try {
@@ -1714,6 +1761,7 @@ async function sendCurrent() {
       r = await window.chimera.api.sendDm(state.open.id, body, attachments);
     }
     $('chatInput').value = '';
+    state.markImportant = false; syncMarkImportantBtn();
     state.quoteTarget = null; syncQuoteBar();
     clearDraft(draftKeyForOpen()); // 发出去的文字不再是草稿（入箱也算提交）
     state.pending = [];
@@ -1732,6 +1780,15 @@ async function sendCurrent() {
 }
 
 $('chatSendBtn').addEventListener('click', sendCurrent);
+function syncMarkImportantBtn() {
+  const b = $('chatImportantBtn');
+  if (b) b.classList.toggle('active', !!state.markImportant);
+}
+$('chatImportantBtn').addEventListener('click', () => {
+  state.markImportant = !state.markImportant;
+  syncMarkImportantBtn();
+  $('chatInput').focus();
+});
 $('chatInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     // 选择器打开时回车选人，不发消息（网页版同位置无此防线，会误发）。
@@ -3485,7 +3542,10 @@ window.chimera.onSseEvent(async ({ event, data, seq }) => {
       if (!chatPlaceholderOn()) markGroupRead(state.open.id); // 正看着这个群才清未读；好友 tab 占位时没在看，留徽章
       return;
     }
-    if (data?.group_id) bumpUnread(data.group_id, 1); // 别的群：徽章本地 +1
+    if (data?.group_id) {
+      bumpUnread(data.group_id, 1); // 别的群：徽章本地 +1
+      if (data.body && bodyMentionsMe(data.body)) bumpMentionUnread(data.group_id);
+    }
     return;
   }
   if (event === 'post_created' || event === 'reply_created') {
@@ -3493,6 +3553,7 @@ window.chimera.onSseEvent(async ({ event, data, seq }) => {
     return;
   }
   if (event === 'mention') {
+    if (data?.group_id && !(state.open?.kind === 'group' && data.group_id === state.open.id)) bumpMentionUnread(data.group_id);
     // 私聊没有专属事件；打开着私聊时顺带增量拉一次并清未读，
     // 没打开时刷私聊未读角标（好友行 + 好友 tab 总数），不等 60 秒轮询。
     if (state.open?.kind === 'dm' && !chatPlaceholderOn()) { await fetchNewMessages(false); markDmRead(state.open.id); }
