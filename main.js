@@ -433,10 +433,13 @@ function registerIpc() {
       () => client.sendGroupMessage(groupId, sessionToken(), body, attachments || [])));
   apiHandle('api:read', (_e, { groupId, seq }) =>
     client.markGroupRead(sessionToken(), groupId, seq));
-  // 群工作流呈现（2026-12-16 P0 第四步）：模式徽标/派活三栏只读/
-  // 共享上下文抽屉/沉淀提议。dispatch 操作按钮后置，本版不接 ack 等。
+  // 群工作流呈现（2026-12-16 P0 第四步）：模式徽标/派活三栏/
+  // 共享上下文抽屉/沉淀提议。dispatch ack/complete/fail 操作
+  // 2026-12-17 接上，服务端执法（被派者/绑定关系、resultMsgId）。
   apiHandle('api:group-workflow', (_e, { groupId }) => client.getGroupWorkflow(groupId, sessionToken()));
   apiHandle('api:group-dispatches', (_e, { groupId, status }) => client.getGroupDispatches(groupId, sessionToken(), status || null));
+  apiHandle('api:dispatch-decide', (_e, { id, verb, resultMsgId }) =>
+    client.decideDispatch(id, sessionToken(), verb, resultMsgId ? { resultMsgId } : {}));
   apiHandle('api:group-context', (_e, { groupId }) => client.getGroupContext(groupId, sessionToken()));
   apiHandle('api:group-context-propose', (_e, { groupId, text, sourceMsgIds }) =>
     client.proposeGroupContext(groupId, sessionToken(), { text, sourceMsgIds: sourceMsgIds || [] }));

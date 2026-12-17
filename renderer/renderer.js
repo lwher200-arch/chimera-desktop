@@ -1298,7 +1298,7 @@ function syncQuoteBar() {
 
 // ---------- 群工作流呈现（2026-12-16 P0 第四步小步二） ----------
 // 服务端执法、桌面只呈现：群头部模式徽标与轮次（free 不显示，真人群
-// 不被打扰）、派活面板三栏只读+状态徽标（ack/complete 操作按钮后置）、
+// 不被打扰）、派活面板三栏+状态徽标+ack/complete/fail 操作（2026-12-17）、
 // 共享上下文抽屉、沉淀按钮+diff 呈现（旧/新比对、来源消息标注）。
 // 提议式沉淀：提交走 context/propose，未确认不生效，确认限人类。
 function wfModeLabel(mode) {
@@ -1412,12 +1412,48 @@ async function loadWorkflow(groupId) {
 function wfCardHtml(d) {
   const statusKey = 'wf.status.' + String(d.status || '');
   const statusLabel = ui(statusKey) === statusKey ? String(d.status || '') : ui(statusKey);
+  let actions = '';
+  if (d.status === 'pending') {
+    actions = '<div class="wf-actions">'
+      + '<button class="btn primary" type="button" data-dsp-verb="ack" data-dsp-id="' + esc(d.id) + '">' + esc(ui('wf.ack')) + '</button> '
+      + '<button class="btn" type="button" data-dsp-verb="fail" data-dsp-id="' + esc(d.id) + '">' + esc(ui('wf.fail')) + '</button> '
+      + '<span class="muted small" id="dspMsg-' + esc(d.id) + '"></span></div>';
+  } else if (d.status === 'acked') {
+    const recent = (state.openMessages || []).filter((m) => m && m.id).slice(-10).reverse();
+    const opts = '<option value="">' + esc(ui('wf.resultMsgPh')) + '</option>'
+      + recent.map((m) => '<option value="' + esc(m.id) + '">' + esc((m.author || m.from || '?') + ': ' + quoteExcerpt(m.body || '')) + '</option>').join('');
+    actions = '<div class="wf-actions"><select id="dspResult-' + esc(d.id) + '">' + opts + '</select> '
+      + '<button class="btn primary" type="button" data-dsp-verb="complete" data-dsp-id="' + esc(d.id) + '">' + esc(ui('wf.complete')) + '</button> '
+      + '<button class="btn" type="button" data-dsp-verb="fail" data-dsp-id="' + esc(d.id) + '">' + esc(ui('wf.fail')) + '</button> '
+      + '<span class="muted small" id="dspMsg-' + esc(d.id) + '"></span></div>';
+  }
   return '<div class="wf-card"><div class="wf-inst">' + esc(d.instruction || '') + '</div>'
     + '<div class="wf-meta"><span class="wf-status">' + esc(statusLabel) + '</span>'
     + '<span>' + esc(wfAccountName(d.fromId)) + ' → ' + esc(wfAccountName(d.toId)) + '</span>'
     + (d.round ? '<span>' + esc(uiFmt('wf.round', d.round)) + '</span>' : '')
     + (d.resultMsgId ? '<span>' + esc(d.resultMsgId) + '</span>' : '')
-    + '</div></div>';
+    + '</div>' + actions + '</div>';
+}
+async function decideDispatch(id, verb) {
+  const msg = $('dspMsg-' + id);
+  let resultMsgId = null;
+  if (verb === 'complete') {
+    const sel = $('dspResult-' + id);
+    resultMsgId = sel ? sel.value : '';
+    if (!resultMsgId) { if (msg) msg.textContent = ui('wf.needResult'); return; }
+  }
+  try {
+    await window.chimera.api.dispatchDecide(id, verb, resultMsgId);
+    const gid = state.open && state.open.id;
+    if (gid) {
+      await loadWorkflow(gid);
+      state.workflow.panelOpen = true;
+      $('wfPanel').classList.remove('hidden');
+      renderWorkflowPanel();
+    }
+  } catch (err) {
+    if (msg) msg.textContent = ui('wf.decideFail') + errText(err);
+  }
 }
 function renderWorkflowPanel() {
   const box = $('wfPanel');
@@ -1426,6 +1462,9 @@ function renderWorkflowPanel() {
   const col = (titleKey, list) => '<div class="wf-col"><h4>' + esc(ui(titleKey)) + ' (' + list.length + ')</h4>'
     + (list.map(wfCardHtml).join('') || '<div class="muted small">' + esc(ui('wf.emptyCol')) + '</div>') + '</div>';
   box.innerHTML = col('wf.colPending', cols.pending) + col('wf.colAcked', cols.acked) + col('wf.colDone', cols.done);
+  box.querySelectorAll('[data-dsp-verb]').forEach((btn) => {
+    btn.addEventListener('click', () => decideDispatch(btn.dataset.dspId, btn.dataset.dspVerb));
+  });
 }
 function renderWorkflowContext() {
   const box = $('wfContext');

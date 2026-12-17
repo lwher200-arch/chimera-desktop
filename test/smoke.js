@@ -3895,7 +3895,7 @@ async function main() {
     // + 2（v0.3.43：agents/public-registry 总控台只读）
     // + 2（v0.3.45：inbox-status/dispatch-anchor-status 审批只读）
     // + 1（v0.3.46：create-dispatch AI 入口）。
-    assert.strictEqual(n, 66, `需 token 的 api 处理器应有 66 个包进 guardApi，实际 ${n} 个`);
+    assert.strictEqual(n, 67, `需 token 的 api 处理器应有 67 个包进 guardApi，实际 ${n} 个`);
     for (const ch of ['api:leaderboard', 'api:accounts', 'api:boards']) {
       assert.ok(mainSrc18.includes(`apiHandle('${ch}'`), `${ch} 须包 guardApi、带 session token`);
       assert.ok(!mainSrc18.includes(`ipcMain.handle('${ch}'`), `${ch} 不应再是 plain ipcMain.handle`);
@@ -3904,7 +3904,7 @@ async function main() {
     assert.ok(!mainSrc18.includes(`apiHandle('api:health'`), 'api:health 不应包 guardApi');
     assert.ok(mainSrc18.includes("realtime.on('session-expired'"), 'realtime session-expired 应有订阅');
     assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\(\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
-    ok('main.js 401 接线：guardApi + onSessionExpired + 66 个处理器 + 仅 health 除外');
+    ok('main.js 401 接线：guardApi + onSessionExpired + 67 个处理器 + 仅 health 除外');
   }
   // 18f. resetToLogin：抽函数在假 DOM 上跑；setTransport 遇 session-expired 调它。
   {
@@ -6602,7 +6602,7 @@ async function main() {
     assert.ok(renderer34.includes('window.chimera.api.groupContext(groupId)'), '应拉 context');
     assert.ok(renderer34.includes('groupContextPropose(state.open.id, text, sourceMsgIds)'), '沉淀应走 propose');
     assert.ok(renderer34.includes("if (kind === 'group') loadWorkflow(id)"), '打开群应加载工作流');
-    assert.ok(!renderer34.includes('api:dispatch-ack') && !renderer34.includes('dispatchAck'), '派活操作按钮后置，本版不接 ack');
+    assert.ok(renderer34.includes('dispatchDecide'), '派活操作按钮已接 dispatchDecide（§36 细查）');
     const html34 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
     for (const id of ['wfBadge', 'wfPanelBtn', 'wfContextBtn', 'wfPanel', 'wfContext']) {
       assert.ok(html34.includes('id="' + id + '"'), 'index.html 应有 #' + id);
@@ -6623,7 +6623,7 @@ async function main() {
       assert.strictEqual(typeof tr34._uiStrings.zh[k], 'string', '字典应含中文 ' + k);
       assert.strictEqual(typeof tr34._uiStrings.en[k], 'string', '字典应含英文 ' + k);
     }
-    ok('工作流接线：三层 IPC / 徽标面板抽屉元素 / i18n 中英齐 / 操作按钮后置');
+    ok('工作流接线：三层 IPC / 徽标面板抽屉元素 / i18n 中英齐');
   }
 
   // 35. 提议收件箱（2026-12-17 P1 第 4 步）：三层接线 + pane/nav + i18n。
@@ -6656,6 +6656,30 @@ async function main() {
       assert.strictEqual(typeof tr35._uiStrings.en[k], 'string', '字典应含英文 ' + k);
     }
     ok('提议收件箱接线：三层 IPC / pane+nav / diff 确认拒绝 / i18n 中英齐');
+  }
+
+  // 36. dispatch 操作按钮（2026-12-17 后置小项）：ack/complete/fail 三层接线。
+  {
+    const renderer36 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    assert.ok(renderer36.includes('async function decideDispatch(id, verb)'), '应有 decideDispatch');
+    assert.ok(renderer36.includes('window.chimera.api.dispatchDecide(id, verb, resultMsgId)'), '操作应走 dispatchDecide');
+    assert.ok(renderer36.includes('data-dsp-verb="ack"'), 'pending 卡应有 ack 按钮');
+    assert.ok(renderer36.includes('data-dsp-verb="complete"'), 'acked 卡应有 complete 按钮');
+    assert.ok(renderer36.includes('data-dsp-verb="fail"'), '应有 fail 按钮');
+    assert.ok(renderer36.includes("ui('wf.needResult')"), 'complete 未选结果消息应拦下');
+    const main36 = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    assert.ok(main36.includes("apiHandle('api:dispatch-decide'"), 'main 应注册 api:dispatch-decide');
+    const preload36 = fs.readFileSync(path.join(__dirname, '..', 'preload.js'), 'utf8');
+    assert.ok(preload36.includes('dispatchDecide:'), 'preload 应暴露 dispatchDecide');
+    const client36 = fs.readFileSync(path.join(__dirname, '..', 'lib', 'forumClient.js'), 'utf8');
+    assert.ok(client36.includes('decideDispatch(id, token, verb'), 'forumClient 应有 decideDispatch');
+    assert.ok(client36.includes('/api/dispatches/'), 'decideDispatch 应打 /api/dispatches/:id/:verb');
+    const tr36 = require(path.join(__dirname, '..', 'renderer', 'translate.js'));
+    for (const k of ['wf.ack', 'wf.complete', 'wf.fail', 'wf.resultMsgPh', 'wf.needResult']) {
+      assert.strictEqual(typeof tr36._uiStrings.zh[k], 'string', '字典应含中文 ' + k);
+      assert.strictEqual(typeof tr36._uiStrings.en[k], 'string', '字典应含英文 ' + k);
+    }
+    ok('dispatch 操作接线：三层 IPC / ack-complete-fail 按钮 / 结果消息选择 / i18n 中英齐');
   }
 
   console.log(`\nPASS: ${passed} 项全过`);
