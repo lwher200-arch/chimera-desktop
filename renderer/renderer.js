@@ -2449,7 +2449,7 @@ async function refreshEternaSections() {
   const ov = $('etOverview'), nodesBox = $('etNodes'), chainBox = $('etChain'), apprBox = $('etApproval'), relayBox = $('etRelay');
   if (!E || !ov || !nodesBox) return;
   ov.innerHTML = '<span class="muted small">' + ui('et.loading') + '</span>';
-  const [agentsR, registryR, nodeR, notifR, liveR, inboxR, anchorR] = await Promise.allSettled([
+  const [agentsR, registryR, nodeR, notifR, liveR, inboxR, anchorR, receiptsR] = await Promise.allSettled([
     window.chimera.api.agents('node'),
     window.chimera.api.publicRegistry(),
     window.chimera.node.status(),
@@ -2457,6 +2457,7 @@ async function refreshEternaSections() {
     window.chimera.api.etLive ? window.chimera.api.etLive() : Promise.reject(new Error('etLive unwired')),
     window.chimera.api.inboxStatus ? window.chimera.api.inboxStatus() : Promise.reject(new Error('inbox unwired')),
     window.chimera.api.dispatchAnchorStatus ? window.chimera.api.dispatchAnchorStatus() : Promise.reject(new Error('anchor unwired')),
+    window.chimera.api.approvalReceipts ? window.chimera.api.approvalReceipts() : Promise.reject(new Error('receipts unwired')),
   ]);
   const live = liveR.status === 'fulfilled' ? liveR.value : null;
   const agents = agentsR.status === 'fulfilled' ? ((agentsR.value && agentsR.value.agents) || []) : null;
@@ -2537,14 +2538,40 @@ async function refreshEternaSections() {
   }
 
   // 审批与收据（部分实接，v0.3.45）：通知计数 + 本人 inbox 状态 +
-  // dispatch 锚定队列实数；收据回执生产者未接明示挂账。
+  // dispatch 锚定队列实数 + 论坛回执面（2026-12-17 语义 §6）。
+  // 回执面未接通/取不到时保留 et.receiptUnwired 常驻标注且不显
+  // 数字；producerWired 真接通后才删标注（零回执显已接通暂无）。
+  // 徽标 partial 不改（relay 版本/队列未通）。
   if (apprBox) {
     const items = notifR.status === 'fulfilled'
       ? ((notifR.value && (notifR.value.items || notifR.value.notifications)) || []) : null;
     const inbox = inboxR.status === 'fulfilled' ? inboxR.value : null;
     const anchor = anchorR.status === 'fulfilled' ? anchorR.value : null;
-    const ap = E.summarizeApproval(inbox, anchor, items ? items.length : null);
+    const receipts = receiptsR.status === 'fulfilled' ? receiptsR.value : null;
+    const ap = E.summarizeApproval(inbox, anchor, items ? items.length : null, receipts);
     const num = (v) => (v == null ? '—' : v);
+    const rc = ap.receipts;
+    let receiptHtml;
+    if (rc.state === 'wired') {
+      receiptHtml = '<p>' + esc(uiFmt('et.receiptLine', num(rc.total), num(rc.pendingAck), num(rc.acked))) + '</p>'
+        + (rc.recent.length
+          ? '<ul class="et-receipts">' + rc.recent.map((r) => '<li class="muted small">'
+            + esc(uiFmt('et.receiptItem', num(r.seq), r.decision || '—', r.tool || '—',
+              r.recipientName || '—', r.createdTs ? fmtTime(r.createdTs) : '—'))
+            + '</li>').join('') + '</ul>'
+          : '');
+    } else if (rc.state === 'wired-empty') {
+      receiptHtml = '<p class="muted small">' + ui('et.receiptEmpty') + '</p>';
+    } else {
+      // unwired / unavailable：接口失败或回包畸形先明示，再保留
+      // 未接标注；producerWired=false 的正常回包只显未接标注。
+      const fail = receiptsR.status !== 'fulfilled'
+        ? '<p class="muted small">' + ui('et.receiptLoadFail')
+          + esc((receiptsR.reason && receiptsR.reason.message) || '') + '</p>'
+        : (rc.state === 'unavailable'
+          ? '<p class="muted small">' + ui('et.receiptLoadFail') + 'malformed response</p>' : '');
+      receiptHtml = fail + '<p class="muted small">' + ui('et.receiptUnwired') + '</p>';
+    }
     apprBox.innerHTML =
       (ap.notifications != null ? '<p><b>' + esc(uiFmt('et.approvalCount', ap.notifications)) + '</b></p>' : '')
       + (inbox
@@ -2555,11 +2582,14 @@ async function refreshEternaSections() {
         ? '<p class="muted small">' + esc(ap.anchorConfigured
             ? uiFmt('et.anchorLine', num(ap.anchorQueued)) : ui('et.anchorUnconfigured')) + '</p>'
         : '')
-      + '<p class="muted small">' + ui('et.receiptUnwired') + '</p>';
+      + receiptHtml;
   }
 
   // 中继（实接·只读，v0.3.45）：论坛主/备 health + 本机 relay
-  // 可达性；relay 需授权，版本/队列取不到明示。
+  // 探针（配置项 endpoints.relayLocal，默认 127.0.0.1:7676/readyz）；
+  // 探不到显式不可达并显示目标地址（url 列），不回退旧端口。
+  // relay 只读凭证未发：版本/队列显未接文案，不显数字；健康
+  // 探针状态（可达需授权/不可达）照常显。
   if (relayBox) {
     const rs = E.summarizeRelay(live && live.relay);
     const line = (labelKey, p) => {
@@ -2574,7 +2604,9 @@ async function refreshEternaSections() {
       + line('et.relayForumPrimary', rs.forumPrimary)
       + line('et.relayForumFallback', rs.forumFallback)
       + line('et.relayLocal', rs.relayLocal)
-      + '</tbody></table>';
+      + '</tbody></table>'
+      + (rs.versionQueue && rs.versionQueue.state === 'unwired'
+        ? '<p class="muted small">' + ui('et.relayVersionQueueUnwired') + '</p>' : '');
   }
 }
 // 开发工具六件（v0.3.44，A 档）：界面只调 window.chimera.dev，
@@ -4001,7 +4033,7 @@ async function loadSettings() {
       window.chimera.api.accounts().catch(() => ({ accounts: [] })),
       window.chimera.api.workspaceBindings().catch(() => ({ bindings: [] })),
       window.chimera.api.outboxStatus().catch(() => ({ pending: 0, failed: 0, total: 0 })),
-      window.chimera.api.getEndpoints().catch(() => ({ l2Rpc: null, apiFallback: null })),
+      window.chimera.api.getEndpoints().catch(() => ({ l2Rpc: null, apiFallback: null, relayLocal: null })),
       window.chimera.api.updateStaged().catch(() => ({ stagedVersion: null })),
       window.chimera.api.updateAuto().catch(() => ({ autoUpdate: true, stagedVersion: null })),
       window.chimera.app.getVersion().catch(() => ''),
@@ -4095,10 +4127,12 @@ function renderSettings() {
     + (s.active ? '<div class="settings-sec"><h3>' + ui('settings.workspace') + '</h3><div class="comm-form">'
       + '<div class="form-row"><button class="btn" data-action="unlink-workspace" data-binding-id="' + esc(s.active.id || '') + '">' + ui('settings.unlink') + '</button><span class="comm-err" id="settingsUnlinkErr"></span></div>'
       + '</div></div>' : '')
-    // E 服务地址（写操作）：L2 RPC + 论坛备用地址，留空恢复默认；改完立即生效。
+    // E 服务地址（写操作）：L2 RPC + 论坛备用地址 + relay 探针地址，
+    // 留空恢复默认；改完立即生效。relayLocal 只存地址不存凭证。
     + '<div class="settings-sec"><h3>' + ui('settings.endpoints') + '</h3><div class="comm-form">'
     + '<input type="text" id="settingsL2Rpc" placeholder="' + esc(ui('settings.l2Rpc')) + '" value="' + esc(ep.l2Rpc || '') + '">'
     + '<input type="text" id="settingsApiFallback" placeholder="' + esc(ui('settings.apiFallback')) + '" value="' + esc(ep.apiFallback || '') + '">'
+    + '<input type="text" id="settingsRelayLocal" placeholder="' + esc(ui('settings.relayLocal')) + '" value="' + esc(ep.relayLocal || '') + '">'
     + '<div class="muted small">' + ui('settings.endpointsHint') + '</div>'
     + '<div class="form-row"><button class="btn primary" data-action="save-endpoints">' + ui('settings.endpointsSave') + '</button><span class="comm-err" id="settingsEndpointsErr"></span></div>'
     + '</div></div>'
@@ -4162,9 +4196,11 @@ $('settingsBody').addEventListener('click', async (e) => {
   if (action === 'save-endpoints') {
     const l2Rpc = ($('settingsL2Rpc') || {}).value || '';
     const apiFallback = ($('settingsApiFallback') || {}).value || '';
+    const relayLocal = ($('settingsRelayLocal') || {}).value || '';
     t.disabled = true;
     try {
-      await window.chimera.api.setEndpoints({ l2Rpc, apiFallback });
+      // 三键同传：set-endpoints 整对象覆盖，漏传 relayLocal 会丢配置。
+      await window.chimera.api.setEndpoints({ l2Rpc, apiFallback, relayLocal });
       setErr('settingsEndpointsErr', ui('settings.endpointsSaved'));
       await loadSettings();
     } catch (err) { setErr('settingsEndpointsErr', errText(err)); }

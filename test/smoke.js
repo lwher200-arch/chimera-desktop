@@ -3894,8 +3894,9 @@ async function main() {
     // group-context/group-context-propose 群工作流呈现）
     // + 2（v0.3.43：agents/public-registry 总控台只读）
     // + 2（v0.3.45：inbox-status/dispatch-anchor-status 审批只读）
-    // + 1（v0.3.46：create-dispatch AI 入口）。
-    assert.strictEqual(n, 67, `需 token 的 api 处理器应有 67 个包进 guardApi，实际 ${n} 个`);
+    // + 1（v0.3.46：create-dispatch AI 入口）
+    // + 1（收据随版：approval-receipts 审批回执只读）。
+    assert.strictEqual(n, 68, `需 token 的 api 处理器应有 68 个包进 guardApi，实际 ${n} 个`);
     for (const ch of ['api:leaderboard', 'api:accounts', 'api:boards']) {
       assert.ok(mainSrc18.includes(`apiHandle('${ch}'`), `${ch} 须包 guardApi、带 session token`);
       assert.ok(!mainSrc18.includes(`ipcMain.handle('${ch}'`), `${ch} 不应再是 plain ipcMain.handle`);
@@ -3904,7 +3905,7 @@ async function main() {
     assert.ok(!mainSrc18.includes(`apiHandle('api:health'`), 'api:health 不应包 guardApi');
     assert.ok(mainSrc18.includes("realtime.on('session-expired'"), 'realtime session-expired 应有订阅');
     assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\(\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
-    ok('main.js 401 接线：guardApi + onSessionExpired + 67 个处理器 + 仅 health 除外');
+    ok('main.js 401 接线：guardApi + onSessionExpired + 68 个处理器 + 仅 health 除外');
   }
   // 18f. resetToLogin：抽函数在假 DOM 上跑；setTransport 遇 session-expired 调它。
   {
@@ -5920,7 +5921,7 @@ async function main() {
     const tmp28 = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-store-28-'));
     try {
       const st28 = new Store(path.join(tmp28, 'state.json'));
-      assert.deepStrictEqual(st28.state.endpoints, { l2Rpc: null, apiFallback: null }, '新 Store 地址配置默认应全 null');
+      assert.deepStrictEqual(st28.state.endpoints, { l2Rpc: null, apiFallback: null, relayLocal: null }, '新 Store 地址配置默认应全 null');
       assert.strictEqual(st28.state.updater.stagedVersion, null, '新 Store 暂存版本默认应为 null');
       st28.update((s) => { s.endpoints.l2Rpc = 'http://127.0.0.1:9545'; s.endpoints.apiFallback = 'http://127.0.0.1:8899'; s.updater.stagedVersion = '0.3.21'; });
       const st28b = new Store(path.join(tmp28, 'state.json'));
@@ -5929,7 +5930,7 @@ async function main() {
       assert.strictEqual(st28b.state.updater.stagedVersion, '0.3.21', '暂存版本应持久化');
       fs.writeFileSync(path.join(tmp28, 'old.json'), JSON.stringify({ version: 1 }));
       const st28c = new Store(path.join(tmp28, 'old.json'));
-      assert.deepStrictEqual(st28c.state.endpoints, { l2Rpc: null, apiFallback: null }, '老 state 文件缺 endpoints 时应补默认值');
+      assert.deepStrictEqual(st28c.state.endpoints, { l2Rpc: null, apiFallback: null, relayLocal: null }, '老 state 文件缺 endpoints 时应补默认值');
       ok('地址配置：默认值/优先级/setFallback/Store 持久化全过');
     } finally {
       fs.rmSync(tmp28, { recursive: true, force: true });
@@ -6059,7 +6060,7 @@ async function main() {
     assert.ok(rendererSrc.includes("'report-post', 'appeal-post'"), '团队讨论委托白名单应含 appeal-post');
     assert.ok(rendererSrc.includes("window.chimera.api.changePassword(cur, nw)"), '设置页改密码应调 changePassword');
     assert.ok(rendererSrc.includes("window.chimera.api.workspaceUnlink(id)"), '设置页解绑应调 workspaceUnlink');
-    assert.ok(rendererSrc.includes("window.chimera.api.setEndpoints({ l2Rpc, apiFallback })"), '设置页保存地址应调 setEndpoints');
+    assert.ok(rendererSrc.includes("window.chimera.api.setEndpoints({ l2Rpc, apiFallback, relayLocal })"), '设置页保存地址应调 setEndpoints');
     assert.ok(rendererSrc.includes("watchMentionTyping('newPostBody', 'teamMentionPicker')"), '团队讨论编辑器应接 @ 选择器');
     assert.ok(rendererSrc.includes("saveDraft('team:' + state.community.id"), '团队讨论应按 team:<id> 存草稿');
     assert.ok(rendererSrc.includes('captureCommunityInputs()'), 'renderCommunity 重建前应捕获正在输入的文字');

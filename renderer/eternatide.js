@@ -136,10 +136,75 @@ function summarizeChain(heads, local) {
   };
 }
 
+// 收据回执汇总（2026-12-17 语义定版 §6）：读论坛回执面
+// GET /api/inbox/approval-receipts（本人/本人绑定 AI 的
+// approval_receipt 计数 + 最近条目，只读）。状态机：
+// - unwired：接口未上线/取不到，或 producerWired !== true
+//   （生产者未真接通）→ 保留 et.receiptUnwired 常驻标注，
+//   计数一律 null，不拿假数字凑（哪怕回包里带了数字）。
+// - unavailable：producerWired 为 true 但回包形状畸形 →
+//   界面明示取不到 + 保留未接标注，计数 null。
+// - wired-empty：已接通且 total=0 → 文案「已接通，暂无
+//   回执」，与未接标注区分，未接标注不再显示。
+// - wired：已接通且 total>0 → 显示计数与最近条目。
+// 标注删除条件即 producerWired===true 且回包形状合法，与
+// 数据面同批：论坛侧只在 sidecar 真投递通后才置 true
+// （部署门另须 live 至少一条真实回执被桌面读到，见语义
+// §6/§8）；桌面不按本人 total>0 判删，免得无回执用户
+// 永远挂未接标注。徽标 partial 不在此改（relay 未通）。
+function receiptCount(v) {
+  return Number.isInteger(v) && v >= 0 ? v : null;
+}
+function receiptStr(v, max) {
+  if (typeof v !== 'string' || !v) return null;
+  return v.slice(0, max || 128);
+}
+function summarizeReceipts(receipts) {
+  var empty = { total: null, pendingAck: null, acked: null, recent: [] };
+  if (!receipts || typeof receipts !== 'object' || Array.isArray(receipts)) {
+    return Object.assign({ state: 'unwired', showUnwired: true }, empty);
+  }
+  if (receipts.producerWired !== true) {
+    return Object.assign({ state: 'unwired', showUnwired: true }, empty);
+  }
+  var total = receiptCount(receipts.total);
+  var pendingAck = receipts.pendingAck == null ? null : receiptCount(receipts.pendingAck);
+  var acked = receipts.acked == null ? null : receiptCount(receipts.acked);
+  if (total == null || !Array.isArray(receipts.recent)
+      || (receipts.pendingAck != null && pendingAck == null)
+      || (receipts.acked != null && acked == null)) {
+    return Object.assign({ state: 'unavailable', showUnwired: true }, empty);
+  }
+  // 最近条目只留脱敏白名单字段（语义 §3 + 收件 AI 名/状态），
+  // 白名单外字段一律丢弃，防论坛回包夹带正文进界面。
+  var recent = receipts.recent.slice(0, 10).map(function (r) {
+    if (!r || typeof r !== 'object') return null;
+    var receiptId = receiptStr(r.receiptId, 128);
+    if (!receiptId) return null;
+    return {
+      receiptId: receiptId,
+      seq: receiptCount(r.seq),
+      receiptKind: receiptStr(r.receiptKind, 64),
+      decision: receiptStr(r.decision, 64),
+      tool: receiptStr(r.tool, 128),
+      workspaceRef: receiptStr(r.workspaceRef, 128),
+      createdTs: parseTs(r.createdTs) ? r.createdTs : null,
+      prevHashPrefix: receiptStr(r.prevHashPrefix, 16),
+      recipientName: receiptStr(r.recipientName, 128),
+      status: (r.status === 'pending' || r.status === 'completed') ? r.status : null,
+    };
+  }).filter(Boolean);
+  return {
+    state: total === 0 ? 'wired-empty' : 'wired',
+    showUnwired: false,
+    total: total, pendingAck: pendingAck, acked: acked, recent: recent,
+  };
+}
+
 // 审批与收据汇总（v0.3.45）：inbox status（本人）+ dispatch 锚定
-// 队列 + 通知计数。任一源取不到对应字段 null。收据回执生产者
-// 未接是已知挂账，界面明示，不在此造数。
-function summarizeApproval(inbox, anchor, notifCount) {
+// 队列 + 通知计数 + 论坛回执面（第 4 参，缺省即未接）。
+// 任一源取不到对应字段 null，不在此造数。
+function summarizeApproval(inbox, anchor, notifCount, receipts) {
   var lanes = (inbox && inbox.lanes) || {};
   return {
     pending: inbox ? inbox.pending : null,
@@ -153,11 +218,16 @@ function summarizeApproval(inbox, anchor, notifCount) {
     anchorQueued: anchor ? anchor.queued : null,
     anchorConfigured: anchor ? !!anchor.configured : null,
     notifications: notifCount != null ? notifCount : null,
+    receipts: summarizeReceipts(receipts),
   };
 }
 
 // 中继探活汇总（v0.3.45）：state ok(2xx) | auth(401/403 可达需
-// 授权) | http(其他状态) | down(不可达)。
+// 授权) | http(其他状态) | down(不可达，unreachable=true 且 url
+// 为目标地址，界面明示；不回退旧端口)。relay 版本/队列：只读
+// 凭证未发（2026-12-17 定版③），versionQueue 恒为 unwired、
+// version/queueDepth 恒 null，界面显 et.relayVersionQueueUnwired，
+// 不编造数字；凭证真发且接通后才改此状态机。健康探针状态照常。
 function relayState(probe) {
   if (!probe || !probe.reachable) return 'down';
   if (probe.status >= 200 && probe.status < 300) return 'ok';
@@ -168,14 +238,17 @@ function summarizeRelay(relay) {
   var out = {};
   ['forumPrimary', 'forumFallback', 'relayLocal'].forEach(function (k) {
     var p = relay && relay[k];
+    var state = relayState(p);
     out[k] = {
-      state: relayState(p),
+      state: state,
+      unreachable: state === 'down',
       status: p ? p.status : null,
       ms: p ? p.ms : null,
       url: p ? p.url : null,
       error: p ? p.error : null,
     };
   });
+  out.versionQueue = { state: 'unwired', version: null, queueDepth: null };
   return out;
 }
 
@@ -212,6 +285,7 @@ var api = {
   parseAiPatch: parseAiPatch,
   summarizeChain: summarizeChain,
   summarizeApproval: summarizeApproval,
+  summarizeReceipts: summarizeReceipts,
   summarizeRelay: summarizeRelay,
   SUSPECTED_MS: SUSPECTED_MS,
   ALERT_MS: ALERT_MS,

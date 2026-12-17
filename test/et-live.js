@@ -1,9 +1,19 @@
 'use strict';
 /* test/et-live.js — v0.3.45 总控台 live 探针单测（注入 fetch，不联网）。
  * 覆盖：链头三档解析、单档失败不掩盖、RPC 不可达明示、
- * 中继探活 reachable/status 区分、汇总纯逻辑。 */
+ * 中继探活 reachable/status 区分、汇总纯逻辑；
+ * relay 探针配置化（2026-12-17 定版③④）：默认 7676、配置覆盖、
+ * 探不到显式 unreachable 且不回退旧端口、非法值明示、
+ * 版本/队列未接状态、store endpoints 默认与旧文件合并。 */
 const assert = require('assert');
-const { chainHeads, httpProbe, relayProbes, blockHeight } = require('../lib/etLive');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const {
+  chainHeads, httpProbe, relayProbes, blockHeight,
+  RELAY_LOCAL, RELAY_LOCAL_DEFAULT, relayLocalTarget,
+} = require('../lib/etLive');
+const { Store, DEFAULT_STATE } = require('../lib/store');
 const E = require('../renderer/eternatide');
 
 let passed = 0;
@@ -108,6 +118,122 @@ function rpcFetch(map) {
   assert.strictEqual(rs.forumFallback.state, 'down');
   assert.strictEqual(rs.relayLocal.state, 'auth');
   ok('summarizeRelay ok/down/auth');
+
+  // relay 探针默认目标：null/未传 = 127.0.0.1:7676/readyz，只探一次。
+  assert.strictEqual(RELAY_LOCAL_DEFAULT, 'http://127.0.0.1:7676/readyz');
+  assert.strictEqual(RELAY_LOCAL, RELAY_LOCAL_DEFAULT);
+  assert.deepStrictEqual(relayLocalTarget(null),
+    { url: 'http://127.0.0.1:7676/readyz', configured: false, valid: true });
+  assert.deepStrictEqual(relayLocalTarget('  '),
+    { url: 'http://127.0.0.1:7676/readyz', configured: false, valid: true });
+  const seenDefault = [];
+  const relayDefault = await relayProbes({}, {
+    fetch: async (url) => { seenDefault.push(url); return { status: 401 }; },
+  });
+  assert.deepStrictEqual(seenDefault, ['http://127.0.0.1:7676/readyz']);
+  assert.strictEqual(relayDefault.relayLocal.url, 'http://127.0.0.1:7676/readyz');
+  assert.strictEqual(relayDefault.relayLocal.reachable, true);
+  assert.strictEqual(relayDefault.relayLocal.status, 401);
+  ok('relay 探针默认目标 7676');
+
+  // 配置覆盖生效：endpoints.relayLocal 传什么探什么（完整 URL）。
+  const seenCustom = [];
+  const relayCustom = await relayProbes(
+    { relayLocal: 'http://127.0.0.1:9999/readyz' },
+    { fetch: async (url) => { seenCustom.push(url); return { status: 200 }; } },
+  );
+  assert.deepStrictEqual(seenCustom, ['http://127.0.0.1:9999/readyz']);
+  assert.strictEqual(relayCustom.relayLocal.url, 'http://127.0.0.1:9999/readyz');
+  assert.strictEqual(relayCustom.relayLocal.status, 200);
+  ok('relay 探针配置覆盖生效');
+
+  // 探不到：显式 unreachable（reachable=false + 目标地址 + error），
+  // 只探配置目标一次，不回退旧端口、不重试别的地址。
+  const seenDown = [];
+  const relayDown = await relayProbes(
+    { relayLocal: 'http://127.0.0.1:7676/readyz' },
+    { fetch: async (url) => { seenDown.push(url); throw new Error('ECONNREFUSED'); } },
+  );
+  assert.deepStrictEqual(seenDown, ['http://127.0.0.1:7676/readyz']);
+  assert.strictEqual(relayDown.relayLocal.reachable, false);
+  assert.strictEqual(relayDown.relayLocal.url, 'http://127.0.0.1:7676/readyz');
+  assert.ok(relayDown.relayLocal.error.includes('ECONNREFUSED'));
+  const rsDown = E.summarizeRelay(relayDown);
+  assert.strictEqual(rsDown.relayLocal.state, 'down');
+  assert.strictEqual(rsDown.relayLocal.unreachable, true);
+  assert.strictEqual(rsDown.relayLocal.url, 'http://127.0.0.1:7676/readyz');
+  ok('relay 探不到显式 unreachable 显示目标、不回退');
+
+  // 非法配置值：不发请求、不回默认，显式不可达并明示非法
+  // （写入侧 settings:set-endpoints 同口径拒绝，见 main.js）。
+  for (const bad of ['127.0.0.1:7676/readyz', 'ftp://127.0.0.1/readyz', 'http://']) {
+    const seenBad = [];
+    const relayBad = await relayProbes({ relayLocal: bad }, {
+      fetch: async (url) => { seenBad.push(url); return { status: 200 }; },
+    });
+    assert.deepStrictEqual(seenBad, [], bad);
+    assert.strictEqual(relayBad.relayLocal.reachable, false, bad);
+    assert.strictEqual(relayBad.relayLocal.url, bad, bad);
+    assert.ok(relayBad.relayLocal.error.includes('invalid relayLocal URL'), bad);
+  }
+  ok('relay 非法配置值明示不可达、不回默认');
+
+  // 版本/队列未接：只读凭证未发，恒 unwired 且数字恒 null，
+  // 健康探针状态（auth/down）不受影响照常显。
+  for (const input of [null, {}, {
+    relayLocal: { reachable: true, status: 401, ms: 3, url: 'http://127.0.0.1:7676/readyz' },
+  }, relayDown]) {
+    const r = E.summarizeRelay(input);
+    assert.deepStrictEqual(r.versionQueue,
+      { state: 'unwired', version: null, queueDepth: null });
+  }
+  assert.strictEqual(E.summarizeRelay({
+    relayLocal: { reachable: true, status: 401, ms: 3 },
+  }).relayLocal.state, 'auth');
+  ok('relay 版本/队列未接状态、健康状态照常');
+
+  // store：endpoints.relayLocal 默认 null；旧 state 文件（无此键）
+  // 加载后补 null 不丢其他键；整对象覆盖三键齐写后读回一致。
+  assert.strictEqual(DEFAULT_STATE.endpoints.relayLocal, null);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'et-live-store-'));
+  try {
+    const file = path.join(tmpDir, 'state.json');
+    fs.writeFileSync(file, JSON.stringify({
+      endpoints: { l2Rpc: 'http://rpc.example', apiFallback: null },
+    }));
+    const store = new Store(file);
+    assert.strictEqual(store.state.endpoints.l2Rpc, 'http://rpc.example');
+    assert.strictEqual(store.state.endpoints.relayLocal, null);
+    store.update((s) => {
+      s.endpoints = {
+        l2Rpc: null, apiFallback: null,
+        relayLocal: 'http://127.0.0.1:9999/readyz',
+      };
+    });
+    const reloaded = new Store(file);
+    assert.strictEqual(reloaded.state.endpoints.relayLocal, 'http://127.0.0.1:9999/readyz');
+    assert.ok('l2Rpc' in reloaded.state.endpoints);
+    assert.ok('apiFallback' in reloaded.state.endpoints);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  ok('store endpoints.relayLocal 默认/旧文件合并/整对象覆盖');
+
+  // 文案双键 + 旧端口字面量不进代码与文案（拼接构造，避免字面量
+  // 本身留在测试里；etLive/translate/renderer/eternatide 四文件）。
+  const oldPort = '70' + '70';
+  const translate = fs.readFileSync(
+    path.join(__dirname, '..', 'renderer', 'translate.js'), 'utf8');
+  assert.strictEqual(translate.split("'et.relayVersionQueueUnwired'").length - 1, 2);
+  assert.strictEqual(translate.split("'settings.relayLocal'").length - 1, 2);
+  assert.ok(translate.includes('relay 只读凭证未发，版本/队列未接'));
+  assert.ok(translate.includes('version/queue not wired'));
+  for (const rel of ['lib/etLive.js', 'lib/store.js', 'main.js',
+    'renderer/translate.js', 'renderer/eternatide.js', 'renderer/renderer.js']) {
+    const text = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+    assert.ok(!text.includes(oldPort), rel + ' 仍含旧端口');
+  }
+  ok('relay 未接文案 zh/en 双键、旧端口无残留');
 
   console.log(`et-live: ${passed} passed`);
 })().catch((err) => { console.error(err); process.exit(1); });
