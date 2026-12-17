@@ -2615,7 +2615,7 @@ async function main() {
   {
     const asarBytes = Buffer.from('fake-asar-bytes-v021');
     const asarSha = sha256Hex(asarBytes);
-    const manifest = { version: '0.2.1', asarUrl: 'https://example.invalid/app.asar', sha256: asarSha, notes: 'test' };
+    const manifest = { version: '0.2.1', asarUrl: 'https://github.com/lwher200-arch/chimera-desktop/releases/download/v0.2.1/app.asar', sha256: asarSha, notes: 'test' };
     // 404：未发布清单
     {
       const up = new AppUpdater({
@@ -2676,7 +2676,7 @@ async function main() {
   {
     const asarBytes = Buffer.from('fake-asar-bytes-v021');
     const asarSha = sha256Hex(asarBytes);
-    const info = { version: '0.2.1', asarUrl: 'https://example.invalid/app.asar', sha256: asarSha };
+    const info = { version: '0.2.1', asarUrl: 'https://github.com/lwher200-arch/chimera-desktop/releases/download/v0.2.1/app.asar', sha256: asarSha };
     // 成功：暂存 asar + pending.json，内容与 sha 一致
     {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-upd-ok-'));
@@ -2798,7 +2798,7 @@ async function main() {
       fs.writeFileSync(asarPath, Buffer.from('old-asar-v020'));
       const newBytes = Buffer.from('new-asar-v021-full-flow');
       const newSha = sha256Hex(newBytes);
-      const manifest = { version: '0.2.1', asarUrl: 'https://example.invalid/app.asar', sha256: newSha };
+      const manifest = { version: '0.2.1', asarUrl: 'https://github.com/lwher200-arch/chimera-desktop/releases/download/v0.2.1/app.asar', sha256: newSha };
       const up = new AppUpdater({
         currentVersion: '0.2.0', userDataDir: tmp, appAsarPath: asarPath,
         getBase: () => 'https://forum.coldhao.win',
@@ -4239,7 +4239,7 @@ async function main() {
   {
     const asarBytes = Buffer.from('fake-asar-bytes-v0313');
     const asarSha = sha256Hex(asarBytes);
-    const manifest = { version: '0.3.13', asarUrl: 'https://example.invalid/app.asar', sha256: asarSha, notes: 'test' };
+    const manifest = { version: '0.3.13', asarUrl: 'https://github.com/lwher200-arch/chimera-desktop/releases/download/v0.2.1/app.asar', sha256: asarSha, notes: 'test' };
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-upd-staged-'));
     try {
       const up = new AppUpdater({
@@ -6325,7 +6325,7 @@ async function main() {
     try {
       const newBytes = Buffer.from('fake-asar-bytes-manual-v2');
       const newSha = sha256Hex(newBytes);
-      const manifest = { version: '0.9.9', asarUrl: 'https://example.invalid/app.asar', sha256: newSha, notes: '修了翻译切换' };
+      const manifest = { version: '0.9.9', asarUrl: 'https://github.com/lwher200-arch/chimera-desktop/releases/download/v0.2.1/app.asar', sha256: newSha, notes: '修了翻译切换' };
       const asarPath = path.join(tmp, 'app.asar');
       fs.writeFileSync(asarPath, Buffer.from('old-asar-bytes'));
       const up = new AppUpdater({
@@ -6481,7 +6481,7 @@ async function main() {
     const wsSrc32 = fs.readFileSync(path.join(__dirname, '..', 'lib', 'wsClient.js'), 'utf8');
     assert.ok(wsSrc32.includes('fetchStreamTicket(ticketBase, this.token)'), 'WS 建连前应换票');
     assert.ok(wsSrc32.includes("url.searchParams.set('ticket', ticket)"), 'WS 应带 ?ticket=');
-    assert.ok(wsSrc32.includes("else if (this.token) url.searchParams.set('token', this.token)"), 'WS 换票失败应回退 ?token=');
+    assert.ok(wsSrc32.includes("else if (this.token && isAllowedBaseUrl(url.toString())) url.searchParams.set('token', this.token)"), 'WS 换票失败应回退 ?token=（scheme 门控后）');
     const mainSrc32 = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
     assert.ok(mainSrc32.includes('adoptRotatedToken(await client.changePassword(sessionToken(), currentPassword, newPassword))'), '改密响应应走 token 轮换替换');
     assert.ok(mainSrc32.includes('encToken: encToken(rotated)'), '轮换 token 应加密落盘');
@@ -6681,6 +6681,136 @@ async function main() {
       assert.strictEqual(typeof tr36._uiStrings.en[k], 'string', '字典应含英文 ' + k);
     }
     ok('dispatch 操作接线：三层 IPC / ack-complete-fail 按钮 / 结果消息选择 / i18n 中英齐');
+  }
+
+  // scheme 门控（2026-12-17）：基地址校验 / 凭据门控 / asar 白名单。
+  {
+    const { isAllowedBaseUrl, isAllowedAsarUrl, sanitizeBaseUrl } = require('../lib/urlPolicy');
+    // 基地址：https 公网过、http 尾网过、http 公网拒、http localhost 过。
+    assert.strictEqual(isAllowedBaseUrl('https://forum.coldhao.win'), true);
+    assert.strictEqual(isAllowedBaseUrl('https://example.com:8443'), true);
+    assert.strictEqual(isAllowedBaseUrl('http://100.101.240.65:8899'), true, '尾网备路必须仍可用');
+    assert.strictEqual(isAllowedBaseUrl('http://100.64.0.1'), true, '100.64.0.0/10 下界');
+    assert.strictEqual(isAllowedBaseUrl('http://100.127.255.254'), true, '100.64.0.0/10 上界');
+    assert.strictEqual(isAllowedBaseUrl('http://100.128.0.1'), false, '100.128 已出尾网段');
+    assert.strictEqual(isAllowedBaseUrl('http://100.63.255.254'), false, '100.63 未入尾网段');
+    assert.strictEqual(isAllowedBaseUrl('http://[fd7a:115c:a1e0::1]:8899'), true, '尾网 IPv6');
+    assert.strictEqual(isAllowedBaseUrl('http://[fd7a:115c:a1e1::1]'), false, '非尾网 IPv6 段');
+    assert.strictEqual(isAllowedBaseUrl('http://127.0.0.1:8899'), true);
+    assert.strictEqual(isAllowedBaseUrl('http://localhost:8899'), true);
+    assert.strictEqual(isAllowedBaseUrl('http://[::1]:8899'), true);
+    assert.strictEqual(isAllowedBaseUrl('http://example.com'), false, '公网明文 http 拒');
+    assert.strictEqual(isAllowedBaseUrl('http://192.168.1.10:8899'), false, '局域网明文 http 拒');
+    assert.strictEqual(isAllowedBaseUrl('ws://100.101.240.65:8899'), true);
+    assert.strictEqual(isAllowedBaseUrl('ws://example.com'), false);
+    assert.strictEqual(isAllowedBaseUrl('wss://example.com'), true);
+    assert.strictEqual(isAllowedBaseUrl('ftp://example.com'), false);
+    assert.strictEqual(isAllowedBaseUrl('not a url'), false);
+    assert.strictEqual(sanitizeBaseUrl('http://example.com', PRIMARY_BASE), PRIMARY_BASE);
+    assert.strictEqual(sanitizeBaseUrl('http://100.101.240.65:8899/', FALLBACK_BASE), 'http://100.101.240.65:8899');
+    ok('urlPolicy 基地址校验：https/尾网/回环过，公网与局域网明文拒');
+
+    // resolver 入口：构造参数与 setFallback 的公网明文 http 被拒/回落。
+    const rBad = new ServerResolver({ primary: 'http://example.com', fallback: 'http://8.8.8.8:8899' });
+    assert.strictEqual(rBad.primary, PRIMARY_BASE, '不合规主地址回落默认');
+    assert.strictEqual(rBad.fallback, FALLBACK_BASE, '不合规备地址回落默认尾网');
+    assert.strictEqual(rBad.setFallback('http://evil.example.com'), FALLBACK_BASE, 'setFallback 公网明文拒绝、保持原值');
+    assert.strictEqual(rBad.setFallback('https://backup.example.com'), 'https://backup.example.com', 'setFallback https 任意域名允许');
+    assert.strictEqual(rBad.setFallback('http://100.101.240.65:8899'), 'http://100.101.240.65:8899', '尾网备路仍可设');
+    assert.strictEqual(await rBad.probe('http://example.com'), false, '不合规基地址不探测');
+    rBad.stop();
+    ok('ServerResolver：不合规基地址回落/拒绝，尾网备路保留');
+
+    // forumClient 凭据门控：公网明文目标带 token/密码直接抛错、不发请求。
+    const origFetch = global.fetch;
+    let fetchCalls = 0;
+    global.fetch = async () => { fetchCalls += 1; return { ok: true, status: 200, text: async () => '{"ok":true}' }; };
+    try {
+      const bad = new ForumClient('http://example.com');
+      await assert.rejects(bad.getMe('tok'), (e) => e && e.code === 'INSECURE_CREDENTIAL_TARGET', 'token 发往公网明文应被门控');
+      await assert.rejects(bad.humanLogin('u', 'p'), (e) => e && e.code === 'INSECURE_CREDENTIAL_TARGET', '密码发往公网明文应被门控');
+      await assert.rejects(bad.changePassword('tok', 'a', 'b'), (e) => e && e.code === 'INSECURE_CREDENTIAL_TARGET', '改密发往公网明文应被门控');
+      assert.strictEqual(fetchCalls, 0, '门控时不应发出任何请求');
+      const tail = new ForumClient('http://100.101.240.65:8899');
+      assert.deepStrictEqual(await tail.getMe('tok'), { ok: true }, '尾网备路带 token 应放行');
+      const pub = new ForumClient('https://forum.coldhao.win');
+      assert.deepStrictEqual(await pub.humanLogin('u', 'p'), { ok: true }, 'https 登录应放行');
+      assert.strictEqual(fetchCalls, 2);
+    } finally { global.fetch = origFetch; }
+    ok('ForumClient 凭据门控：公网明文拒发，尾网/https 放行');
+
+    // SSE ?token= 回退门控：公网明文目标不带 token 连接。
+    {
+      const urls = [];
+      const origFetch2 = global.fetch;
+      global.fetch = async (url) => { urls.push(String(url)); return { ok: false, status: 401, body: null }; };
+      try {
+        const sse = new SseClient('http://example.com', { token: 'secret-token' });
+        await assert.rejects(sse._connectOnce(), /SSE connect failed/);
+        assert.strictEqual(urls.length, 1, '换票应被门控跳过，只剩建连请求');
+        assert.ok(!urls[0].includes('secret-token'), '公网明文 SSE URL 不应带 token');
+        const sseTail = new SseClient('http://100.101.240.65:8899', { token: 'secret-token' });
+        urls.length = 0;
+        await assert.rejects(sseTail._connectOnce(), /SSE connect failed/);
+        assert.ok(urls.some((u) => u.includes('/api/stream-ticket')), '尾网应先换票');
+      } finally { global.fetch = origFetch2; }
+    }
+    ok('SSE token 回退门控：公网明文不带 token，尾网照常换票');
+
+    // WS ?token= 回退门控：公网明文 ws 不带 token。
+    {
+      const origWs = global.WebSocket;
+      const origFetch3 = global.fetch;
+      global.fetch = async () => ({ ok: false, status: 401 }); // 换票失败，走 ?token= 回退
+      let captured = null;
+      global.WebSocket = class {
+        constructor(url) { captured = String(url); setTimeout(() => this.onclose && this.onclose({ code: 1006 }), 0); }
+        close() {}
+      };
+      try {
+        const wsBad = new WsClient('http://example.com', { token: 'secret-token' });
+        await assert.rejects(wsBad._connectOnce(), /WS 连接失败/);
+        assert.ok(captured && !captured.includes('secret-token'), '公网明文 WS URL 不应带 token');
+        const wsTail = new WsClient('http://100.101.240.65:8899', { token: 'secret-token' });
+        captured = null;
+        await assert.rejects(wsTail._connectOnce(), /WS 连接失败/);
+        // 尾网换票走真实 fetch 会失败回 null，随后 ?token= 回退应带 token。
+        assert.ok(captured && captured.includes('token=secret-token'), '尾网 WS 回退应带 token');
+      } finally { global.WebSocket = origWs; global.fetch = origFetch3; }
+    }
+    ok('WS token 回退门控：公网明文不带 token，尾网回退保留');
+
+    // asarUrl 白名单：github/forum https 过，任意 https 拒，尾网 http 过。
+    assert.strictEqual(isAllowedAsarUrl('https://github.com/lwher200-arch/chimera-desktop/releases/download/v0.3.47/app.asar'), true);
+    assert.strictEqual(isAllowedAsarUrl('https://release-assets.githubusercontent.com/x/app.asar'), true);
+    assert.strictEqual(isAllowedAsarUrl('https://forum.coldhao.win/app.asar'), true);
+    assert.strictEqual(isAllowedAsarUrl('https://example.invalid/app.asar'), false);
+    assert.strictEqual(isAllowedAsarUrl('https://github.com.evil.example/app.asar'), false, '仿冒子域拒');
+    assert.strictEqual(isAllowedAsarUrl('http://100.101.240.65:8899/app.asar'), true);
+    assert.strictEqual(isAllowedAsarUrl('http://example.com/app.asar'), false);
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-scheme-test-'));
+      let dlCalls = 0;
+      const up = new AppUpdater({
+        currentVersion: '0.3.47', userDataDir: dir,
+        fetch: async () => { dlCalls += 1; return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) }; },
+      });
+      const bad = await up.downloadAndStage({ version: '9.9.9', asarUrl: 'https://evil.example/app.asar', sha256: 'x' });
+      assert.strictEqual(bad.ok, false, '白名单外 asarUrl 应拒绝下载');
+      assert.strictEqual(dlCalls, 0, '拒绝时不应发出下载请求');
+      const up2 = new AppUpdater({
+        currentVersion: '0.3.47', userDataDir: dir,
+        fetch: async () => ({
+          ok: true, status: 200,
+          json: async () => ({ version: '9.9.9', asarUrl: 'https://evil.example/app.asar', sha256: 'x' }),
+        }),
+      });
+      const chk = await up2.checkForUpdates();
+      assert.strictEqual(chk.available, false, '清单 asarUrl 不在白名单应判无更新');
+      assert.strictEqual(chk.reason, 'check-failed');
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    ok('asarUrl 白名单：github/forum/尾网过，任意域名与仿冒子域拒');
   }
 
   console.log(`\nPASS: ${passed} 项全过`);

@@ -21,6 +21,7 @@ const { Outbox, isNetworkError } = require('./lib/outbox');
 const { RealtimeClient } = require('./lib/realtimeClient');
 const { NodeManager } = require('./lib/nodeManager');
 const { ServerResolver, PRIMARY_BASE, FALLBACK_BASE } = require('./lib/serverResolver');
+const { isAllowedBaseUrl } = require('./lib/urlPolicy');
 const { AppUpdater } = require('./lib/appUpdater');
 const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
@@ -604,6 +605,9 @@ function registerIpc() {
       return s.replace(/\/$/, '');
     };
     const next = { l2Rpc: norm(l2Rpc), apiFallback: norm(apiFallback), relayLocal: norm(relayLocal) };
+    // scheme 门控（lib/urlPolicy.js）：备地址 http 只许尾网/回环，
+    // 公网明文 http 拒绝保存（与非法 URL 同口径明示，不静默回默认）。
+    if (next.apiFallback && !isAllowedBaseUrl(next.apiFallback)) throw codedError('ERR_ENDPOINT_BAD_URL');
     store.update((s) => { s.endpoints = next; });
     if (resolver) resolver.setFallback(next.apiFallback || FALLBACK_BASE);
     if (nodeManager) nodeManager.setL2Rpc(next.l2Rpc);
