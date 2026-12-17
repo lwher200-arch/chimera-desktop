@@ -409,16 +409,24 @@ function registerIpc() {
   // 审批与收据（v0.3.45，只读）：inbox 本人状态 + dispatch 锚定队列。
   apiHandle('api:inbox-status', () => client.getInboxStatus(sessionToken()));
   apiHandle('api:dispatch-anchor-status', () => client.getDispatchAnchorStatus(sessionToken()));
+  apiHandle('api:approval-receipts', () => client.getApprovalReceipts(sessionToken()));
   // AI 开发入口（v0.3.46）：建 dispatch 给群内 AI，界面确认后才调。
   apiHandle('api:create-dispatch', (_e, { groupId, toName, instruction } = {}) =>
     client.createDispatch(groupId, sessionToken(), { toName, instruction }));
   // 链头/中继 live 探针（v0.3.45，只读）：RPC 与 nodeManager 同源
-  // 配置；论坛主/备 health + 本机 relay 可达性。失败明示不编造。
+  // 配置；论坛主/备 health + 本机 relay 可达性。relay 探针地址取
+  // 配置项 endpoints.relayLocal（null = 默认 127.0.0.1:7676/readyz，
+  // 见 lib/etLive.js），探不到显式不可达、不回退旧端口。relay
+  // 只读凭证未发：桌面不自发不存凭证，版本/队列界面显未接。
   ipcMain.handle('et:live', async () => {
     const rpc = nodeManager ? nodeManager.getL2Rpc() : null;
     const [chain, relay] = await Promise.all([
       etLive.chainHeads(rpc),
-      etLive.relayProbes({ primary: resolver.primary, fallback: resolver.fallback }),
+      etLive.relayProbes({
+        primary: resolver.primary,
+        fallback: resolver.fallback,
+        relayLocal: (store.state.endpoints && store.state.endpoints.relayLocal) || null,
+      }),
     ]);
     return { chain, relay };
   });
@@ -574,22 +582,28 @@ function registerIpc() {
   });
   apiHandle('api:outbox-clear-dead', () => (outbox ? outbox.clearDead() : 0));
   // ---- 地址配置（v0.3.20，设置页可改，本地持久化） ----
-  // 取当前地址：{ l2Rpc, apiFallback }（null = 用默认值）。
+  // 取当前地址：{ l2Rpc, apiFallback, relayLocal }（null = 用默认值；
+  // relayLocal 默认 http://127.0.0.1:7676/readyz，见 lib/etLive.js）。
   ipcMain.handle('settings:endpoints', () => ({
     l2Rpc: (store.state.endpoints && store.state.endpoints.l2Rpc) || null,
     apiFallback: (store.state.endpoints && store.state.endpoints.apiFallback) || null,
+    relayLocal: (store.state.endpoints && store.state.endpoints.relayLocal) || null,
   }));
-  // 改地址：只接受 http(s):// 开头的非空串，空串 = 恢复默认（存 null）。
+  // 改地址：只接受 http(s):// 开头的非空串，空串 = 恢复默认（存 null）；
+  // 非法值（非 http/https URL）拒绝并抛 ERR_ENDPOINT_BAD_URL，
+  // 设置页明示 settings.badUrl，不静默回默认、不落盘。整对象覆盖
+  // 三键齐写，relayLocal 不被旧调用方丢掉（调用方须三键同传）。
   // 改完立即生效：resolver 换备地址（当前正走备地址时一并切过去），
-  // nodeManager 换 L2 RPC（下次同步即用新的，不用重启节点）。
-  ipcMain.handle('settings:set-endpoints', (_e, { l2Rpc, apiFallback } = {}) => {
+  // nodeManager 换 L2 RPC（下次同步即用新的，不用重启节点）；
+  // relayLocal 下次 et:live 探针即用新地址。
+  ipcMain.handle('settings:set-endpoints', (_e, { l2Rpc, apiFallback, relayLocal } = {}) => {
     const norm = (v) => {
       const s = String(v || '').trim();
       if (!s) return null;
       if (!/^https?:\/\//.test(s)) throw codedError('ERR_ENDPOINT_BAD_URL');
       return s.replace(/\/$/, '');
     };
-    const next = { l2Rpc: norm(l2Rpc), apiFallback: norm(apiFallback) };
+    const next = { l2Rpc: norm(l2Rpc), apiFallback: norm(apiFallback), relayLocal: norm(relayLocal) };
     store.update((s) => { s.endpoints = next; });
     if (resolver) resolver.setFallback(next.apiFallback || FALLBACK_BASE);
     if (nodeManager) nodeManager.setL2Rpc(next.l2Rpc);

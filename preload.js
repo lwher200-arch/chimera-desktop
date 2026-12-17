@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('chimera', {
     // 审批与收据 + 链/中继 live（v0.3.45，只读）。
     inboxStatus: () => ipcRenderer.invoke('api:inbox-status'),
     dispatchAnchorStatus: () => ipcRenderer.invoke('api:dispatch-anchor-status'),
+    approvalReceipts: () => ipcRenderer.invoke('api:approval-receipts'),
     createDispatch: (groupId, toName, instruction) =>
       ipcRenderer.invoke('api:create-dispatch', { groupId, toName, instruction }),
     etLive: () => ipcRenderer.invoke('et:live'),
