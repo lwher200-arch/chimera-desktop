@@ -13,6 +13,7 @@
  *
  * 渲染进程只能走 preload 暴露的 window.chimera，不能直接 require。
  */
+const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow, ipcMain, safeStorage, dialog } = require('electron');
 const { Store } = require('./lib/store');
@@ -418,18 +419,27 @@ function registerIpc() {
   // 配置；论坛主/备 health + 本机 relay 可达性。relay 探针地址取
   // 配置项 endpoints.relayLocal（null = 默认 127.0.0.1:7676/readyz，
   // 见 lib/etLive.js），探不到显式不可达、不回退旧端口。relay
-  // 只读凭证未发：桌面不自发不存凭证，版本/队列界面显未接。
+  // 版本/队列仍未接显未接；待批卡走只读凭证（见下）。
   ipcMain.handle('et:live', async () => {
     const rpc = nodeManager ? nodeManager.getL2Rpc() : null;
-    const [chain, relay] = await Promise.all([
+    const relayLocal = (store.state.endpoints && store.state.endpoints.relayLocal) || null;
+    // 待批卡只读凭证：userData/relay-readonly-token（0600，relay
+    // 签发后人工放置；桌面不自发）。只在主进程读，渲染层只拿到
+    // 白名单 payload，永远不见凭证。无文件 = 未接，不造数。
+    let readonlyToken = null;
+    try {
+      readonlyToken = fs.readFileSync(userDataFile('relay-readonly-token'), 'utf8').trim() || null;
+    } catch { readonlyToken = null; }
+    const [chain, relay, pending] = await Promise.all([
       etLive.chainHeads(rpc),
       etLive.relayProbes({
         primary: resolver.primary,
         fallback: resolver.fallback,
-        relayLocal: (store.state.endpoints && store.state.endpoints.relayLocal) || null,
+        relayLocal,
       }),
+      etLive.pendingCards({ relayLocal, token: readonlyToken }),
     ]);
-    return { chain, relay };
+    return { chain, relay, pending };
   });
   apiHandle('api:leaderboard', (_e, limit) => client.getLeaderboard(limit || 20, sessionToken()));
   apiHandle('api:me', () => client.getMe(sessionToken()));

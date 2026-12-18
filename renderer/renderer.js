@@ -2444,12 +2444,12 @@ async function refreshDevPane() {
 }
 
 
-// 待批卡只读区（审批卡第 3 步）：数据面未接时显未接标注 +
-// owner 页外链（决定不在桌面做）；接通后按 summarizePendingCards
-// 呈现风险一句话/倒计时/临期标红/过期态/等待链。当前无桌面
-// 可用只读数据源，payload 传 null 走 unwired 分支，不造数。
-function pendingCardsHtml(E) {
-  const pc = E.summarizePendingCards(null);
+// 待批卡只读区（审批卡第 3 步 + relay 只读凭证）：payload 来自
+// et:live 的 pending（relay 白名单投影）；无凭证/取不到时
+// producerWired:false 走 unwired 分支显未接标注 + owner 页外链
+// （决定不在桌面做），不造数。
+function pendingCardsHtml(E, payload) {
+  const pc = E.summarizePendingCards(payload || null);
   const ownerLink = '<p class="muted small"><a href="https://eternatide.coldhao.win/owner/approvals" target="_blank" rel="noreferrer">'
     + esc(ui('et.pendingOwnerLink')) + '</a></p>';
   if (pc.state === 'unwired') {
@@ -2616,7 +2616,7 @@ async function refreshEternaSections() {
             ? uiFmt('et.anchorLine', num(ap.anchorQueued)) : ui('et.anchorUnconfigured')) + '</p>'
         : '')
       + receiptHtml
-      + pendingCardsHtml(E);
+      + pendingCardsHtml(E, live && live.pending);
   }
 
   // 中继（实接·只读，v0.3.45）：论坛主/备 health + 本机 relay

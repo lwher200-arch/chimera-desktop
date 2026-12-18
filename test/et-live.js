@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const {
   chainHeads, httpProbe, relayProbes, blockHeight,
-  RELAY_LOCAL, RELAY_LOCAL_DEFAULT, relayLocalTarget,
+  RELAY_LOCAL, RELAY_LOCAL_DEFAULT, relayLocalTarget, pendingCards,
 } = require('../lib/etLive');
 const { Store, DEFAULT_STATE } = require('../lib/store');
 const E = require('../renderer/eternatide');
@@ -234,6 +234,40 @@ function rpcFetch(map) {
     assert.ok(!text.includes(oldPort), rel + ' 仍含旧端口');
   }
   ok('relay 未接文案 zh/en 双键、旧端口无残留');
+
+
+  // 待批卡只读拉取（relay 只读凭证）：无凭证/401/畸形回未接，
+  // 成功回 payload 且 Authorization 只带 token、路径固定。
+  const noCred = await pendingCards({ relayLocal: null, token: null },
+    { fetch: async () => { throw new Error('must not fetch'); } });
+  assert.strictEqual(noCred.producerWired, false);
+  let seenUrl = null; let seenAuth = null;
+  const okFetch = async (url, opts) => {
+    seenUrl = url; seenAuth = opts.headers.authorization;
+    return { status: 200, json: async () => ({ ok: true, producerWired: true, count: 1,
+      cards: [{ id: 'c1', who: 'alice', machine: 'Eterna_Genesis', tool: 'host_command',
+        riskBand: 'high', riskTags: [], createdTs: new Date().toISOString(),
+        expiresTs: new Date(Date.now() + 3600_000).toISOString(), taskRef: null,
+        command: 'SECRET_SHOULD_BE_STRIPPED_BY_RENDERER' }] }) };
+  };
+  const wired = await pendingCards({ relayLocal: null, token: 'rop_test' }, { fetch: okFetch });
+  assert.strictEqual(seenUrl, 'http://127.0.0.1:7676/readonly/pending-cards');
+  assert.strictEqual(seenAuth, 'Bearer rop_test');
+  assert.strictEqual(wired.producerWired, true);
+  const summarized = E.summarizePendingCards(wired);
+  assert.strictEqual(summarized.state, 'wired');
+  assert.ok(!JSON.stringify(summarized).includes('SECRET_SHOULD_BE_STRIPPED'));
+  const denied = await pendingCards({ relayLocal: null, token: 'rop_bad' },
+    { fetch: async () => ({ status: 401, json: async () => ({}) }) });
+  assert.strictEqual(denied.producerWired, false);
+  assert.strictEqual(denied.status, 401);
+  const malformed = await pendingCards({ relayLocal: null, token: 'rop_test' },
+    { fetch: async () => ({ status: 200, json: async () => ({ producerWired: true, cards: 'x' }) }) });
+  assert.strictEqual(malformed.producerWired, false);
+  const pendingDown = await pendingCards({ relayLocal: null, token: 'rop_test' },
+    { fetch: async () => { throw new Error('conn refused'); } });
+  assert.strictEqual(pendingDown.producerWired, false);
+  ok('pendingCards 无凭证/401/畸形/不可达回未接，成功白名单呈现');
 
   console.log(`et-live: ${passed} passed`);
 })().catch((err) => { console.error(err); process.exit(1); });
