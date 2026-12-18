@@ -2443,6 +2443,39 @@ async function refreshDevPane() {
   refreshDevTools();
 }
 
+
+// 待批卡只读区（审批卡第 3 步）：数据面未接时显未接标注 +
+// owner 页外链（决定不在桌面做）；接通后按 summarizePendingCards
+// 呈现风险一句话/倒计时/临期标红/过期态/等待链。当前无桌面
+// 可用只读数据源，payload 传 null 走 unwired 分支，不造数。
+function pendingCardsHtml(E) {
+  const pc = E.summarizePendingCards(null);
+  const ownerLink = '<p class="muted small"><a href="https://eternatide.coldhao.win/owner/approvals" target="_blank" rel="noreferrer">'
+    + esc(ui('et.pendingOwnerLink')) + '</a></p>';
+  if (pc.state === 'unwired') {
+    return '<p class="muted small">' + ui('et.pendingUnwired') + '</p>' + ownerLink;
+  }
+  if (pc.state === 'unavailable') {
+    return '<p class="muted small">' + ui('et.pendingLoadFail') + 'malformed response</p>' + ownerLink;
+  }
+  if (pc.state === 'wired-empty') {
+    return '<p class="muted small">' + ui('et.pendingEmpty') + '</p>' + ownerLink;
+  }
+  const mins = (ms) => (ms == null ? '—' : E.fmtSilence(ms) || '<1m');
+  const items = pc.cards.map((c) => {
+    const cls = c.expired ? 'et-pending-expired' : (c.urgent ? 'et-pending-urgent' : '');
+    const remain = c.expired ? ui('et.pendingExpired') : mins(c.remainingMs);
+    return '<li class="muted small ' + cls + '">'
+      + esc(uiFmt('et.pendingItem', c.who || '—', c.machine || '—', c.tool || '—',
+          c.riskBand || '—', mins(c.waitedMs), remain))
+      + (c.riskTags.length ? ' · ' + esc(c.riskTags.join(',')) : '')
+      + '</li>';
+  }).join('');
+  const chains = pc.chains.filter((g) => g.count > 1).map((g) =>
+    '<p class="muted small">' + esc(uiFmt('et.pendingChain', g.key, g.count, mins(g.oldestWaitedMs))) + '</p>').join('');
+  return '<p><b>' + esc(uiFmt('et.pendingLine', pc.total, pc.urgent, pc.expired)) + '</b></p>'
+    + '<ul class="et-receipts">' + items + '</ul>' + chains + ownerLink;
+}
 // 总览/漂流节点/链与验证/审批分区（v0.3.43）：只读拉取，失败明示。
 async function refreshEternaSections() {
   const E = window.ChimeraEterna;
@@ -2582,7 +2615,8 @@ async function refreshEternaSections() {
         ? '<p class="muted small">' + esc(ap.anchorConfigured
             ? uiFmt('et.anchorLine', num(ap.anchorQueued)) : ui('et.anchorUnconfigured')) + '</p>'
         : '')
-      + receiptHtml;
+      + receiptHtml
+      + pendingCardsHtml(E);
   }
 
   // 中继（实接·只读，v0.3.45）：论坛主/备 health + 本机 relay

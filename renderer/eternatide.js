@@ -279,6 +279,101 @@ function updateCheckState(r) {
   return { kind: 'failed', error: r.error || r.status || 'unknown' };
 }
 
+
+// 待批卡只读呈现（审批卡第 3 步，2026-12-18）：桌面只读，
+// 决定仍去 owner 页/Qt，本函数不产生任何决定。数据面现状：
+// relay 待批卡无桌面可用的只读身份（owner 接口须 owner 会话、
+// relay 只读凭证未发、论坛 approval_pending 生产者未接），
+// 故与收据面同状态机：
+// - unwired：无回包或 producerWired !== true → 显未接标注，
+//   计数 null，不拿假卡凑。
+// - unavailable：producerWired=true 但形状畸形 → 明示取不到。
+// - wired-empty / wired：已接通零卡 / 有卡。
+// 卡字段白名单清洗（防回包夹带参数原文/摘要进界面）：
+// id/who/machine/tool/riskBand/riskTags/createdTs/expiresTs/
+// taskRef。风险一句话口径与 owner 页一致（谁·机器·工具·
+// 风险档），由白名单字段机械拼，不信调用方自报摘要（summary
+// 字段不在白名单）。倒计时：remainingMs<2 分钟 urgent 标红，
+// <=0 expired 转已过期态（卡不消失）。等待链：按 taskRef
+// （缺省 who+tool）分组，组内卡数与最老等待时长，界面与
+// dispatch/待办计数同屏。
+var PENDING_URGENT_MS = 2 * 60 * 1000;
+function pendingCard(raw, now) {
+  if (!raw || typeof raw !== 'object') return null;
+  var id = receiptStr(raw.id, 128);
+  if (!id) return null;
+  var created = parseTs(raw.createdTs);
+  var expires = parseTs(raw.expiresTs);
+  var band = (raw.riskBand === 'low' || raw.riskBand === 'medium'
+    || raw.riskBand === 'high') ? raw.riskBand : null;
+  var tags = Array.isArray(raw.riskTags)
+    ? raw.riskTags.filter(function (t) { return typeof t === 'string' && t; })
+        .slice(0, 8).map(function (t) { return t.slice(0, 64); })
+    : [];
+  var remaining = expires ? expires - now : null;
+  return {
+    id: id,
+    who: receiptStr(raw.who, 128),
+    machine: receiptStr(raw.machine, 128),
+    tool: receiptStr(raw.tool, 128),
+    riskBand: band,
+    riskTags: tags,
+    taskRef: receiptStr(raw.taskRef, 128),
+    createdTs: created ? raw.createdTs : null,
+    expiresTs: expires ? raw.expiresTs : null,
+    waitedMs: created ? Math.max(0, now - created) : null,
+    remainingMs: remaining,
+    urgent: remaining != null && remaining > 0 && remaining < PENDING_URGENT_MS,
+    expired: remaining != null && remaining <= 0,
+  };
+}
+function summarizePendingCards(payload, nowMs) {
+  var now = nowMs || Date.now();
+  var empty = { total: null, urgent: null, expired: null, cards: [], chains: [] };
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+      || payload.producerWired !== true) {
+    return Object.assign({ state: 'unwired', showUnwired: true }, empty);
+  }
+  if (!Array.isArray(payload.cards)) {
+    return Object.assign({ state: 'unavailable', showUnwired: true }, empty);
+  }
+  var cards = payload.cards.slice(0, 50)
+    .map(function (c) { return pendingCard(c, now); }).filter(Boolean);
+  // 未过期按到期升序（最急在前），已过期沉底仍保留呈现。
+  cards.sort(function (a, b) {
+    if (a.expired !== b.expired) return a.expired ? 1 : -1;
+    var ra = a.remainingMs == null ? Infinity : a.remainingMs;
+    var rb = b.remainingMs == null ? Infinity : b.remainingMs;
+    return ra - rb;
+  });
+  var byChain = {};
+  var order = [];
+  cards.forEach(function (c) {
+    var key = c.taskRef || ((c.who || '?') + ' · ' + (c.tool || '?'));
+    if (!byChain[key]) {
+      byChain[key] = { key: key, count: 0, urgent: 0, expired: 0, oldestWaitedMs: null };
+      order.push(key);
+    }
+    var g = byChain[key];
+    g.count += 1;
+    if (c.urgent) g.urgent += 1;
+    if (c.expired) g.expired += 1;
+    if (c.waitedMs != null
+        && (g.oldestWaitedMs == null || c.waitedMs > g.oldestWaitedMs)) {
+      g.oldestWaitedMs = c.waitedMs;
+    }
+  });
+  return {
+    state: cards.length ? 'wired' : 'wired-empty',
+    showUnwired: false,
+    total: cards.length,
+    urgent: cards.filter(function (c) { return c.urgent; }).length,
+    expired: cards.filter(function (c) { return c.expired; }).length,
+    cards: cards,
+    chains: order.map(function (k) { return byChain[k]; }),
+  };
+}
+
 var api = {
   stagedBannerState: stagedBannerState,
   updateCheckState: updateCheckState,
@@ -286,6 +381,8 @@ var api = {
   summarizeChain: summarizeChain,
   summarizeApproval: summarizeApproval,
   summarizeReceipts: summarizeReceipts,
+  summarizePendingCards: summarizePendingCards,
+  PENDING_URGENT_MS: PENDING_URGENT_MS,
   summarizeRelay: summarizeRelay,
   SUSPECTED_MS: SUSPECTED_MS,
   ALERT_MS: ALERT_MS,

@@ -741,5 +741,7 @@ select {
 .et-state.muted { color: #bc4c00; }
 .et-state.lost { color: #cf222e; }
 .et-state.never, .et-state.retired { color: var(--text-2); }
+.et-pending-urgent { color: #cf222e; font-weight: 600; }
+.et-pending-expired { color: var(--text-2); }
 .et-retired { margin-top: 8px; }
 .et-retired summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
