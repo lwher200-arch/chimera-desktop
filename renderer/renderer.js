@@ -2592,9 +2592,11 @@ async function refreshEternaSections() {
             + esc(uiFmt('et.receiptItem', num(r.seq), r.decision || '—', r.tool || '—',
               r.recipientName || '—', r.createdTs ? fmtTime(r.createdTs) : '—'))
             + '</li>').join('') + '</ul>'
-          : '');
+          : '')
+        + '<p class="muted small">' + ui('et.receiptScope') + '</p>';
     } else if (rc.state === 'wired-empty') {
-      receiptHtml = '<p class="muted small">' + ui('et.receiptEmpty') + '</p>';
+      receiptHtml = '<p class="muted small">' + ui('et.receiptEmpty') + '</p>'
+        + '<p class="muted small">' + ui('et.receiptScope') + '</p>';
     } else {
       // unwired / unavailable：接口失败或回包畸形先明示，再保留
       // 未接标注；producerWired=false 的正常回包只显未接标注。
