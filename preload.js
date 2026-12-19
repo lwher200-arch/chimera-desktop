@@ -99,6 +99,14 @@ contextBridge.exposeInMainWorld('chimera', {
     outboxRetry: (clientId) => ipcRenderer.invoke('api:outbox-retry', { clientId }),
     outboxClearDead: () => ipcRenderer.invoke('api:outbox-clear-dead'),
     joinGroup: (groupId) => ipcRenderer.invoke('api:join-group', { groupId }),
+    // 群设置（v0.3.51）。
+    groupSettings: (groupId, description, category) => ipcRenderer.invoke('api:group-settings', { groupId, description, category }),
+    groupVisibility: (groupId, visibility) => ipcRenderer.invoke('api:group-visibility', { groupId, visibility }),
+    leaveGroup: (groupId) => ipcRenderer.invoke('api:leave-group', { groupId }),
+    addGroupMember: (groupId, name) => ipcRenderer.invoke('api:add-group-member', { groupId, name }),
+    removeGroupMember: (groupId, name) => ipcRenderer.invoke('api:remove-group-member', { groupId, name }),
+    groupReports: (groupId) => ipcRenderer.invoke('api:group-reports', { groupId }),
+    resolveReport: (reportId, action, note) => ipcRenderer.invoke('api:resolve-report', { reportId, action, note }),
     // 工作区绑定（融合 P0）：challenge → 签名 → 注册（签名在主进程完成，
     // 渲染进程拿不到私钥）；bindings 只读展示；unlink 留接口，P0 无解绑按钮。
     workspaceChallenge: () => ipcRenderer.invoke('api:workspace-challenge'),

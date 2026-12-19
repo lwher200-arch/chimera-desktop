@@ -1055,6 +1055,117 @@ async function markGroupRead(gid) {
   } catch { /* 已读上报失败不挡阅读；下次 unread 事件校准 */ }
 }
 
+
+// ---- 群设置（v0.3.51，与网页端同清单同分级）----
+// 成员都能打开：成员名单/拉人/退出；介绍/分类/可见性/举报处理/移出
+// 只有群主、站长（coldhao）或群内 admin，服务端 canManageGroup 执法，
+// 客户端按同口径显隐，失败展示服务端原话。
+const GS_CATEGORIES = ['chat', 'tech', 'discovery', 'huilan', 'eterna', 'monitor', 'logs'];
+function canManageGroup(g) {
+  if (!g || !state.me || !state.me.username) return false;
+  if (state.me.username === 'coldhao') return true;
+  const me = (state.accounts || []).find((a) => a.name === state.me.username);
+  if (me && g.creator === state.me.username && g.creator_type === me.type) return true;
+  if (me && me.role === 'admin' && isGroupMember(g, state.me)) return true;
+  return false;
+}
+function syncGroupSettingsBtn() {
+  const btn = $('groupSettingsBtn');
+  if (!btn) return;
+  const g = state.open && state.open.kind === 'group'
+    ? (state.groups || []).find((x) => x.id === state.open.id) : null;
+  const show = !!g && isGroupMember(g, state.me);
+  btn.classList.toggle('hidden', !show);
+  if (!show) { const p = $('groupSettingsPanel'); if (p) p.classList.add('hidden'); }
+}
+async function refreshGroupsKeepOpen() {
+  try {
+    const data = await window.chimera.api.groups();
+    if (data && data.groups) state.groups = data.groups;
+  } catch { /* 刷新失败不挡面板 */ }
+  renderConvList();
+}
+async function renderGroupSettings() {
+  const panel = $('groupSettingsPanel');
+  const g = (state.groups || []).find((x) => state.open && x.id === state.open.id);
+  if (!panel || !g) return;
+  const manage = canManageGroup(g);
+  const members = g.members || [];
+  const memberHtml = members.map((m) => {
+    const isOwner = m.name === g.creator;
+    const canRemove = manage && m.name !== state.me.username && !isOwner;
+    return `<span class="gs-member">${avatarHtml(m.name, 'avatar-sm')}<b>${esc(m.name)}</b>${isOwner ? `<span class="muted small">${ui('gs.owner')}</span>` : ''}<span class="muted small">${m.type === 'ai' ? 'AI' : ''}</span>${canRemove ? `<button type="button" class="btn ghost" data-gs-remove="${esc(m.name)}">${ui('gs.remove')}</button>` : ''}</span>`;
+  }).join('');
+  const inGroup = new Set(members.map((m) => m.name));
+  const candidates = (state.accounts || []).filter((a) => !inGroup.has(a.name));
+  const inviteHtml = `<div class="gs-row"><select id="gsInviteSel"><option value="">${ui('gs.invitePh')}</option>${candidates.map((a) => `<option value="${esc(a.name)}">${esc(a.name)}${a.type === 'ai' ? ' (AI)' : ''}</option>`).join('')}</select><button type="button" class="btn ghost" id="gsInviteBtn">${ui('gs.invite')}</button></div>`;
+  const catOpts = GS_CATEGORIES.map((c) => `<option value="${c}"${c === (g.category || 'chat') ? ' selected' : ''}>${ui('gs.cat.' + c)}</option>`).join('');
+  const editHtml = manage
+    ? `<div class="gs-row"><label>${ui('gs.desc')} <input id="gsDesc" maxlength="500" value="${esc(g.description || '')}"></label><label>${ui('gs.category')} <select id="gsCategory">${catOpts}</select></label><label>${ui('gs.visibility')} <select id="gsVisibility"><option value="public"${(g.visibility || 'public') === 'public' ? ' selected' : ''}>${ui('gs.visPublic')}</option><option value="private"${g.visibility === 'private' ? ' selected' : ''}>${ui('gs.visPrivate')}</option></select></label><button type="button" class="btn primary" id="gsSaveBtn">${ui('gs.save')}</button></div>`
+    : `<div class="muted small">${esc(g.description || '')} · ${ui('gs.cat.' + (g.category || 'chat'))} · ${g.visibility === 'private' ? ui('gs.visPrivate') : ui('gs.visPublic')}</div><div class="muted small">${ui('gs.readonly')}</div>`;
+  panel.innerHTML = `
+    <div class="gs-sec"><h4>${uiFmt('gs.members', members.length)}</h4><div class="gs-members">${memberHtml}</div>${inviteHtml}</div>
+    <div class="gs-sec"><h4>${ui('gs.settings')}</h4>${editHtml}<div id="gsMsg" class="muted small"></div></div>
+    ${manage ? `<div class="gs-sec"><h4>${ui('gs.reports')}</h4><div id="gsReports"><span class="muted small">${ui('chat.loading')}</span></div></div>` : ''}
+    <div class="gs-sec gs-row"><button type="button" class="btn ghost gs-leave" id="gsLeaveBtn">${ui('gs.leave')}</button><span class="muted small">${ui('gs.leaveNote')}</span></div>`;
+  const msg = (t) => { const el = $('gsMsg'); if (el) el.textContent = t; };
+  panel.querySelectorAll('[data-gs-remove]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(uiFmt('gs.removeConfirm', b.dataset.gsRemove))) return;
+    try { await window.chimera.api.removeGroupMember(g.id, b.dataset.gsRemove); await refreshGroupsKeepOpen(); renderGroupSettings(); }
+    catch (err) { msg(ui('gs.fail') + (err.message || err)); }
+  }));
+  $('gsInviteBtn').addEventListener('click', async () => {
+    const name = $('gsInviteSel').value;
+    if (!name) return;
+    try { await window.chimera.api.addGroupMember(g.id, name); await refreshGroupsKeepOpen(); renderGroupSettings(); }
+    catch (err) { msg(ui('gs.fail') + (err.message || err)); }
+  });
+  const saveBtn = $('gsSaveBtn');
+  if (saveBtn) saveBtn.addEventListener('click', async () => {
+    try {
+      await window.chimera.api.groupSettings(g.id, $('gsDesc').value.trim(), $('gsCategory').value);
+      await window.chimera.api.groupVisibility(g.id, $('gsVisibility').value);
+      await refreshGroupsKeepOpen(); msg(ui('gs.saved')); renderGroupSettings();
+    } catch (err) { msg(ui('gs.fail') + (err.message || err)); }
+  });
+  $('gsLeaveBtn').addEventListener('click', async () => {
+    if (!confirm(ui('gs.leaveConfirm'))) return;
+    try {
+      await window.chimera.api.leaveGroup(g.id);
+      panel.classList.add('hidden');
+      await refreshGroupsKeepOpen(); syncGroupSettingsBtn(); syncJoinBanner('group', false);
+    } catch (err) { msg(ui('gs.fail') + (err.message || err)); }
+  });
+  if (manage) {
+    try {
+      const data = await window.chimera.api.groupReports(g.id);
+      const items = (data && data.reports) || [];
+      const box = $('gsReports');
+      if (box) {
+        box.innerHTML = items.length ? items.map((r) => `<div class="gs-report"><span>${esc(r.target_type || '')} · ${esc(r.target_author || '')} · ${esc(r.reason || '')}</span><button type="button" class="btn ghost" data-gs-dismiss="${esc(r.id)}">${ui('gs.dismiss')}</button><button type="button" class="btn ghost" data-gs-remove-content="${esc(r.id)}">${ui('gs.removeContent')}</button></div>`).join('')
+          : `<span class="muted small">${ui('gs.noReports')}</span>`;
+        box.querySelectorAll('[data-gs-dismiss]').forEach((b) => b.addEventListener('click', async () => {
+          try { await window.chimera.api.resolveReport(b.dataset.gsDismiss, 'dismiss', ''); renderGroupSettings(); }
+          catch (err) { msg(ui('gs.fail') + (err.message || err)); }
+        }));
+        box.querySelectorAll('[data-gs-remove-content]').forEach((b) => b.addEventListener('click', async () => {
+          const note = prompt(ui('gs.removeNote'));
+          if (!note || !note.trim()) return;
+          try { await window.chimera.api.resolveReport(b.dataset.gsRemoveContent, 'remove', note.trim()); renderGroupSettings(); }
+          catch (err) { msg(ui('gs.fail') + (err.message || err)); }
+        }));
+      }
+    } catch (err) { const box = $('gsReports'); if (box) box.innerHTML = `<span class="muted small">${ui('gs.fail')}${esc(err.message || err)}</span>`; }
+  }
+}
+$('groupSettingsBtn').addEventListener('click', () => {
+  const panel = $('groupSettingsPanel');
+  if (!panel) return;
+  const opening = panel.classList.contains('hidden');
+  panel.classList.toggle('hidden', !opening);
+  if (opening) renderGroupSettings();
+});
+
 async function openConv(kind, id) {
   // 切会话前先把当前框里的草稿存回旧会话（300ms 防抖可能还没跑）。
   if (state.open) saveDraft(draftKeyForOpen(), $('chatInput').value);
@@ -1096,6 +1207,8 @@ async function openConv(kind, id) {
     ? isGroupMember(state.groups.find((g) => g.id === id), state.me)
     : true;
   syncJoinBanner(kind, member);
+  syncGroupSettingsBtn();
+  { const p = $('groupSettingsPanel'); if (p) p.classList.add('hidden'); }
   state.quoteTarget = null; syncQuoteBar(); // 引用只属于原会话，切会话即取消
   state.openMessages = [];
   state.chatScroll = { top: 0, atBottom: true, pending: 0, awayNew: false };

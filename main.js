@@ -782,6 +782,21 @@ function registerIpc() {
   // 加群（v0.3.2）：调 /join 自加（服务端按调用方身份加人）；服务端不放行时原样抛错，渲染进程展示原话。
   apiHandle('api:join-group', (_e, { groupId }) =>
     client.joinGroup(sessionToken(), groupId));
+  // 群设置（v0.3.51）：服务端按 canManageGroup 分级执法，错误原样抛给渲染层。
+  apiHandle('api:group-settings', (_e, { groupId, description, category }) =>
+    client.updateGroupSettings(sessionToken(), groupId, { description, category }));
+  apiHandle('api:group-visibility', (_e, { groupId, visibility }) =>
+    client.setGroupVisibility(sessionToken(), groupId, visibility));
+  apiHandle('api:leave-group', (_e, { groupId }) =>
+    client.leaveGroup(sessionToken(), groupId));
+  apiHandle('api:add-group-member', (_e, { groupId, name }) =>
+    client.addGroupMember(sessionToken(), groupId, name));
+  apiHandle('api:remove-group-member', (_e, { groupId, name }) =>
+    client.removeGroupMember(sessionToken(), groupId, name));
+  apiHandle('api:group-reports', (_e, { groupId }) =>
+    client.getGroupReports(sessionToken(), groupId));
+  apiHandle('api:resolve-report', (_e, { reportId, action, note }) =>
+    client.resolveReport(sessionToken(), reportId, action, note || ''));
   apiHandle('api:upload', (_e, { filePath }) => client.uploadFile(sessionToken(), filePath));
   apiHandle('api:upload-blob', async (_e, { name, base64 }) => {
     // 粘贴图片 / 文件选择器拿到的 File 只有内存数据，没有磁盘路径：

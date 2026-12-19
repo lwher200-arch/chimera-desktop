@@ -750,3 +750,15 @@ select {
 
 .msg-jump-highlight{outline:2px solid var(--gold);outline-offset:2px;border-radius:8px}
 .msg-quote{mask-image:none;-webkit-mask-image:none}
+
+/* 群设置面板（v0.3.51） */
+.gs-panel { padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--panel-bg); max-height: 420px; overflow-y: auto; display: grid; gap: 12px; }
+.gs-panel.hidden { display: none; }
+.gs-sec h4 { margin: 0 0 6px; font-size: 13px; }
+.gs-members { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.gs-member { display: inline-flex; align-items: center; gap: 4px; }
+.gs-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.gs-row label { display: inline-flex; gap: 6px; align-items: center; }
+.gs-panel input, .gs-panel select { padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--input-bg, transparent); color: inherit; }
+.gs-report { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px dashed var(--border); flex-wrap: wrap; }
+.gs-leave { color: #d33; }
