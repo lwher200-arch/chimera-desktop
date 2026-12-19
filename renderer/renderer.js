@@ -110,6 +110,7 @@ const state = {
   quoteTarget: null, // 正在引用回复的那条消息 { id, author, excerpt }（2026-12-16 Kelly 要直接回复按钮）
   workflow: { groupId: null, data: null, dispatches: [], context: null, pendingProposals: [], panelOpen: false, contextOpen: false, loadErr: null }, // 群工作流呈现（2026-12-16 P0 第四步）
   proposals: [], // 提议收件箱待确认列表（2026-12-17 P1 第 4 步）
+  chatScroll: { top: 0, atBottom: true, pending: 0, awayNew: false }, // 切 tab 占位隐藏会丢 scrollTop，离开前保存、切回恢复（v0.3.49 Kelly 报）
   openMessages: [], // 当前会话最近消息（沉淀来源勾选用）
   pending: [], // { name, base64 } 待发送图片
   nodeStatus: null,
@@ -742,6 +743,12 @@ $('tabFriends').addEventListener('click', () => {
   if (state.open?.kind === 'dm') markDmRead(state.open.id);
 });
 $('convSearch').addEventListener('input', debounce(renderConvList, 150));
+$('chatBox').addEventListener('scroll', () => { saveChatScroll(); syncChatToBottomBtn(); });
+// 图片/引用高度后到：贴底状态下把位置钉回底部，不被顶跑。
+$('chatBox').addEventListener('load', (e) => {
+  if (e.target && e.target.tagName === 'IMG' && chatScrollState().atBottom && !chatPlaceholderOn()) scrollChatToBottom();
+}, true);
+$('chatToBottom').addEventListener('click', scrollChatToBottom);
 
 function syncTabs() {
   $('tabGroups').classList.toggle('active', state.tab === 'groups');
@@ -757,11 +764,55 @@ function chatPlaceholderOn() {
   return state.tab === 'friends' ? state.open.kind !== 'dm' : state.open.kind !== 'group';
 }
 
+function chatNearBottom(box) {
+  return box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_BOTTOM_PX;
+}
+function chatScrollState() {
+  if (!state.chatScroll) state.chatScroll = { top: 0, atBottom: true, pending: 0, awayNew: false };
+  return state.chatScroll;
+}
+function saveChatScroll() {
+  const pane = $('chatPane'); const box = $('chatBox');
+  if (!pane || !box || pane.classList.contains('placeholder-on')) return;
+  chatScrollState().top = box.scrollTop;
+  chatScrollState().atBottom = chatNearBottom(box);
+}
+function syncChatToBottomBtn() {
+  const btn = $('chatToBottom'); const box = $('chatBox');
+  if (!btn || !box) return;
+  const show = !chatPlaceholderOn() && !!state.open && !chatNearBottom(box);
+  btn.classList.toggle('hidden', !show);
+  if (show) btn.textContent = chatScrollState().pending > 0
+    ? uiFmt('chat.newBelow', chatScrollState().pending) : ui('chat.toBottom');
+}
+function scrollChatToBottom() {
+  const box = $('chatBox'); if (!box) return;
+  box.scrollTop = box.scrollHeight;
+  chatScrollState().atBottom = true;
+  chatScrollState().pending = 0;
+  chatScrollState().awayNew = false;
+  syncChatToBottomBtn();
+}
+function restoreChatScroll() {
+  // 切回原 tab：离开前在底部、或占位期间有新消息 -> 直接定位最新；
+  // 翻历史中离开且无新消息 -> 恢复原位置并给回到底部按钮。
+  // 双 rAF 等占位隐藏解除后的布局稳定，图片高度变化另有 load 兜底。
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const box = $('chatBox'); if (!box || chatPlaceholderOn()) return;
+    if (chatScrollState().atBottom || chatScrollState().awayNew) scrollChatToBottom();
+    else { box.scrollTop = chatScrollState().top; syncChatToBottomBtn(); }
+  }));
+}
+
 function syncChatPlaceholder() {
   const pane = $('chatPane');
   if (!pane) return;
   const on = chatPlaceholderOn();
+  const wasOn = pane.classList.contains('placeholder-on');
+  if (on && !wasOn) saveChatScroll();
   pane.classList.toggle('placeholder-on', on);
+  if (!on && wasOn) restoreChatScroll();
+  else syncChatToBottomBtn();
   if (on) {
     const friend = state.tab === 'friends';
     $('chatPlaceholderTitle').textContent = ui(friend ? 'chat.pickFriendTitle' : 'chat.pickGroupTitle');
@@ -1045,6 +1096,7 @@ async function openConv(kind, id) {
   syncJoinBanner(kind, member);
   state.quoteTarget = null; syncQuoteBar(); // 引用只属于原会话，切会话即取消
   state.openMessages = [];
+  state.chatScroll = { top: 0, atBottom: true, pending: 0, awayNew: false };
   if (kind === 'group') loadWorkflow(id).catch(() => {}); // 工作流徽标/面板（free 群零往返不显示）
   else { state.workflow.data = null; syncWorkflowHead(); }
   $('chatBox').innerHTML = '<div class="muted">' + ui('chat.loading') + '</div>';
@@ -1670,6 +1722,9 @@ function renderMessages(msgs) {
   state.renderedIds = new Set(list.map((m) => m.id).filter(Boolean));
   state.openMessages = list.slice();
   box.scrollTop = box.scrollHeight;
+  if (!state.chatScroll) state.chatScroll = { top: 0, atBottom: true, pending: 0, awayNew: false };
+  state.chatScroll.atBottom = true; state.chatScroll.pending = 0; state.chatScroll.awayNew = false;
+  if (typeof syncChatToBottomBtn === 'function') syncChatToBottomBtn();
   if (list.length) state.lastTs = list[list.length - 1].ts;
   // 未加入的群没有发消息的入口：空态文案改成加入提示，免得误导。
   const emptyTip = box.querySelector('[data-empty] span');
@@ -1688,8 +1743,10 @@ function appendMessages(msgs) {
   const box = $('chatBox');
   const empty = box.querySelector('[data-empty]');
   if (empty) empty.remove();
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_BOTTOM_PX;
+  const placeholderOn = typeof chatPlaceholderOn === 'function' && chatPlaceholderOn();
+  const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_BOTTOM_PX) && !placeholderOn;
   let added = false;
+  let addedCount = 0;
   for (const m of msgs) {
     const id = m.id;
     if (id && state.renderedIds.has(id)) continue;
@@ -1699,6 +1756,7 @@ function appendMessages(msgs) {
     if (state.openMessages.length > MAX_RENDERED) state.openMessages.splice(0, state.openMessages.length - MAX_RENDERED);
     if (m.ts) state.lastTs = m.ts; // 消息按时间正序，最后一条即最新水位
     added = true;
+    addedCount += 1;
   }
   if (added) {
     let over = box.querySelectorAll('.msg').length - MAX_RENDERED;
@@ -1710,7 +1768,15 @@ function appendMessages(msgs) {
       over -= 1;
     }
     if (typeof window !== 'undefined' && window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
-    if (nearBottom) box.scrollTop = box.scrollHeight;
+    if (!state.chatScroll) state.chatScroll = { top: 0, atBottom: true, pending: 0, awayNew: false };
+    if (nearBottom) {
+      box.scrollTop = box.scrollHeight;
+      state.chatScroll.atBottom = true; state.chatScroll.pending = 0; state.chatScroll.awayNew = false;
+    } else {
+      state.chatScroll.pending += addedCount;
+      if (placeholderOn) state.chatScroll.awayNew = true;
+    }
+    if (typeof syncChatToBottomBtn === 'function') syncChatToBottomBtn();
   }
   if (typeof applyChatFilter === 'function') applyChatFilter();
 }
@@ -2605,7 +2671,8 @@ async function refreshEternaSections() {
           + esc((receiptsR.reason && receiptsR.reason.message) || '') + '</p>'
         : (rc.state === 'unavailable'
           ? '<p class="muted small">' + ui('et.receiptLoadFail') + 'malformed response</p>' : '');
-      receiptHtml = fail + '<p class="muted small">' + ui('et.receiptUnwired') + '</p>';
+      receiptHtml = fail + '<p class="muted small">' + ui('et.receiptUnwired') + '</p>'
+        + '<p class="muted small">' + ui('et.receiptScope') + '</p>';
     }
     apprBox.innerHTML =
       (ap.notifications != null ? '<p><b>' + esc(uiFmt('et.approvalCount', ap.notifications)) + '</b></p>' : '')
@@ -2732,7 +2799,19 @@ async function devRun(command) {
     const nav = e.target.closest('[data-et-nav]');
     if (nav) {
       const sec = document.getElementById(nav.dataset.etNav);
-      if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (sec) {
+        // 按滚动容器算偏移定位（scrollIntoView 在嵌套容器里落点不稳，
+        // Kelly 点审批与收据只看到界面下移）；定位后高亮标题区。
+        const wrap = sec.closest('.posts-wrap');
+        if (wrap) {
+          const top = wrap.scrollTop + sec.getBoundingClientRect().top - wrap.getBoundingClientRect().top - 8;
+          wrap.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+        } else sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        sec.classList.remove('et-flash');
+        void sec.offsetWidth;
+        sec.classList.add('et-flash');
+        setTimeout(() => sec.classList.remove('et-flash'), 2200);
+      }
       return;
     }
     if (e.target.id === 'etRootSet') {
