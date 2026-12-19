@@ -1333,9 +1333,9 @@ function quoteExcerpt(body) {
   return one.length > 120 ? one.slice(0, 120) + '…' : one;
 }
 function parseQuote(body) {
-  const m = /^> @([^\s:：]+)[:：] ([^\n]*)\n\n?([\s\S]*)$/.exec(String(body || ''));
+  const m = /^> @([^\s:：\[]+)(?: \[msg:([^\s\]]+)(?: @([^\]]+))?\])?[:：] ([^\n]*)\n\n?([\s\S]*)$/.exec(String(body || ''));
   if (!m) return null;
-  return { author: m[1], excerpt: m[2], rest: m[3] };
+  return { author: m[1], id: m[2] || null, ts: m[3] || null, excerpt: m[4], rest: m[5] };
 }
 function syncQuoteBar() {
   const bar = $('chatQuoteBar');
@@ -1642,7 +1642,7 @@ function messageHtml(m) {
   const mine = !!state.me && author === state.me.username;
   const quote = parseQuote(m.body || '');
   const bodyText = quote ? quote.rest : (m.body || '');
-  const quoteHtml = quote ? `<div class="msg-quote">@${esc(quote.author)}: ${esc(quote.excerpt)}</div>` : '';
+  const quoteHtml = quote ? `<div class="msg-quote"${quote.id ? ` data-action="quote-jump" data-id="${esc(quote.id)}" title="引用 @${esc(quote.author)}${quote.ts ? ' · ' + esc(fmtTime(quote.ts)) : ''}，点击跳回原文" style="cursor:pointer"` : ''}>引用 @${esc(quote.author)}${quote.ts ? ' · ' + esc(fmtTime(quote.ts)) : ''}: ${esc(quote.excerpt)}</div>` : '';
   const trFn = (typeof window !== 'undefined' && window.ChimeraTranslate) ? window.ChimeraTranslate.placeholder : null;
   const tr = trFn ? trFn(bodyText, { status: true }) : '';
   // 自动标注（v0.3.42）：强=@我/回复我/点名处理，次=派活/审批/告警/
@@ -1674,7 +1674,7 @@ function messageHtml(m) {
     ? `<button class="linklike" data-action="toggle-fold" data-id="${esc(m.id || '')}">${folded ? ui('hl.expand') : ui('hl.collapse')}</button>` : '';
   const starBtn = m.id
     ? `<button class="linklike hl-star${tier === 'strong' || tier === 'mid' ? ' on' : ''}" data-action="hl-override" data-id="${esc(m.id)}" title="${ui('hl.correct')}">${tier === 'strong' || tier === 'mid' ? '★' : '☆'}</button>` : '';
-  return `<div class="msg${mine ? ' mine' : ''}${tier ? ' msg-hl-' + tier : ''}" data-id="${esc(m.id || '')}"${tier ? ` data-hl="${tier}"` : ''} data-types="${esc(types.join(','))}"${isMention ? ' data-mention="1"' : ''}${fold.fold ? ' data-foldable="1"' : ''}><button type="button" class="avatar-btn" data-profile="${esc(author)}" title="${esc(author)}">${avatarHtml(author, 'avatar-md')}</button><div class="msg-col"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button>${tierBadge}<time>${esc(fmtTime(m.ts))}</time>${starBtn}${foldBtn}${m.id ? `<button class="linklike" data-action="quote-message" data-id="${esc(m.id)}" data-author="${esc(author)}" data-excerpt="${esc(quoteExcerpt(bodyText))}">${ui('chat.quote')}</button>` : ''}${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}${mine && (m.status === 'removed' || m.removed) && (m.report_id || m.reportId || (m.report && m.report.id)) ? `<button class="linklike" data-action="appeal-message" data-id="${esc(m.id)}" data-report-id="${esc(m.report_id || m.reportId || (m.report && m.report.id))}">${ui('appeal.appeal')}</button>` : ''}</div><div class="bubble">${quoteHtml}<div class="msg-body${folded ? ' folded' : ''}">${bodyHtml}</div>${tr}${atts}</div></div></div>`;
+  return `<div class="msg${mine ? ' mine' : ''}${tier ? ' msg-hl-' + tier : ''}" data-id="${esc(m.id || '')}"${tier ? ` data-hl="${tier}"` : ''} data-types="${esc(types.join(','))}"${isMention ? ' data-mention="1"' : ''}${fold.fold ? ' data-foldable="1"' : ''}><button type="button" class="avatar-btn" data-profile="${esc(author)}" title="${esc(author)}">${avatarHtml(author, 'avatar-md')}</button><div class="msg-col"><div class="msg-head"><button class="linklike" data-profile="${esc(author)}">${esc(author)}</button>${tierBadge}<time>${esc(fmtTime(m.ts))}</time>${starBtn}${foldBtn}${m.id ? `<button class="linklike" data-action="quote-message" data-id="${esc(m.id)}" data-author="${esc(author)}" data-ts="${esc(m.ts || '')}" data-excerpt="${esc(quoteExcerpt(bodyText))}">${ui('chat.quote')}</button>` : ''}${!mine && m.id ? `<button class="linklike" data-action="report-message" data-id="${esc(m.id)}">${ui('report.report')}</button>` : ''}${mine && (m.status === 'removed' || m.removed) && (m.report_id || m.reportId || (m.report && m.report.id)) ? `<button class="linklike" data-action="appeal-message" data-id="${esc(m.id)}" data-report-id="${esc(m.report_id || m.reportId || (m.report && m.report.id))}">${ui('appeal.appeal')}</button>` : ''}</div><div class="bubble">${quoteHtml}<div class="msg-body${folded ? ' folded' : ''}">${bodyHtml}</div>${tr}${atts}</div></div></div>`;
 }
 
 // 筛选（v0.3.42）：按 data-hl/data-types/data-mention 显隐，不重渲染，
@@ -2046,7 +2046,7 @@ async function sendCurrent() {
   // 引用回复：正文前加引用行（约定见 parseQuote）；引用行带 @作者，
   // 群聊里对方能收到 @ 提醒。只发图片时不带引用，发送后引用即取消。
   let body = (state.quoteTarget && rawBody)
-    ? `> @${state.quoteTarget.author}: ${state.quoteTarget.excerpt}\n\n${rawBody}`
+    ? `> @${state.quoteTarget.author} [msg:${state.quoteTarget.id}${state.quoteTarget.ts ? ' @' + state.quoteTarget.ts : ''}]: ${state.quoteTarget.excerpt}\n\n${rawBody}`
     : rawBody;
   // 发送者标重点（2026-12-17）：正文加重点前缀，渲染端剥前缀打次强标注。
   const annLib = annotateLib();
@@ -2411,9 +2411,15 @@ $('chatBox').addEventListener('click', async (e) => {
     }
     return;
   }
+  const qj = e.target.closest('[data-action="quote-jump"]');
+  if (qj) {
+    const el = document.querySelector('.msg[data-id="' + CSS.escape(qj.dataset.id) + '"]');
+    if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('msg-jump-highlight'); setTimeout(() => el.classList.remove('msg-jump-highlight'), 2200); }
+    return;
+  }
   const qb = e.target.closest('[data-action="quote-message"]');
   if (qb) {
-    state.quoteTarget = { id: qb.dataset.id, author: qb.dataset.author || '', excerpt: qb.dataset.excerpt || '' };
+    state.quoteTarget = { id: qb.dataset.id, author: qb.dataset.author || '', ts: qb.dataset.ts || '', excerpt: qb.dataset.excerpt || '' };
     syncQuoteBar();
     $('chatInput').focus();
     return;
