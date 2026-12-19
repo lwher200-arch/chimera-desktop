@@ -89,6 +89,22 @@ assert.strictEqual(apNew.pending, null);
 assert.strictEqual(apNew.receipts.state, 'wired-empty');
 ok('summarizeApproval 三参兼容 / 四参透传');
 
+// v0.3.49 Kelly 复测两处：收据区定位高亮+0条口径常显、切 tab 滚动恢复。
+{
+  const fs = require('fs'); const path = require('path');
+  const rd = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  const html = rd('renderer/index.html'); const js = rd('renderer/renderer.js');
+  const css = rd('renderer/styles.css'); const tr = rd('renderer/translate.js');
+  assert.ok(html.includes('id="etApproval"><p class="muted small" data-i18n="et.receiptEmpty"'), '收据区初始即渲染 0 条口径，不空白');
+  assert.ok(js.includes("ui('et.receiptScope')"), '口径行常显');
+  assert.ok(js.includes("sec.classList.add('et-flash')") && css.includes('.et-section.et-flash'), '分区定位高亮');
+  assert.ok(js.includes('wrap.scrollTo'), '按滚动容器偏移定位');
+  assert.ok(html.includes('id="chatToBottom"') && tr.includes("'chat.toBottom'") && tr.includes("'chat.newBelow'"), '回到底部按钮与文案双语');
+  assert.ok(js.includes('function restoreChatScroll') && js.includes('awayNew'), '切回恢复/新消息定位');
+  assert.ok(js.includes("state.chatScroll.pending += addedCount"), '离底新消息计数');
+  ok('v0.3.49 收据定位与聊天滚动恢复静态断言');
+}
+
 // forumClient：路径、鉴权沿用会话 token、limit 钳制 1..50。
 (async () => {
   const seen = [];

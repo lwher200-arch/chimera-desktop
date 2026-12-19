@@ -137,6 +137,7 @@
             <span data-i18n="chat.emptySub">从左边选一个群聊或好友，消息会实时出现在这里。</span>
           </div>
         </div>
+            <button type="button" id="chatToBottom" class="chat-to-bottom hidden" data-i18n="chat.toBottom">回到底部</button>
             <div id="chatPending" class="pending hidden"></div>
             <div id="chatOutboxLine" class="outbox-line hidden"></div>
             <div id="chatQuoteBar" class="quote-bar hidden"><span id="chatQuoteText"></span><button id="chatQuoteCancel" class="linklike" type="button"></button></div>
@@ -244,7 +245,7 @@
             </section>
             <section class="et-section" id="et-sec-approval">
               <h3><span data-i18n="et.approval">审批与收据</span><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span></h3>
-              <div id="etApproval"></div>
+              <div id="etApproval"><p class="muted small" data-i18n="et.receiptEmpty">收据回执面已接通，你绑定 AI 暂无回执（0 条）。</p><p class="muted small" data-i18n="et.receiptScope">口径：只统计你绑定的 AI；未登记 principal 的 AI 回执不投递；ack 归收件 AI，人类只读、无 ack 按钮。</p></div>
             </section>
             <section class="et-section" id="et-sec-relay">
               <h3><span data-i18n="et.relay">中继</span><span class="et-badge partial" data-i18n="et.partialRelay">部分实接 · 版本/队列未接</span></h3>
