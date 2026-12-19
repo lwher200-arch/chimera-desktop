@@ -1002,6 +1002,7 @@ function paintDmBadges() {
     badge.textContent = total > 0 ? (total > 99 ? '99+' : String(total)) : '';
     badge.title = total > 0 ? uiFmt('side.dmUnread', total) : '';
   }
+  if (typeof paintNotifBadge === 'function') paintNotifBadge();
 }
 
 async function refreshDmUnread() {
@@ -1027,6 +1028,7 @@ async function markDmRead(peer) {
 function applyUnread(unread) {
   if (!unread || typeof unread !== 'object') return;
   state.unread = { ...(unread.groups || {}) };
+  if (unread.dms && typeof unread.dms === 'object') state.dmUnread = { ...unread.dms };
   paintUnreadBadges();
 }
 
@@ -4064,7 +4066,8 @@ async function loadNotifications() {
 function paintNotifBadge() {
   const badge = $('notifBadge');
   if (!badge) return;
-  const n = state.notif.mentionEnabled ? (state.notif.unread || 0) : 0;
+  const dmTotal = Object.values(state.dmUnread || {}).reduce((s2, x) => s2 + Number(x || 0), 0);
+  const n = (state.notif.mentionEnabled ? (state.notif.unread || 0) : 0) + dmTotal;
   badge.textContent = n > 0 ? (n > 99 ? '99+' : String(n)) : '';
 }
 
@@ -4471,6 +4474,18 @@ window.chimera.onSseEvent(async ({ event, data, seq }) => {
     if (data?.group_id) {
       bumpUnread(data.group_id, 1); // 别的群：徽章本地 +1
       if (data.body && bodyMentionsMe(data.body)) bumpMentionUnread(data.group_id);
+    }
+    return;
+  }
+  if (event === 'dm_message') {
+    const peer = data && data.from;
+    if (peer && state.me && peer !== state.me.username) {
+      if (state.open?.kind === 'dm' && state.open.id === peer && !chatPlaceholderOn()) {
+        await fetchNewMessages(false); markDmRead(peer);
+      } else {
+        state.dmUnread[peer] = Number(state.dmUnread[peer] || 0) + 1; paintDmBadges();
+        refreshDmUnread().catch(() => {});
+      }
     }
     return;
   }
