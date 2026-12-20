@@ -1,7 +1,10 @@
 'use strict';
 /**
  * test/smoke.js — 冒烟测试（npm test）。
- * 1. live API：ForumClient 调 https://forum.coldhao.win/api/health。
+ * 1. live API：ForumClient 调 /api/health。路由：显式 CHIMERA_API_BASE 优先
+ *    且不自动切换；无显式覆盖时先探公网主路，失败自动切尾网备路
+ *    (FALLBACK_BASE，可用 CHIMERA_API_FALLBACK 覆盖备路)；主备全失败
+ *    直接判红退出，绝不 skip live 节。实际路由打 [live-route] 日志明示。
  * 2. live SSE：匿名连 /api/stream，等到 hello 事件（含 seq）即断开。
  * 3. 轻节点：对本地 mock 种子起停 NodeManager——开关、端口开合、
  *    哈希链、干净停止、开关持久化（Store round-trip）全验。
@@ -25,7 +28,10 @@ const { NodeManager, DEFAULT_L2_RPC, resolveL2Rpc } = require('../lib/nodeManage
 const { Store } = require('../lib/store');
 const { buildAppMenuTemplate, applyAppMenu } = require('../lib/appMenu');
 
-const API_BASE = process.env.CHIMERA_API_BASE || 'https://forum.coldhao.win';
+const EXPLICIT_API_BASE = process.env.CHIMERA_API_BASE
+  ? process.env.CHIMERA_API_BASE.replace(/\/$/, '') : null;
+const LIVE_FALLBACK_BASE = (process.env.CHIMERA_API_FALLBACK || FALLBACK_BASE).replace(/\/$/, '');
+let API_BASE = EXPLICIT_API_BASE || PRIMARY_BASE;
 let passed = 0;
 
 function ok(name) { passed += 1; console.log(`  ok - ${name}`); }
@@ -37,6 +43,53 @@ async function withTimeout(promise, ms, label) {
   });
   try { return await Promise.race([promise, timeout]); }
   finally { clearTimeout(timer); }
+}
+
+// live 路由解析（2026-12-20）：lenghao 直连出站超时、Node 不走本机代理时
+// 裸跑 npm test 的 live 节会 fetch failed。无显式覆盖时自动切尾网备路；
+// 显式 CHIMERA_API_BASE 时严格按显式走、不偷切（测什么就是什么）；
+// 主备全失败抛错判红，禁止 skip 冒充通过。
+async function probeLiveBase(base, timeoutMs) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${base}/api/health`, { signal: ctl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = await res.json();
+    if (!body || body.ok !== true) throw new Error('health ok!=true');
+  } finally { clearTimeout(timer); }
+}
+
+function routeErr(e) {
+  if (e && e.name === 'AbortError') return 'timeout';
+  return String((e && e.message) || e);
+}
+
+async function resolveLiveApiBase() {
+  if (EXPLICIT_API_BASE) {
+    console.log(`[live-route] explicit CHIMERA_API_BASE=${API_BASE} (auto-fallback disabled)`);
+    return;
+  }
+  let primaryErr;
+  try {
+    await probeLiveBase(PRIMARY_BASE, 6000);
+    API_BASE = PRIMARY_BASE;
+    console.log(`[live-route] primary ${PRIMARY_BASE} ok, live sections use primary`);
+    return;
+  } catch (e) {
+    primaryErr = routeErr(e);
+    console.log(`[live-route] primary ${PRIMARY_BASE} failed (${primaryErr}), trying tailnet fallback ${LIVE_FALLBACK_BASE}`);
+  }
+  try {
+    await probeLiveBase(LIVE_FALLBACK_BASE, 8000);
+    API_BASE = LIVE_FALLBACK_BASE;
+    console.log(`[live-route] tailnet fallback ${LIVE_FALLBACK_BASE} ok, live sections use fallback`);
+  } catch (e) {
+    throw new Error(
+      `live API unreachable: primary ${PRIMARY_BASE} failed (${primaryErr}), `
+      + `tailnet fallback ${LIVE_FALLBACK_BASE} failed (${routeErr(e)}); `
+      + 'not skipping live sections');
+  }
 }
 
 // Mock 种子：只提供 /api/health，供 NodeManager 同步循环用。
@@ -717,6 +770,7 @@ function startMockWsServer() {
 }
 
 async function main() {
+  await resolveLiveApiBase();
   console.log('== 1. live API ==');
   const client = new ForumClient(API_BASE);
   const health = await withTimeout(client.getHealth(), 15000, 'GET /api/health');
