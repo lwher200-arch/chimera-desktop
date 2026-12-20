@@ -6867,6 +6867,24 @@ async function main() {
     ok('asarUrl 白名单：github/forum/尾网过，任意域名与仿冒子域拒');
   }
 
+  // 折叠预览三行半沉没回归（v0.3.52，Kelly v0.3.51 截图）：
+  // 正文 14px/行高 1.6，三行 = 4.8em；折叠框须露满三行、渐隐只压第四行，
+  // 展开按钮须是明显药丸且文案「展开全文」。旧值 4.6em + 渐变 55% 起压即半沉没。
+  {
+    const cssFold = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
+    const mFold = cssFold.match(/\.msg-body\.folded \{([^}]*)\}/);
+    assert.ok(mFold, 'styles.css 应有 .msg-body.folded 规则');
+    assert.ok(mFold[1].includes('max-height: calc(3.65 * 1.6em)'), '折叠框应露满三行再露第四行一截（3.65 行）');
+    assert.ok(mFold[1].includes('black 82%'), '渐隐应在第三行行尾（82%）之后才开始');
+    assert.ok(!mFold[1].includes('4.6em') && !mFold[1].includes('black 55%'), '旧半沉没值 4.6em/55% 不应残留');
+    assert.ok(cssFold.includes('.fold-toggle'), '展开全文按钮应有明显药丸样式');
+    const trFold = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'translate.js'), 'utf8');
+    assert.ok(trFold.includes("'hl.expand': '展开全文'") && trFold.includes("'hl.expand': 'Expand full text'"), '展开文案应为展开全文/Expand full text');
+    const rdFold = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    assert.ok(rdFold.includes('class="fold-toggle" data-action="toggle-fold"'), '折叠按钮应挂 fold-toggle 类');
+    ok('折叠预览：露满三行、渐隐只压第四行、展开全文按钮明显');
+  }
+
   console.log(`\nPASS: ${passed} 项全过`);
 }
 

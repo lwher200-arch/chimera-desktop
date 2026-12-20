@@ -697,7 +697,11 @@ select {
 .hl-badge { margin-right: 4px; }
 .hl-star { opacity: .55; }
 .hl-star.on { opacity: 1; color: var(--gold); }
-.msg-body.folded { max-height: 4.6em; overflow: hidden; position: relative; mask-image: linear-gradient(to bottom, black 55%, transparent); -webkit-mask-image: linear-gradient(to bottom, black 55%, transparent); }
+/* 折叠预览（v0.3.52，Kelly 三行半沉没）：正文行高 1.6em，露满三行（4.8em）后
+   再露约 0.65 行第四行，渐隐只压第四行（82% 处正好是第三行行尾），
+   不再把第三行裁半截/压暗。旧值 4.6em < 三行 4.8em 且渐变 55% 起压。 */
+.msg-body.folded { max-height: calc(3.65 * 1.6em); overflow: hidden; position: relative; mask-image: linear-gradient(to bottom, black 82%, transparent); -webkit-mask-image: linear-gradient(to bottom, black 82%, transparent); }
+.fold-toggle { font: inherit; font-size: 12px; font-weight: 700; color: var(--gold); background: var(--glow-gold); border: 1px solid var(--gold); border-radius: 999px; padding: 1px 10px; cursor: pointer; }
 .msg-group { margin: 4px 16px; border: 1px dashed var(--border-strong); border-radius: 10px; padding: 2px 8px; }
 .msg-group-head { font: inherit; font-size: 12px; color: var(--text-2); background: transparent; border: none; cursor: pointer; padding: 4px 2px; }
 .board-fold-btn { float: right; }
