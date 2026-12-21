@@ -18,7 +18,6 @@ const tr = require('../renderer/translate.js');
 const rendererSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
 const htmlSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
 const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
-const trSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'translate.js'), 'utf8');
 
 let passed = 0;
 function ok(cond, msg) { assert.ok(cond, msg); passed++; console.log('ok - ' + msg); }
@@ -34,14 +33,16 @@ const avatarInitialFn = new Function(`${extractFn('avatarInitial')}; return avat
 const avatarHtmlFn = new Function('avatarClass', 'avatarInitial', 'esc', `${extractFn('avatarHtml')}; return avatarHtml;`)(avatarClassFn, avatarInitialFn, escFn);
 const fmtTimeFn = new Function(`${extractFn('fmtTime')}; return fmtTime;`)();
 const state = { me: { username: 'coldhao' } };
-const messageHtml = new Function('esc', 'state', 'avatarHtml', 'fmtTime', 'ui', `${extractFn('messageHtml')}; return messageHtml;`)(escFn, state, avatarHtmlFn, fmtTimeFn, tr.ui);
+const messageHtml = new Function('esc', 'state', 'avatarHtml', 'fmtTime', 'ui',
+  `${extractFn('parseQuote')}; ${extractFn('quoteExcerpt')}; ${extractFn('messageHtml')}; return messageHtml;`
+)(escFn, state, avatarHtmlFn, fmtTimeFn, tr.ui);
 
 const TS = 1796230000000;
 
 // ---- 1. 别人消息：左对齐结构，头像 36px 在左，名字时间在气泡上方 ----
 {
   const h = messageHtml({ id: 'm1', author: 'Kelly', ts: TS, body: '翻译修好了吗？', attachments: [] });
-  ok(h.startsWith('<div class="msg" data-id="m1">'), '别人消息根节点是 .msg（无 mine）');
+  ok(/^<div class="msg" data-id="m1"(?:\s|>)/.test(h), '别人消息根节点是 .msg（无 mine）');
   ok(h.includes('class="avatar avatar-md '), '别人消息头像用 avatar-md（36px）');
   ok(h.indexOf('msg-col') > 0 && h.indexOf('msg-col') < h.indexOf('msg-head'), 'msg-col 包住名字行与气泡');
   ok(h.indexOf('msg-head') < h.indexOf('<div class="bubble">'), '名字时间行在气泡上方（msg-head 在 bubble 之前）');
@@ -54,7 +55,7 @@ const TS = 1796230000000;
 // ---- 2. 自己消息：右对齐，无举报，有申诉（仅被删且有 report_id 时） ----
 {
   const h = messageHtml({ id: 'm2', author: 'coldhao', ts: TS, body: '修好了', attachments: [] });
-  ok(h.startsWith('<div class="msg mine" data-id="m2">'), '自己消息根节点是 .msg.mine');
+  ok(/^<div class="msg mine" data-id="m2"(?:\s|>)/.test(h), '自己消息根节点是 .msg.mine');
   ok(h.includes('class="avatar avatar-md '), '自己消息头像也在气泡右边（avatar-md + row-reverse 由 CSS 定）');
   ok(!h.includes('data-action="report-message"'), '自己消息没有举报入口');
   ok(!h.includes('data-action="appeal-message"'), '未被删的自己消息没有申诉入口');
@@ -142,13 +143,9 @@ const TS = 1796230000000;
   ok(tr.ui('upload.attach', 'zh') === '图片/文件', "upload.attach 中文是 图片/文件");
   ok(tr.ui('upload.attach', 'en') === 'Image/File', "upload.attach 英文是 Image/File");
   ok(tr.ui('chat.sendPh', 'zh') === '发消息…（粘贴图片可直接发图）', 'chat.sendPh 占位文案未变');
-  const zhStart = trSrc.indexOf('    zh: {\n');
-  const enStart = trSrc.indexOf('    en: {\n', zhStart);
-  const enEnd = trSrc.indexOf('\n    },', enStart);
-  const keyRe = /^      '([\w.]+)':/gm;
-  const zhKeys = [...trSrc.slice(zhStart, enStart).matchAll(keyRe)].map((m) => m[1]);
-  const enKeys = [...trSrc.slice(enStart, enEnd).matchAll(keyRe)].map((m) => m[1]);
-  ok(zhKeys.length === 456 && enKeys.length === 456, `词典 zh/en 各 456 键（实际 ${zhKeys.length}/${enKeys.length}）`);
+  const zhKeys = Object.keys(tr._uiStrings.zh).sort();
+  const enKeys = Object.keys(tr._uiStrings.en).sort();
+  ok(zhKeys.length >= 727 && enKeys.length >= 727, '词典 zh/en 均覆盖 0.3.52 的键数');
   ok(JSON.stringify(zhKeys) === JSON.stringify(enKeys), '词典 zh/en 键集合仍完全一致');
 }
 
