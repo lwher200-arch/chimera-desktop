@@ -3021,7 +3021,10 @@ async function devRun(command) {
       if (!groupId || !toName || !instruction) { $('devAiMsg').textContent = ui('dev.openFail') + 'group/to/instruction required'; return; }
       // 发送前明示完整 payload 并确认（联网写不进普通确认：
       // 这里是用户亲手派活，确认框展示全文）。
-      if (!window.confirm(uiFmt('dev.aiConfirm', toName, groupId, instruction))) return;
+      if (!await confirmDeleteModal({
+        titleKey: 'dev.aiSend', bodyText: uiFmt('dev.aiConfirm', toName, groupId, instruction),
+        submitKey: 'chat.send',
+      })) return;
       try {
         const r = await window.chimera.api.createDispatch(groupId, toName, instruction);
         const d = r.dispatch || r;
@@ -3527,8 +3530,7 @@ function promptAppealNote() {
 
 // 删除确认（v0.3.25；修：此前点删除直接发请求、无确认，误触即删；
 // 网页端原生 confirm 会冻住页面，故桌面端同样走应用内弹窗）：返回 Promise<boolean>；
-// 点“删除” resolve(true)，取消/点背景/Esc resolve(false)，不发请求。
-// 删帖与删公告共用同一弹窗，只换标题与正文；关闭后焦点返回触发按钮。
+// 删除与派发共用确认弹窗。取消、点背景或 Esc 均不发请求。
 // 默认焦点放取消键上：删除是破坏性操作，回车误触也不应直接删。
 function confirmDeleteModal(opts) {
   return new Promise((resolve) => {
@@ -3539,10 +3541,13 @@ function confirmDeleteModal(opts) {
     const cancelBtn = $('confirmCancelBtn');
     const backdrop = $('confirmModalBackdrop');
     if (!modal || !title || !body || !submitBtn || !cancelBtn || !backdrop) { resolve(false); return; }
+    // 同一个确认动作只能对应一个请求。
+    if (!modal.classList.contains('hidden')) { resolve(false); return; }
     const prevFocus = (typeof document !== 'undefined' && document.activeElement) || null;
     title.textContent = ui(opts.titleKey);
-    body.textContent = ui(opts.bodyKey);
-    submitBtn.textContent = ui('common.delete');
+    body.textContent = opts.bodyText ?? ui(opts.bodyKey);
+    body.scrollTop = 0;
+    submitBtn.textContent = ui(opts.submitKey || 'common.delete');
     cancelBtn.textContent = ui('common.cancel');
     modal.classList.remove('hidden');
     cancelBtn.focus();
@@ -3555,6 +3560,7 @@ function confirmDeleteModal(opts) {
       backdrop.removeEventListener('click', onCancel);
       modal.removeEventListener('keydown', onKey);
       modal.classList.add('hidden');
+      if (opts.bodyText != null) body.textContent = '';
       if (prevFocus && prevFocus.focus) { try { prevFocus.focus(); } catch { /* 焦点返回失败不挡流程 */ } }
       resolve(value);
     };

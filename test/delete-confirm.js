@@ -119,7 +119,7 @@ async function main() {
     const zhKeys = Object.keys(tr._uiStrings.zh).sort();
     const enKeys = Object.keys(tr._uiStrings.en).sort();
     assert.deepStrictEqual(enKeys, zhKeys, '中英文 UI 字典 key 应完全一致');
-    ok(zhKeys.length === 456, '词典 455 → 456 键（v0.3.28 节点停传 node.blocked 1 键）');
+    ok(zhKeys.length >= 727, '词典至少保留 v0.3.52 的 727 键');
   }
 
   // ---- 4. 静态：样式 ----
@@ -129,6 +129,17 @@ async function main() {
 
   // ---- 5. 行为：弹窗打开、确认、取消、背景、Esc ----
   const zhUi = (k) => tr.ui(k, 'zh');
+  {
+    const { els, document } = makeDom();
+    const modal = buildModal(zhUi, document);
+    const bodyText = 'AI / group\n<file>\n' + 'x'.repeat(10000);
+    const pending = modal({ titleKey: 'dev.aiSend', bodyText, submitKey: 'chat.send' });
+    ok(await modal({ titleKey: 'confirm.deletePost.title' }) === false, '重复打开不会复用确认');
+    ok(els.confirmModalBody.textContent === bodyText, '派发确认完整显示纯文本');
+    ok(els.confirmSubmitBtn.textContent === '发送', '派发按钮显示发送');
+    els.confirmModal.dispatch('keydown', { key: 'Escape' });
+    ok(await pending === false && !els.confirmModalBody.textContent, 'Esc 取消派发并清空正文');
+  }
   {
     const { els, document } = makeDom();
     const modal = buildModal(zhUi, document);

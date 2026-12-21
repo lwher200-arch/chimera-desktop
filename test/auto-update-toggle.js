@@ -20,7 +20,7 @@ const tr = require('../renderer/translate.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const FAKE_ASAR = Buffer.from('fake-asar-bytes-v999');
 const FAKE_SHA = crypto.createHash('sha256').update(FAKE_ASAR).digest('hex');
-const MANIFEST = { version: '9.9.9', asarUrl: 'https://example.invalid/app.asar', sha256: FAKE_SHA };
+const MANIFEST = { version: '9.9.9', asarUrl: 'https://forum.coldhao.win/app.asar', sha256: FAKE_SHA };
 
 let passed = 0;
 function ok(cond, msg) { assert.ok(cond, msg); passed++; console.log('ok - ' + msg); }

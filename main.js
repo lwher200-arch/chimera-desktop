@@ -628,7 +628,7 @@ function registerIpc() {
   ipcMain.handle('api:update-staged', () => {
     const pending = updater ? updater.pendingUpdateInfo() : null;
     return {
-      stagedVersion: (pending && pending.version) || (store.state.updater && store.state.updater.stagedVersion) || null,
+      stagedVersion: pending?.version || null,
       stagedNotes: (pending && pending.notes) || '',
       currentVersion: app.getVersion(),
     };
@@ -666,7 +666,7 @@ function registerIpc() {
   // 关：停检查、abort 在途下载、丢弃已暂存并清 stagedVersion。
   ipcMain.handle('api:update-auto', () => ({
     autoUpdate: (store.state.updater && store.state.updater.autoUpdate) !== false,
-    stagedVersion: (store.state.updater && store.state.updater.stagedVersion) || null,
+    stagedVersion: updater?.pendingUpdateInfo()?.version || null,
   }));
   ipcMain.handle('api:update-set-auto', (_e, enabled) => {
     const on = !!enabled;
@@ -681,7 +681,7 @@ function registerIpc() {
     }
     return {
       autoUpdate: on,
-      stagedVersion: (store.state.updater && store.state.updater.stagedVersion) || null,
+      stagedVersion: updater?.pendingUpdateInfo()?.version || null,
     };
   });
   // ---- 工作区绑定（融合 P0）：登记 + 只读在线状态 ----
@@ -988,7 +988,7 @@ function registerIpc() {
       }
       return { ok: false, error: String((err && err.message) || err) };
     }
-    bugLog.markUploaded(entries[entries.length - 1].ts);
+    bugLog.markUploaded(entries[entries.length - 1].ts, entries);
     return { ok: true, uploaded: entries.length };
   });
 }
@@ -1024,7 +1024,7 @@ if (!gotSingleInstanceLock) {
     userDataDir: app.getPath('userData'),
     appAsarPath: app.getAppPath(),
     bugLog,
-    getBase: () => resolver.getBase(),
+    resolver,
     enabled: (store.state.updater && store.state.updater.autoUpdate) !== false, // 开关默认开（v0.3.27）
   });
   if (updater.applyPendingUpdate()) {
@@ -1046,7 +1046,7 @@ if (!gotSingleInstanceLock) {
   initOutbox();
   registerIpc();
   startRealtime();
-  updater.startPeriodicCheck(); // 启动 15 秒后查一次，之后每 6 小时查一次
+  updater.startPeriodicCheck(); // 启动 15 秒后查一次，之后每 30 分钟查一次
   // 更新已暂存（v0.3.13）：推给渲染进程顶栏提示，不弹窗、不打断。
   // v0.3.20 (13)：版本号同时存进 store，设置页常驻展示（“稍后提醒”的
   // 常驻版——用户在设置页随时能看到有新版暂存着，不用靠顶栏 pill）。

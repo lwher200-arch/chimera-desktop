@@ -570,6 +570,7 @@ select {
 /* 资料卡弹窗（v0.3.5） */
 .modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding-top: 8vh; }
 .modal.hidden { display: none; }
+#confirmModalBody { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 45vh; overflow-y: auto; }
 .modal-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.55); }
 .modal-card { position: relative; width: min(520px, 92vw); max-height: 82vh; overflow-y: auto; background: var(--panel-bg); border: 1px solid var(--border-strong); border-radius: 16px; padding: 18px; box-shadow: var(--shadow-sm); }
 .profile-head { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
