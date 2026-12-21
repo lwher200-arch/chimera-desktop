@@ -213,16 +213,13 @@
           </div>
         </div>
 
-        <!-- EternaTide 总控台（v0.3.43）：一级入口只叫 EternaTide，
-             开发降为内部分区。实接/占位逐块标注；写能力未接，
-             接入后仍走审批分级，聊天入口不放宽审批。 -->
         <div id="pane-dev" class="pane hidden">
           <div class="posts-wrap">
             <div class="list-head"><b data-i18n="dev.title">EternaTide</b><span id="devContext" class="muted small"></span><span class="spacer"></span><button id="devProbeBtn" class="btn ghost" data-i18n="dev.probe">只读测试调用</button><button id="devRefreshBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button></div>
-            <p class="muted small" data-i18n="dev.boundary">总控台：总览、漂流节点、链与验证、审批与收据、开发。本地项目优先，联网调用明示目标；写、提交、部署未接，接入后仍走审批分级。</p>
+            <p class="muted small" data-i18n="dev.boundary">开发工具在当前电脑的项目目录中运行。绑定设备只供只读探测，切换设备不会更改项目。</p>
             <!-- 页顶分区导航（v0.3.45）：开发/设置一键进，不埋页底。 -->
             <nav class="et-nav" id="etNav">
-              <button type="button" class="hl-filter" data-et-nav="et-sec-dev" data-i18n="et.devSection">开发</button>
+              <button type="button" class="hl-filter active" aria-pressed="true" data-et-nav="et-sec-dev" data-i18n="et.devSection">开发</button>
               <button type="button" class="hl-filter" data-et-nav="et-sec-settings" data-i18n="et.settings">设置</button>
               <button type="button" class="hl-filter" data-et-nav="et-sec-overview" data-i18n="et.overview">总览</button>
               <button type="button" class="hl-filter" data-et-nav="et-sec-nodes" data-i18n="et.nodes">漂流节点</button>
@@ -231,37 +228,38 @@
               <button type="button" class="hl-filter" data-et-nav="et-sec-relay" data-i18n="et.relay">中继</button>
             </nav>
             <div id="etStagedBanner" class="et-staged-banner hidden"></div>
-            <section class="et-section" id="et-sec-overview">
+            <section class="et-section hidden" id="et-sec-overview">
               <h3><span data-i18n="et.overview">总览</span><span class="et-badge real" data-i18n="et.real">实接</span></h3>
               <div id="etOverview" class="et-overview"></div>
             </section>
-            <section class="et-section" id="et-sec-nodes">
+            <section class="et-section hidden" id="et-sec-nodes">
               <h3><span data-i18n="et.nodes">漂流节点</span><span class="et-badge real" data-i18n="et.real">实接</span></h3>
               <div id="etNodes"></div>
               <p class="muted small" data-i18n="et.nodesNote">口径与社区巡查一致：产出（心跳/节点头）停 15 分钟以上、token 还在用 = 活着但写不进去；两者同停 = 真失联；retired 折叠不算坏集。</p>
             </section>
-            <section class="et-section" id="et-sec-chain">
+            <section class="et-section hidden" id="et-sec-chain">
               <h3><span data-i18n="et.chain">链与验证</span><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span></h3>
               <div id="etChain"></div>
             </section>
-            <section class="et-section" id="et-sec-approval">
+            <section class="et-section hidden" id="et-sec-approval">
               <h3><span data-i18n="et.approval">审批与收据</span><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span></h3>
-              <div id="etApproval"><p class="muted small" data-i18n="et.receiptEmpty">收据回执面已接通，你绑定 AI 暂无回执（0 条）。</p><p class="muted small" data-i18n="et.receiptScope">口径：只统计你绑定的 AI；未登记 principal 的 AI 回执不投递；ack 归收件 AI，人类只读、无 ack 按钮。</p></div>
+              <div id="etApproval"><p class="muted small" data-i18n="et.loading">正在加载…</p></div>
             </section>
-            <section class="et-section" id="et-sec-relay">
+            <section class="et-section hidden" id="et-sec-relay">
               <h3><span data-i18n="et.relay">中继</span><span class="et-badge partial" data-i18n="et.partialRelay">部分实接 · 版本/队列未接</span></h3>
               <div id="etRelay"></div>
             </section>
             <!-- 模块内设置（v0.3.45）：项目根绑定 / A 档规则 / 版本与更新。 -->
-            <section class="et-section" id="et-sec-settings">
+            <section class="et-section hidden" id="et-sec-settings">
               <h3><span data-i18n="et.settings">设置</span><span class="et-badge real" data-i18n="et.real">实接</span></h3>
               <div class="dev-root-row">
                 <label data-i18n="dev.rootLabel">本地项目根</label>
                 <input id="etRootInput" class="dev-input" spellcheck="false">
+                <button type="button" class="btn ghost" id="etRootPick" data-i18n="dev.pick">选择目录</button>
                 <button type="button" id="etRootSet" class="btn" data-i18n="dev.rootSet">绑定</button>
                 <span id="etRootMsg" class="muted small"></span>
               </div>
-              <p class="muted small" data-i18n="dev.aTier">A 档：只读自动；写文件/跑命令每次弹确认（不记住选择），取消不落盘/不启动；确认/取消/结果进本地调用日志。git 提交/部署/删数据/改权限/联网写本版拦截，需 coldhao 批准。</p>
+              <p class="muted small" data-i18n="dev.aTier">读取文件无需确认。保存、执行命令、启动终端、提交 Git 及提交和关闭工单都需确认。交互终端启动后不再逐条询问。</p>
               <div class="dev-root-row">
                 <span><b data-i18n="et.version">版本</b> <span id="etVersion" class="muted"></span></span>
                 <button type="button" id="etCheckUpdate" class="btn" data-i18n="settings.checkUpdate">检查更新</button>
@@ -273,97 +271,123 @@
             <section class="et-section" id="et-sec-dev">
               <h3><span data-i18n="et.devSection">开发</span><span class="et-badge real" data-i18n="dev.realATier">实接 · A 档确认</span></h3>
               <div class="dev-status-bar">
-                <span class="dev-status-item"><b data-i18n="dev.workspace">工作区</b> <span id="devWsBar"></span></span>
+                <span class="dev-status-item"><b data-i18n="dev.workspace">探测设备</b> <span id="devWsBar"></span></span>
                 <span class="dev-status-item"><b data-i18n="dev.branch">分支</b> <span id="devBranch" class="muted"></span></span>
                 <span class="dev-status-item"><b>live</b> <span id="devLive" class="muted"></span></span>
               </div>
               <div id="devCards"></div>
-              <!-- 开发工具六件（v0.3.44，A 档）：文件树/查看/搜索、编辑保存、
-                   git status/diff、终端、测试/构建、调用记录。只读自动；
-                   写/跑命令每次弹确认不记住；提交/部署拦截明示。 -->
               <div class="dev-tools">
                 <div class="dev-tool-row">
                   <b data-i18n="dev.rootLabel">本地项目根</b>
                   <input id="devRootInput" class="dev-input" spellcheck="false">
+                  <button type="button" class="btn ghost" id="devRootPick" data-i18n="dev.pick">选择目录</button>
                   <button id="devRootSet" class="btn ghost" data-i18n="dev.rootSet">绑定</button>
                   <span id="devRootMsg" class="muted small"></span>
                 </div>
-                <p class="muted small" data-i18n="dev.aTier">A 档：只读自动；写文件/跑命令每次弹确认（不记住选择），取消不落盘/不启动；确认/取消/结果进本地调用日志。git 提交/部署/删数据/改权限/联网写本版拦截，需 coldhao 批准。</p>
-                <div class="dev-tool-grid">
-                  <div class="dev-tool-col">
-                    <div class="dev-tool-head"><b data-i18n="dev.toolFiles">① 文件树 / 查看</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span></div>
-                    <div class="dev-tool-row">
-                      <input id="devSearchInput" class="dev-input" data-i18n-ph="dev.searchPh" placeholder="搜索文件名/内容">
-                      <button id="devSearchBtn" class="btn ghost" data-i18n="dev.search">搜索</button>
-                      <button id="devTreeUp" class="btn ghost">↑</button>
+                <p class="muted small" data-i18n="dev.aTier">读取文件无需确认。保存、执行命令、启动终端、提交 Git 及提交和关闭工单都需确认。交互终端启动后不再逐条询问。</p>
+                <div class="dev-tool-row"><b data-i18n="dev.current">当前项目</b><code id="devCurrentRoot"></code></div>
+                <nav class="dev-tool-row" id="devTabs">
+                  <button type="button" class="hl-filter active" aria-pressed="true" data-dev-tab="files" data-i18n="dev.files">文件</button>
+                  <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="order" data-i18n="dev.order">开发工单</button>
+                  <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="git">Git</button>
+                  <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="terminal" data-i18n="dev.terminal">终端</button>
+                  <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="log" data-i18n="dev.log">调用记录</button>
+                </nav>
+                <p id="devNeedRoot" class="muted" data-i18n="dev.needRoot">请选择本机项目目录</p>
+                <div class="dev-panel hidden" data-dev-panel="files">
+                  <div class="dev-tool-grid">
+                    <div class="dev-tool-col">
+                      <div class="dev-tool-head"><b data-i18n="dev.toolFiles">① 文件树 / 查看</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span></div>
+                      <div class="dev-tool-row">
+                        <input id="devSearchInput" class="dev-input" data-i18n-ph="dev.searchPh" placeholder="搜索文件名/内容">
+                        <button id="devSearchBtn" class="btn ghost" data-i18n="dev.search">搜索</button>
+                        <button id="devTreeUp" class="btn ghost">↑</button>
+                      </div>
+                      <div id="devTreePath" class="muted small"></div>
+                      <div id="devTree" class="dev-tree"></div>
+                      <div id="devSearchResults" class="dev-tree"></div>
                     </div>
-                    <div id="devTreePath" class="muted small"></div>
-                    <div id="devTree" class="dev-tree"></div>
-                    <div id="devSearchResults" class="dev-tree"></div>
-                  </div>
-                  <div class="dev-tool-col">
-                    <div class="dev-tool-head"><b data-i18n="dev.toolEdit">② 编辑保存</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span></div>
-                    <div id="devEditPath" class="muted small" data-i18n="dev.editNone">未打开文件（点左侧文件）</div>
-                    <textarea id="devEditor" class="dev-editor" spellcheck="false"></textarea>
-                    <div class="dev-tool-row">
-                      <button id="devSaveBtn" class="btn" data-i18n="dev.save">保存（弹确认看 diff）</button>
-                      <span id="devSaveMsg" class="muted small"></span>
+                    <div class="dev-tool-col">
+                      <div class="dev-tool-head"><b data-i18n="dev.toolEdit">② 编辑保存</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span></div>
+                      <div class="dev-tool-row">
+                        <input id="devNewPath" class="dev-input" data-i18n-ph="dev.newPath" placeholder="新文件的相对路径">
+                        <button id="devNewFile" class="btn ghost" data-i18n="dev.newFile">新建文件</button>
+                      </div>
+                      <div id="devEditPath" class="muted small" data-i18n="dev.editNone">未打开文件（点左侧文件）</div>
+                      <textarea id="devEditor" readonly class="dev-editor" spellcheck="false"></textarea>
+                      <div class="dev-tool-row">
+                        <button id="devSaveBtn" disabled class="btn" data-i18n="dev.save">保存（弹确认看 diff）</button>
+                        <span id="devSaveMsg" class="muted small"></span>
+                      </div>
                     </div>
                   </div>
                 </div>
-                <div class="dev-tool-head"><b data-i18n="dev.toolAi">⑦ AI 改码入口</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span></div>
-                <p class="muted small" data-i18n="dev.aiNote">经论坛 dispatch 派给群内 AI（commander 群）：发送前明示完整内容并确认；AI 回执后在此看结果，补丁落盘走 A 档确认。AI 是否响应取决于对方在线状态。</p>
-                <div class="dev-tool-row">
-                  <select id="devAiGroup" class="dev-input"></select>
-                  <input id="devAiName" class="dev-input" value="xilan" spellcheck="false">
-                  <button id="devAiGroupsBtn" class="btn ghost" data-i18n="dev.aiLoadGroups">载入群</button>
+                <div class="dev-panel hidden" data-dev-panel="order">
+                  <p class="muted small" data-i18n="dev.orderNote">用 et-dev 在本机按规则运行已保存的测试，不调用模型。可选填 Python 源文件，在隔离副本中试修。请核对回执，未匹配规则或缺少证据时需人工复核。</p>
+                  <fieldset id="devOrderFields" disabled>
+                    <label for="devGoal" data-i18n="dev.goal">本次验收目标</label>
+                    <input id="devGoal" class="dev-input" maxlength="500">
+                    <div class="dev-tool-row">
+                      <label for="devTests" data-i18n="dev.tests">测试文件（相对路径，每行一个）</label>
+                      <button id="devAddOpen" class="btn ghost" data-i18n="dev.addOpen">加入当前文件</button>
+                    </div>
+                    <textarea id="devTests" class="dev-input" rows="3" spellcheck="false"></textarea>
+                    <label for="devRepair" class="muted small" data-i18n="dev.repair">可选的 Python 试修文件</label>
+                    <div class="dev-tool-row">
+                      <input id="devRepair" class="dev-input" spellcheck="false">
+                      <button id="devSubmit" class="btn primary" data-i18n="dev.submit">提交新工单</button>
+                    </div>
+                    <div class="dev-tool-row">
+                      <label for="devOrderId" data-i18n="dev.orderId">工单号</label>
+                      <input id="devOrderId" class="dev-input" maxlength="63" spellcheck="false">
+                      <button id="devInspect" class="btn" data-i18n="dev.inspect">查看回执</button>
+                      <button id="devClose" class="btn" disabled data-i18n="dev.close">验收并关闭</button>
+                    </div>
+                  </fieldset>
+                  <div id="devOrderMsg" role="status"></div>
+                  <pre id="devOrderOut" class="dev-out"></pre>
                 </div>
-                <textarea id="devAiInstruction" class="dev-editor" data-i18n-ph="dev.aiPh" placeholder="要 AI 改什么？例：把 src/hello.js 的输出改成 hello v3"></textarea>
-                <div class="dev-tool-row">
-                  <label class="muted small"><input type="checkbox" id="devAiContext"> <span data-i18n="dev.aiContext">附当前打开文件内容</span></label>
-                  <button id="devAiSend" class="btn" data-i18n="dev.aiSend">派给 AI（先确认）</button>
-                  <button id="devAiPoll" class="btn ghost" data-i18n="dev.aiPoll">查回执</button>
-                  <span id="devAiMsg" class="muted small"></span>
+                <div class="dev-panel hidden" data-dev-panel="git">
+                  <div class="dev-tool-head"><b data-i18n="dev.toolGit">③ git status / diff / 提交</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>
+                    <button id="devGitBtn" class="btn ghost" data-i18n="dev.gitRefresh">刷新 status + diff</button>
+                  </div>
+                  <pre id="devGitOut" class="dev-out"></pre>
+                  <div id="devCommitFiles" class="dev-tree"></div>
+                  <div class="dev-tool-row">
+                    <input id="devCommitMsg" class="dev-input dev-cmd" data-i18n-ph="dev.commitPh" placeholder="提交信息">
+                    <button id="devCommitBtn" class="btn" data-i18n="dev.commit">提交勾选文件（弹确认）</button>
+                    <span id="devCommitResult" class="muted small"></span>
+                  </div>
+                  <p class="muted small" data-i18n="dev.commitNote">只提交勾选文件，未勾选不进提交；只提交不推送，推送仍拦截需单独批准。</p>
                 </div>
-                <pre id="devAiOut" class="dev-out"></pre>
-                <div class="dev-tool-row">
-                  <button id="devAiApply" class="btn primary hidden" data-i18n="dev.aiApply">应用补丁（弹确认看 diff）</button>
+                <div class="dev-panel hidden" data-dev-panel="terminal">
+                  <div class="dev-tool-head"><b data-i18n="dev.toolTerm">④ 终端 / ⑤ 测试·构建</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span></div>
+                  <p class="muted small" data-i18n="dev.termNote">等效通道：非交互 shell 捕获输出（非 PTY），工作目录为绑定项目根，超时 120 秒。</p>
+                  <div class="dev-tool-row">
+                    <input id="devCmdInput" class="dev-input dev-cmd" spellcheck="false" placeholder="npm test">
+                    <button id="devRunBtn" class="btn" data-i18n="dev.run">运行（弹确认）</button>
+                    <button class="btn ghost" data-dev-quick="npm test">npm test</button>
+                    <button class="btn ghost" data-dev-quick="git status --short">git status</button>
+                  </div>
+                  <pre id="devCmdOut" class="dev-out"></pre>
+                  <div class="dev-tool-head"><b data-i18n="dev.toolPty">⑧ 真 PTY 终端</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>
+                    <button id="devPtyStart" class="btn ghost" data-i18n="dev.ptyStart">启动 PTY（弹确认）</button>
+                    <button id="devPtyKill" class="btn ghost" data-i18n="dev.ptyKill">结束</button>
+                  </div>
+                  <p class="muted small" data-i18n="dev.ptyNote">真 PTY（python pty 桥）：启动前强确认；会话内命令不再逐条确认，高危拦截不作用于会话内，输入行记调用日志。Windows 不支持，明示回退等效通道。</p>
+                  <pre id="devPtyOut" class="dev-out dev-pty" tabindex="0"></pre>
+                  <div class="dev-tool-row">
+                    <input id="devPtyInput" class="dev-input dev-cmd" spellcheck="false" placeholder="PTY 输入，回车发送">
+                    <button id="devPtySend" class="btn ghost" data-i18n="dev.ptySend">发送</button>
+                    <span id="devPtyMsg" class="muted small"></span>
+                  </div>
                 </div>
-                <div class="dev-tool-head"><b data-i18n="dev.toolGit">③ git status / diff / 提交</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>
-                  <button id="devGitBtn" class="btn ghost" data-i18n="dev.gitRefresh">刷新 status + diff</button>
+                <div class="dev-panel hidden" data-dev-panel="log">
+                  <div class="dev-tool-head"><b data-i18n="dev.toolLog">⑥ 调用记录</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span>
+                    <button id="devLogBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button>
+                  </div>
+                  <div id="devCallLog" class="dev-log"></div>
                 </div>
-                <pre id="devGitOut" class="dev-out"></pre>
-                <div id="devCommitFiles" class="dev-tree"></div>
-                <div class="dev-tool-row">
-                  <input id="devCommitMsg" class="dev-input dev-cmd" data-i18n-ph="dev.commitPh" placeholder="提交信息">
-                  <button id="devCommitBtn" class="btn" data-i18n="dev.commit">提交勾选文件（弹确认）</button>
-                  <span id="devCommitResult" class="muted small"></span>
-                </div>
-                <p class="muted small" data-i18n="dev.commitNote">只提交勾选文件，未勾选不进提交；只提交不推送，推送仍拦截需单独批准。</p>
-                <div class="dev-tool-head"><b data-i18n="dev.toolTerm">④ 终端 / ⑤ 测试·构建</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span></div>
-                <p class="muted small" data-i18n="dev.termNote">等效通道：非交互 shell 捕获输出（非 PTY），工作目录为绑定项目根，超时 120 秒。</p>
-                <div class="dev-tool-row">
-                  <input id="devCmdInput" class="dev-input dev-cmd" spellcheck="false" placeholder="npm test">
-                  <button id="devRunBtn" class="btn" data-i18n="dev.run">运行（弹确认）</button>
-                  <button class="btn ghost" data-dev-quick="npm test">npm test</button>
-                  <button class="btn ghost" data-dev-quick="git status --short">git status</button>
-                </div>
-                <pre id="devCmdOut" class="dev-out"></pre>
-                <div class="dev-tool-head"><b data-i18n="dev.toolPty">⑧ 真 PTY 终端</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>
-                  <button id="devPtyStart" class="btn ghost" data-i18n="dev.ptyStart">启动 PTY（弹确认）</button>
-                  <button id="devPtyKill" class="btn ghost" data-i18n="dev.ptyKill">结束</button>
-                </div>
-                <p class="muted small" data-i18n="dev.ptyNote">真 PTY（python pty 桥）：启动前强确认；会话内命令不再逐条确认，高危拦截不作用于会话内，输入行记调用日志。Windows 不支持，明示回退等效通道。</p>
-                <pre id="devPtyOut" class="dev-out dev-pty" tabindex="0"></pre>
-                <div class="dev-tool-row">
-                  <input id="devPtyInput" class="dev-input dev-cmd" spellcheck="false" placeholder="PTY 输入，回车发送">
-                  <button id="devPtySend" class="btn ghost" data-i18n="dev.ptySend">发送</button>
-                  <span id="devPtyMsg" class="muted small"></span>
-                </div>
-                <div class="dev-tool-head"><b data-i18n="dev.toolLog">⑥ 调用记录</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span>
-                  <button id="devLogBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button>
-                </div>
-                <div id="devCallLog" class="dev-log"></div>
               </div>
             </section>
           </div>

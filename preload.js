@@ -128,11 +128,13 @@ contextBridge.exposeInMainWorld('chimera', {
   // EternaTide 开发工具（v0.3.44，A 档）：写/跑命令主进程弹确认。
   dev: {
     root: () => ipcRenderer.invoke('dev:root'),
+    pickRoot: () => ipcRenderer.invoke('dev:pick-root'),
+    order: (payload) => ipcRenderer.invoke('dev:order', payload),
     setRoot: (root) => ipcRenderer.invoke('dev:set-root', { root }),
     list: (rel) => ipcRenderer.invoke('dev:list', { rel }),
     read: (rel) => ipcRenderer.invoke('dev:read', { rel }),
     search: (query) => ipcRenderer.invoke('dev:search', { query }),
-    write: (rel, content) => ipcRenderer.invoke('dev:write', { rel, content }),
+    write: (rel, content, expectedSha, root) => ipcRenderer.invoke('dev:write', { rel, content, expectedSha, root }),
     gitStatus: () => ipcRenderer.invoke('dev:git-status'),
     gitDiff: (rel) => ipcRenderer.invoke('dev:git-diff', { rel }),
     run: (command) => ipcRenderer.invoke('dev:run', { command }),

@@ -1348,10 +1348,11 @@ $('chatOlderBtn').addEventListener('click', loadOlderMessages);
   const devBtn = $('chatDevBtn');
   if (devBtn) devBtn.addEventListener('click', () => {
     state.devContext = state.open ? state.open.name : '';
+    showEtSection('et-sec-dev');
     showPane('dev');
   });
   const probeBtn = $('devProbeBtn');
-  if (probeBtn) probeBtn.addEventListener('click', () => { runDevProbes(); });
+  if (probeBtn) probeBtn.addEventListener('click', () => { showEtSection('et-sec-dev'); runDevProbes(); });
   const devRefresh = $('devRefreshBtn');
   if (devRefresh) devRefresh.addEventListener('click', () => { refreshDevPane(); });
   const devPane = $('pane-dev');
@@ -2579,15 +2580,17 @@ function renderDevCards(cards) {
   if (!box) return;
   box.innerHTML = cards.map((c) => devCardHtml(c.id, c.title, c.conclusion, c.detail)).join('');
 }
+let devPaneEpoch = 0;
 async function refreshDevPane() {
+  const epoch = ++devPaneEpoch;
+  refreshDevTools();
   const ctx = $('devContext');
   if (ctx) ctx.textContent = state.devContext ? uiFmt('dev.fromContext', state.devContext) : '';
-  const branch = $('devBranch');
-  if (branch) branch.textContent = ui('dev.branchUnwired');
   const live = $('devLive');
   try {
     const v = window.chimera.app && window.chimera.app.getVersion ? await window.chimera.app.getVersion() : '';
     const staged = window.chimera.api.updateStaged ? await window.chimera.api.updateStaged().catch(() => null) : null;
+    if (epoch !== devPaneEpoch) return;
     const stagedVersion = staged && (staged.stagedVersion || staged.version);
     if (live) live.textContent = 'v' + v + (stagedVersion ? ' · ' + uiFmt('dev.staged', stagedVersion) : '');
     // 暂存待换版醒目横幅（v0.3.45）：新版暂存了就顶在页首，
@@ -2604,11 +2607,16 @@ async function refreshDevPane() {
     if (etVer) etVer.textContent = 'v' + v + (stagedVersion ? ' · ' + uiFmt('dev.staged', stagedVersion) : '');
     const etRestart = $('etRestartUpdate');
     if (etRestart) etRestart.classList.toggle('hidden', !stagedVersion);
-  } catch { if (live) live.textContent = ''; }
+  } catch { if (epoch === devPaneEpoch && live) live.textContent = ''; }
   const bar = $('devWsBar');
-  if (!bar) return;
+  if (epoch !== devPaneEpoch) return;
+  state.devBindings = [];
+  state.devWsId = null;
   try {
+    if (!bar) return;
+    bar.textContent = ui('et.loading');
     const data = await window.chimera.api.workspaceBindings();
+    if (epoch !== devPaneEpoch) return;
     const bindings = ((data && data.bindings) || []).filter((b) => !b.unlinkedTs);
     state.devBindings = bindings;
     if (!bindings.length) {
@@ -2624,10 +2632,11 @@ async function refreshDevPane() {
       return `<button type="button" class="hl-filter${b.id === selected ? ' active' : ''}" data-dev-ws="${esc(b.id)}">${esc(b.deviceName || b.id)} · ${online ? ui('node.wsOnline') : ui('node.wsOffline')}</button>`;
     }).join(' ');
   } catch (err) {
+    if (epoch !== devPaneEpoch || !bar) return;
     bar.innerHTML = '<span class="muted">' + ui('node.wsReadFail') + esc(err.message || err) + '</span>';
+  } finally {
+    if (epoch === devPaneEpoch) await refreshEternaSections(epoch);
   }
-  refreshEternaSections();
-  refreshDevTools();
 }
 
 
@@ -2664,7 +2673,7 @@ function pendingCardsHtml(E, payload) {
     + '<ul class="et-receipts">' + items + '</ul>' + chains + ownerLink;
 }
 // 总览/漂流节点/链与验证/审批分区（v0.3.43）：只读拉取，失败明示。
-async function refreshEternaSections() {
+async function refreshEternaSections(epoch) {
   const E = window.ChimeraEterna;
   const ov = $('etOverview'), nodesBox = $('etNodes'), chainBox = $('etChain'), apprBox = $('etApproval'), relayBox = $('etRelay');
   if (!E || !ov || !nodesBox) return;
@@ -2679,6 +2688,7 @@ async function refreshEternaSections() {
     window.chimera.api.dispatchAnchorStatus ? window.chimera.api.dispatchAnchorStatus() : Promise.reject(new Error('anchor unwired')),
     window.chimera.api.approvalReceipts ? window.chimera.api.approvalReceipts() : Promise.reject(new Error('receipts unwired')),
   ]);
+  if (epoch !== devPaneEpoch) return;
   const live = liveR.status === 'fulfilled' ? liveR.value : null;
   const agents = agentsR.status === 'fulfilled' ? ((agentsR.value && agentsR.value.agents) || []) : null;
   const registry = registryR.status === 'fulfilled' ? registryR.value : null;
@@ -2833,52 +2843,159 @@ async function refreshEternaSections() {
         ? '<p class="muted small">' + ui('et.relayVersionQueueUnwired') + '</p>' : '');
   }
 }
-// 开发工具六件（v0.3.44，A 档）：界面只调 window.chimera.dev，
-// 写/跑命令的确认在主进程弹，取消结果如实显示；调用记录只读。
-let devTreeRel = '.';
-let devEditRel = null;
+// Device probes never select a local execution directory.
+let devTreeRel = '.', devEditRel = null, devEditSha = null, devOriginal = '';
+let devProject = null, devTab = 'files', devHasCli = false;
+let devEpoch = 0, rootRequest = 0, fileRequest = 0, listRequest = 0, gitRequest = 0;
+let devSaving = false, devSwitching = false, devOrderBusy = false;
+function toggleDevTabs(selector, key, value) {
+  for (const btn of $('pane-dev').querySelectorAll(selector)) {
+    const active = btn.dataset[key] === value;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+}
+function showEtSection(id) {
+  toggleDevTabs('[data-et-nav]', 'etNav', id);
+  const pane = $('pane-dev');
+  for (const sec of pane.querySelectorAll('.et-section')) sec.classList.toggle('hidden', sec.id !== id);
+  pane.querySelector('.posts-wrap').scrollTop = 0;
+}
+function showDevTab(name) {
+  devTab = name;
+  toggleDevTabs('[data-dev-tab]', 'devTab', name);
+  for (const panel of $('pane-dev').querySelectorAll('[data-dev-panel]')) {
+    const visible = panel.dataset.devPanel === name && (devProject || name === 'log');
+    panel.classList.toggle('hidden', !visible);
+  }
+  $('devNeedRoot').classList.toggle('hidden', !!devProject || name === 'log');
+}
+function devDirty() {
+  return devEditRel !== null && ($('devEditor').value !== devOriginal || devEditSha === null);
+}
+async function devMayDiscard() {
+  return !devDirty() || confirmDeleteModal({ titleKey: 'dev.discard', bodyText: devEditRel, submitKey: 'dev.discardConfirm' });
+}
+function devSetFile(rel, content, sha) {
+  devEditRel = rel;
+  devOriginal = content;
+  devEditSha = sha;
+  $('devEditor').value = content;
+  $('devEditor').readOnly = !rel;
+  $('devSaveBtn').disabled = !rel;
+  $('devSaveMsg').textContent = '';
+  $('devEditPath').removeAttribute('data-i18n');
+  $('devEditPath').textContent = rel ? rel + (sha ? ' · sha256 ' + sha.slice(0, 12) : ' *') : ui('dev.editNone');
+}
+function resetDevProject(root) {
+  devProject = root;
+  devEpoch++;
+  devTreeRel = '.';
+  devSetFile(null, '', null);
+  for (const id of ['NewPath', 'SearchInput', 'CommitMsg', 'CmdInput', 'PtyInput', 'Goal', 'Tests', 'Repair', 'OrderId']) {
+    $('dev' + id).value = '';
+  }
+  for (const id of ['Tree', 'TreePath', 'SearchResults', 'GitOut', 'Branch', 'CommitFiles',
+    'CommitResult', 'PtyOut', 'PtyMsg', 'CmdOut', 'OrderMsg', 'OrderOut']) $('dev' + id).textContent = '';
+  $('devClose').disabled = true;
+  if (root) {
+    try { $('devOrderId').value = localStorage.getItem('chimera_order:' + root) || ''; } catch {}
+  }
+}
 async function refreshDevTools() {
   if (!window.chimera.dev) return;
+  const request = ++rootRequest;
   try {
     const r = await window.chimera.dev.root();
-    const input = $('devRootInput');
-    if (input && r.root) input.value = r.root;
-    const etInput = $('etRootInput');
-    if (etInput && r.root) etInput.value = r.root;
-    const msg = $('devRootMsg');
-    if (msg) msg.textContent = r.error || '';
-    if (r.root) { await devList(devTreeRel); await devGit(); await devLog(); }
+    if (request !== rootRequest) return;
+    if (r.root !== devProject) resetDevProject(r.root);
+    devHasCli = !!r.hasCli;
+    for (const prefix of ['dev', 'et']) {
+      $(prefix + 'RootInput').value = devProject || '';
+      $(prefix + 'RootMsg').textContent = r.error || '';
+    }
+    $('devCurrentRoot').textContent = devProject || '—';
+    $('devOrderFields').disabled = !devHasCli || devOrderBusy;
+    if (!devHasCli) $('devOrderMsg').textContent = ui('dev.cliMissing');
+    else if ($('devOrderMsg').textContent === ui('dev.cliMissing')) $('devOrderMsg').textContent = '';
+    showDevTab(devTab);
+    await Promise.all([devLog(), ...(devProject ? [devList(devTreeRel), devGit()] : [])]);
   } catch (err) {
-    const msg = $('devRootMsg');
-    if (msg) msg.textContent = ui('dev.openFail') + (err.message || err);
+    if (request === rootRequest) $('devRootMsg').textContent = ui('dev.openFail') + (err.message || err);
+  }
+}
+async function bindDevRoot(prefix, pick) {
+  if (devSwitching || devSaving || devOrderBusy) return;
+  devSwitching = true;
+  try {
+    const root = pick ? await window.chimera.dev.pickRoot() : $(prefix + 'RootInput').value.trim();
+    if (pick && !root) return;
+    if (root === devProject) return;
+    if (!(await devMayDiscard())) return;
+    ++fileRequest;
+    ++rootRequest;
+    const r = await window.chimera.dev.setRoot(root);
+    if (r.root !== devProject) resetDevProject(r.root);
+    await refreshDevTools();
+  } catch (err) {
+    $(prefix + 'RootMsg').textContent = ui('dev.openFail') + (err.message || err);
+  } finally { devSwitching = false; }
+}
+async function devOpen(rel) {
+  if (devSwitching || devSaving) return;
+  const request = ++fileRequest, epoch = devEpoch;
+  try {
+    const file = await window.chimera.dev.read(rel);
+    if (epoch !== devEpoch || request !== fileRequest || devSaving) return;
+    if (!(await devMayDiscard()) || epoch !== devEpoch || request !== fileRequest || devSaving || devSwitching) return;
+    devSetFile(file.rel, file.content, file.sha256);
+  } catch (err) {
+    if (request === fileRequest && epoch === devEpoch) $('devSaveMsg').textContent = ui('dev.openFail') + (err.message || err);
+  }
+}
+async function devSave() {
+  if (devSaving || devSwitching || !devEditRel) return;
+  devSaving = true;
+  ++fileRequest;
+  const editor = $('devEditor'), epoch = devEpoch;
+  editor.readOnly = $('devSaveBtn').disabled = true;
+  try {
+    const r = await window.chimera.dev.write(devEditRel, editor.value, devEditSha, devProject);
+    if (epoch !== devEpoch) return;
+    if (r.written) {
+      devSetFile(r.rel, editor.value, r.sha256);
+      devList(devTreeRel);
+    }
+    $('devSaveMsg').textContent = r.cancelled ? ui('dev.saveCancelled') : uiFmt('dev.saved', r.added, r.removed);
+  } catch (err) {
+    if (epoch === devEpoch) $('devSaveMsg').textContent = ui('dev.openFail') + (err.message || err);
+  } finally {
+    devSaving = false;
+    editor.readOnly = $('devSaveBtn').disabled = !devEditRel;
+    devLog(); devGit();
   }
 }
 async function devList(rel) {
+  const request = ++listRequest, epoch = devEpoch;
   const tree = $('devTree'); if (!tree) return;
   try {
     const data = await window.chimera.dev.list(rel);
+    if (request !== listRequest || epoch !== devEpoch) return;
     devTreeRel = data.rel;
     $('devTreePath').textContent = data.root + ' / ' + data.rel;
     tree.innerHTML = data.entries.map((e) =>
       `<button type="button" data-dev-entry="${esc(e.rel)}" data-dev-dir="${e.dir ? 1 : 0}">${e.dir ? '▸ ' : ''}${esc(e.name)}${e.skipped ? ' <span class="muted small">(skip)</span>' : ''}</button>`).join('');
-  } catch (err) { tree.innerHTML = '<span class="muted small">' + esc(ui('dev.openFail') + (err.message || err)) + '</span>'; }
-}
-async function devOpen(rel) {
-  try {
-    const f = await window.chimera.dev.read(rel);
-    devEditRel = f.rel;
-    $('devEditPath').textContent = f.rel + ' · ' + f.bytes + ' B · sha256 ' + f.sha256.slice(0, 12);
-    $('devEditor').value = f.content;
-    $('devSaveMsg').textContent = '';
-  } catch (err) { $('devSaveMsg').textContent = ui('dev.openFail') + (err.message || err); }
+  } catch (err) { if (request !== listRequest || epoch !== devEpoch) return; tree.innerHTML = '<span class="muted small">' + esc(ui('dev.openFail') + (err.message || err)) + '</span>'; }
 }
 async function devGit() {
+  const request = ++gitRequest, epoch = devEpoch;
   const out = $('devGitOut'); if (!out) return;
   try {
-    const st = await window.chimera.dev.gitStatus();
-    const d = await window.chimera.dev.gitDiff();
+    const [st, d] = await Promise.all([window.chimera.dev.gitStatus(), window.chimera.dev.gitDiff()]);
+    if (request !== gitRequest || epoch !== devEpoch) return;
+    if (st.code || d.code) throw new Error(st.stderr || d.stderr || ui('dev.noGit'));
     const branch = $('devBranch');
-    if (branch) branch.textContent = st.branch || ui('dev.branchUnwired');
+    if (branch) branch.textContent = st.branch || 'HEAD';
     out.textContent = 'branch: ' + st.branch + '\n' + (st.status || '(clean)') + '\n--- diff ---\n' + (d.diff || '(no diff)');
     // 提交勾选（v0.3.46）：变更文件逐个勾选，未勾选不进提交。
     const box = $('devCommitFiles');
@@ -2891,14 +3008,14 @@ async function devGit() {
         ? files.map((x) => `<label class="dev-commit-file"><input type="checkbox" data-commit-file="${esc(x.file)}"> ${esc(x.xy)} ${esc(x.file)}</label>`).join('')
         : '<span class="muted small">(clean)</span>';
     }
-  } catch (err) { out.textContent = ui('dev.openFail') + (err.message || err); }
+  } catch (err) { if (request !== gitRequest || epoch !== devEpoch) return; $('devCommitFiles').textContent = ''; $('devBranch').textContent = ui('dev.noGit'); out.textContent = ui('dev.openFail') + (err.message || err); }
 }
 async function devLog() {
   const box = $('devCallLog'); if (!box) return;
   try {
     const rows = await window.chimera.dev.callLog(50);
     box.innerHTML = rows.map((r) =>
-      `<div>${esc(r.ts || '')} <b>${esc(r.kind || '')}</b> ${esc(r.rel || r.command || r.query || '')} ${esc(r.decision || '')} ${esc(r.result || '')}${r.code != null ? ' code=' + esc(r.code) : ''}</div>`).join('')
+      `<div>${esc(r.ts || '')} <b>${esc(r.kind || '')}</b> ${esc(r.rel || r.order || r.command || r.query || '')} ${esc(r.decision || '')} ${esc(r.result || '')}${r.code != null ? ' code=' + esc(r.code) : ''}</div>`).join('')
       || '<span class="muted small">—</span>';
   } catch (err) { box.textContent = ui('dev.openFail') + (err.message || err); }
 }
@@ -2913,36 +3030,81 @@ async function devRun(command) {
   } catch (err) { out.textContent = ui('dev.openFail') + (err.message || err); }
   devLog(); devGit();
 }
+function devTestPaths() {
+  return $('devTests').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+}
+async function runDevOrder(action) {
+  if (!devProject || !devHasCli || devOrderBusy || devSwitching) return;
+  const msg = $('devOrderMsg'), field = $('devOrderId'), epoch = devEpoch;
+  const root = devProject;
+  if (action === 'submit' && devDirty()) { msg.textContent = ui('dev.saveFirst'); return; }
+  const id = action === 'submit' ? 'chimera-' + crypto.randomUUID() : field.value.trim();
+  const payload = { action, root, id };
+  if (action === 'submit') {
+    Object.assign(payload, { files: devTestPaths(), goal: $('devGoal').value.trim(), repair: $('devRepair').value.trim() });
+  }
+  devOrderBusy = true;
+  $('devOrderFields').disabled = $('devClose').disabled = true;
+  msg.textContent = ui('dev.orderBusy');
+  $('devOrderOut').textContent = '';
+  try {
+    const r = await window.chimera.dev.order(payload);
+    if (epoch !== devEpoch) return;
+    if (r.cancelled) { msg.textContent = ui('dev.cancel'); return; }
+    field.value = r.id;
+    try { localStorage.setItem('chimera_order:' + root, r.id); } catch {}
+    $('devOrderOut').textContent = r.output;
+    msg.textContent = ui(r.state === 'closed' ? 'dev.closed' : r.state === 'checks_passed' ? 'dev.passed' : 'dev.review');
+    $('devClose').disabled = !r.canClose;
+  } catch (err) {
+    if (epoch === devEpoch) msg.textContent = id + ' · ' + (err.message || err);
+  } finally {
+    devOrderBusy = false;
+    $('devOrderFields').disabled = !devHasCli;
+    devLog();
+    if (action === 'submit' && epoch === devEpoch) devGit();
+  }
+}
 (function wireDevTools() {
   const pane = $('pane-dev'); if (!pane) return;
+  $('devOrderId').addEventListener('input', () => {
+    $('devClose').disabled = true;
+    $('devOrderOut').textContent = $('devOrderMsg').textContent = '';
+  });
   pane.addEventListener('click', async (e) => {
-    // 页顶分区导航（v0.3.45）：开发/设置一键进。
     const nav = e.target.closest('[data-et-nav]');
-    if (nav) {
-      const sec = document.getElementById(nav.dataset.etNav);
-      if (sec) {
-        // 按滚动容器算偏移定位（scrollIntoView 在嵌套容器里落点不稳，
-        // Kelly 点审批与收据只看到界面下移）；定位后高亮标题区。
-        const wrap = sec.closest('.posts-wrap');
-        if (wrap) {
-          const top = wrap.scrollTop + sec.getBoundingClientRect().top - wrap.getBoundingClientRect().top - 8;
-          wrap.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-        } else sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        sec.classList.remove('et-flash');
-        void sec.offsetWidth;
-        sec.classList.add('et-flash');
-        setTimeout(() => sec.classList.remove('et-flash'), 2200);
-      }
+    if (nav) { showEtSection(nav.dataset.etNav); return; }
+    const tab = e.target.closest('[data-dev-tab]');
+    if (tab) {
+      showDevTab(tab.dataset.devTab);
+      if (devTab === 'git' && devProject) devGit();
+      if (devTab === 'log') devLog();
       return;
     }
-    if (e.target.id === 'etRootSet') {
-      try {
-        const r = await window.chimera.dev.setRoot($('etRootInput').value.trim());
-        $('etRootMsg').textContent = r.root;
-        devTreeRel = '.'; refreshDevTools();
-      } catch (err) { $('etRootMsg').textContent = ui('dev.openFail') + (err.message || err); }
+    const id = e.target.id;
+    const binding = /^(dev|et)Root(Set|Pick)$/.exec(id);
+    if (binding) { await bindDevRoot(binding[1], binding[2] === 'Pick'); return; }
+    if (devSwitching) return;
+    if (id === 'devNewFile') {
+      const rel = $('devNewPath').value.trim();
+      if (!rel) { $('devNewPath').focus(); return; }
+      if (devSaving || !(await devMayDiscard()) || devSwitching) return;
+      ++fileRequest;
+      devSetFile(rel, '', null);
+      $('devNewPath').value = '';
+      $('devEditor').focus();
       return;
     }
+    if (id === 'devAddOpen') {
+      const msg = $('devOrderMsg');
+      if (!devEditRel || devDirty()) { msg.textContent = ui(devEditRel ? 'dev.saveFirst' : 'dev.noFile'); return; }
+      $('devTests').value = [...new Set([...devTestPaths(), devEditRel])].join('\n');
+      msg.textContent = '';
+      return;
+    }
+    if (id === 'devSubmit') { await runDevOrder('submit'); return; }
+    if (id === 'devInspect') { await runDevOrder('explain'); return; }
+    if (id === 'devClose') { await runDevOrder('close'); return; }
     if (e.target.id === 'etCheckUpdate') {
       const msg = $('etUpdateMsg');
       if (msg) msg.textContent = ui('et.updateChecking');
@@ -2968,32 +3130,21 @@ async function devRun(command) {
     }
     const quick = e.target.closest('[data-dev-quick]');
     if (quick) { $('devCmdInput').value = quick.dataset.devQuick; devRun(quick.dataset.devQuick); return; }
-    if (e.target.id === 'devRootSet') {
-      try {
-        const r = await window.chimera.dev.setRoot($('devRootInput').value.trim());
-        $('devRootMsg').textContent = r.root;
-        devTreeRel = '.'; refreshDevTools();
-      } catch (err) { $('devRootMsg').textContent = ui('dev.openFail') + (err.message || err); }
-    } else if (e.target.id === 'devTreeUp') {
+    if (e.target.id === 'devTreeUp') {
       const parts = devTreeRel.split('/').filter((p) => p && p !== '.');
       parts.pop(); devList(parts.join('/') || '.');
     } else if (e.target.id === 'devSearchBtn') {
-      const box = $('devSearchResults');
+      const epoch = devEpoch, box = $('devSearchResults');
       try {
         const r = await window.chimera.dev.search($('devSearchInput').value);
+        if (epoch !== devEpoch) return;
         box.innerHTML = r.hits.length
           ? r.hits.map((h) => `<button type="button" data-dev-entry="${esc(h.rel)}" data-dev-dir="0">${esc(h.rel)}${h.line ? ':' + h.line : ''} (${esc(h.match)})</button>`).join('')
           : '<span class="muted small">' + ui('dev.noHits') + '</span>';
-      } catch (err) { box.textContent = ui('dev.openFail') + (err.message || err); }
+      } catch (err) { if (epoch !== devEpoch) return; box.textContent = ui('dev.openFail') + (err.message || err); }
       devLog();
     } else if (e.target.id === 'devSaveBtn') {
-      if (!devEditRel) return;
-      try {
-        const r = await window.chimera.dev.write(devEditRel, $('devEditor').value);
-        $('devSaveMsg').textContent = r.cancelled ? ui('dev.saveCancelled') : uiFmt('dev.saved', r.added, r.removed);
-        if (r.written) devOpen(devEditRel);
-      } catch (err) { $('devSaveMsg').textContent = ui('dev.openFail') + (err.message || err); }
-      devLog(); devGit();
+      await devSave();
     } else if (e.target.id === 'devCommitBtn') {
       const files = [...document.querySelectorAll('[data-commit-file]:checked')].map((c) => c.dataset.commitFile);
       const msgEl = $('devCommitResult');
@@ -3002,68 +3153,6 @@ async function devRun(command) {
         if (msgEl) msgEl.textContent = r.committed ? uiFmt('dev.commitDone', r.hash, r.files.length)
           : r.cancelled ? ui('dev.commitCancelled') : (r.error || '');
       } catch (err) { if (msgEl) msgEl.textContent = ui('dev.openFail') + (err.message || err); }
-      devGit(); devLog();
-    } else if (e.target.id === 'devAiGroupsBtn') {
-      const sel = $('devAiGroup');
-      try {
-        const data = await window.chimera.api.groups();
-        const groups = (data && (data.groups || data.items)) || data || [];
-        sel.innerHTML = groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name || g.title || g.id)}</option>`).join('');
-      } catch (err) { $('devAiMsg').textContent = ui('dev.openFail') + (err.message || err); }
-    } else if (e.target.id === 'devAiSend') {
-      const groupId = $('devAiGroup').value;
-      const toName = $('devAiName').value.trim();
-      let instruction = $('devAiInstruction').value.trim();
-      if ($('devAiContext').checked && devEditRel) {
-        instruction += '\n\n当前文件 ' + devEditRel + ':\n```\n' + $('devEditor').value + '\n```';
-      }
-      instruction += '\n\n回复格式：先说明，再给补丁块：\nFILE: 相对路径\n```\n完整文件内容\n```';
-      if (!groupId || !toName || !instruction) { $('devAiMsg').textContent = ui('dev.openFail') + 'group/to/instruction required'; return; }
-      // 发送前明示完整 payload 并确认（联网写不进普通确认：
-      // 这里是用户亲手派活，确认框展示全文）。
-      if (!await confirmDeleteModal({
-        titleKey: 'dev.aiSend', bodyText: uiFmt('dev.aiConfirm', toName, groupId, instruction),
-        submitKey: 'chat.send',
-      })) return;
-      try {
-        const r = await window.chimera.api.createDispatch(groupId, toName, instruction);
-        const d = r.dispatch || r;
-        state.devAiDispatch = { groupId, id: d.id };
-        $('devAiMsg').textContent = uiFmt('dev.aiSent', d.id, d.status);
-        $('devAiOut').textContent = JSON.stringify(d, null, 2);
-      } catch (err) { $('devAiMsg').textContent = ui('dev.openFail') + (err.message || err); }
-    } else if (e.target.id === 'devAiPoll') {
-      const cur = state.devAiDispatch;
-      if (!cur) { $('devAiMsg').textContent = ui('dev.openFail') + 'no dispatch yet'; return; }
-      try {
-        const data = await window.chimera.api.groupDispatches(cur.groupId);
-        const list = (data && data.dispatches) || [];
-        const d = list.find((x) => x.id === cur.id);
-        if (!d) { $('devAiMsg').textContent = ui('dev.openFail') + 'dispatch not found'; return; }
-        $('devAiMsg').textContent = uiFmt('dev.aiStatus', d.id, d.status);
-        let text = JSON.stringify(d, null, 2);
-        if (d.status === 'done' && d.resultMsgId) {
-          const msgs = await window.chimera.api.groupMessages(cur.groupId, { limit: 50 });
-          const items = (msgs && (msgs.messages || msgs.items)) || [];
-          const m = items.find((x) => x.id === d.resultMsgId);
-          if (m) {
-            text += '\n--- result ---\n' + (m.body || '');
-            const patch = window.ChimeraEterna.parseAiPatch(m.body || '');
-            state.devAiPatch = patch;
-            $('devAiApply').classList.toggle('hidden', !patch);
-            if (!patch) text += '\n' + ui('dev.aiNoPatch');
-          }
-        }
-        $('devAiOut').textContent = text;
-      } catch (err) { $('devAiMsg').textContent = ui('dev.openFail') + (err.message || err); }
-    } else if (e.target.id === 'devAiApply') {
-      const patch = state.devAiPatch;
-      if (!patch) return;
-      try {
-        const r = await window.chimera.dev.write(patch.file, patch.content);
-        $('devAiMsg').textContent = r.written ? uiFmt('dev.aiApplied', patch.file, r.added, r.removed) : ui('dev.saveCancelled');
-        if (r.written) { devOpen(patch.file); }
-      } catch (err) { $('devAiMsg').textContent = ui('dev.openFail') + (err.message || err); }
       devGit(); devLog();
     } else if (e.target.id === 'devPtyStart') {
       const out = $('devPtyOut');
