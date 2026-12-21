@@ -870,8 +870,7 @@ function registerIpc() {
   // 进只追加日志 userData/dev-calls.jsonl。本地操作，不走会话守卫。
   const devTools = new DevTools({
     getRoot: () => (store.state.dev && store.state.dev.root)
-      || process.env.CHIMERA_DEV_ROOT
-      || require('path').join(os.homedir(), 'workspace', 'chimera-desktop'),
+      || process.env.CHIMERA_DEV_ROOT,
     log: new CallLog(userDataFile('dev-calls.jsonl')),
     backupDir: userDataFile('dev-backups'),
     confirm: async (req) => {
@@ -882,28 +881,42 @@ function registerIpc() {
       return r.response === 1;
     },
   });
+  const orders = new (require('./lib/etOrders').EtOrders)(devTools);
+  let devBusy = false;
+  const withProject = (fn) => async (event, payload) => {
+    if (devBusy) throw new Error('当前项目有操作进行中，请稍后再试');
+    devBusy = true;
+    try { return await fn(event, payload); } finally { devBusy = false; }
+  };
+  ipcMain.handle('dev:pick-root', async () => {
+    const selection = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
+    return selection.canceled ? null : selection.filePaths[0];
+  });
+  ipcMain.handle('dev:order', withProject((_e, payload) => orders.perform(payload)));
   ipcMain.handle('dev:root', () => {
-    try { return { root: devTools.root() }; } catch (e) { return { root: null, error: e.message }; }
+    try { return { root: devTools.root(), hasCli: !!orders.locate() }; } catch (e) { return { root: null, error: e.message }; }
   });
   ipcMain.handle('dev:set-root', (_e, { root } = {}) => {
     // 校验先行：非法/越界抛错不写 store，原绑定不变（负向项）。
+    if (devBusy || ptySession) throw new Error('请先等待当前操作完成，并结束已打开的项目终端');
     const valid = validateRoot(root);
+    orders.reviewed = null;
     store.update((s) => { s.dev = { ...(s.dev || {}), root: valid }; });
     return { root: devTools.root() };
   });
   ipcMain.handle('dev:list', (_e, { rel } = {}) => devTools.listDir(rel));
   ipcMain.handle('dev:read', (_e, { rel } = {}) => devTools.readFile(rel));
   ipcMain.handle('dev:search', (_e, { query } = {}) => devTools.search(query));
-  ipcMain.handle('dev:write', (_e, { rel, content } = {}) => devTools.writeFile(rel, content));
+  ipcMain.handle('dev:write', withProject((_e, { rel, content, expectedSha, root } = {}) => devTools.writeFile(rel, content, expectedSha, root)));
   ipcMain.handle('dev:git-status', () => devTools.gitStatus());
   ipcMain.handle('dev:git-diff', (_e, { rel } = {}) => devTools.gitDiff(rel));
-  ipcMain.handle('dev:run', (_e, { command } = {}) => devTools.runCommand(command));
+  ipcMain.handle('dev:run', withProject((_e, { command } = {}) => devTools.runCommand(command)));
   ipcMain.handle('dev:call-log', (_e, { limit } = {}) => devTools.callLog(limit));
-  ipcMain.handle('dev:git-commit', (_e, { files, message } = {}) => devTools.gitCommit(files, message));
+  ipcMain.handle('dev:git-commit', withProject((_e, { files, message } = {}) => devTools.gitCommit(files, message)));
   // 真 PTY（v0.3.46）：启动前 A 档强确认；会话内命令不逐条确认
   // （真终端性质，确认框明示），输入行记调用日志。
   let ptySession = null;
-  ipcMain.handle('dev:pty-start', async (_e, { rows, cols } = {}) => {
+  ipcMain.handle('dev:pty-start', withProject(async (_e, { rows, cols } = {}) => {
     if (ptySession) return { started: false, error: 'pty already running' };
     const root = devTools.root();
     const shell = process.env.SHELL || '/bin/bash';
@@ -936,7 +949,7 @@ function registerIpc() {
       devTools.log.append({ kind: 'pty-start', decision: 'confirmed', result: 'error', error: err.message });
       return { started: false, error: err.message };
     }
-  });
+  }));
   ipcMain.handle('dev:pty-input', (_e, { data } = {}) => {
     if (!ptySession) return false;
     const text = String(data || '');

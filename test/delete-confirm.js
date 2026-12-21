@@ -133,7 +133,7 @@ async function main() {
     const { els, document } = makeDom();
     const modal = buildModal(zhUi, document);
     const bodyText = 'AI / group\n<file>\n' + 'x'.repeat(10000);
-    const pending = modal({ titleKey: 'dev.aiSend', bodyText, submitKey: 'chat.send' });
+    const pending = modal({ titleKey: 'dev.submit', bodyText, submitKey: 'chat.send' });
     ok(await modal({ titleKey: 'confirm.deletePost.title' }) === false, '重复打开不会复用确认');
     ok(els.confirmModalBody.textContent === bodyText, '派发确认完整显示纯文本');
     ok(els.confirmSubmitBtn.textContent === '发送', '派发按钮显示发送');
