@@ -2910,6 +2910,7 @@ async function refreshDevTools() {
     if (request !== rootRequest) return;
     if (r.root !== devProject) resetDevProject(r.root);
     devHasCli = !!r.hasCli;
+    devPtyState(!!r.ptyRunning);
     for (const prefix of ['dev', 'et']) {
       $(prefix + 'RootInput').value = devProject || '';
       $(prefix + 'RootMsg').textContent = r.error || '';
@@ -3000,12 +3001,9 @@ async function devGit() {
     // 提交勾选（v0.3.46）：变更文件逐个勾选，未勾选不进提交。
     const box = $('devCommitFiles');
     if (box) {
-      const files = String(st.status || '').split('\n')
-        .filter((l) => l && !l.startsWith('##'))
-        .map((l) => { let f = l.slice(3).trim(); if (f.includes(' -> ')) f = f.split(' -> ')[1]; return { xy: l.slice(0, 2), file: f }; })
-        .filter((x) => x.file);
+      const files = st.files || [];
       box.innerHTML = files.length
-        ? files.map((x) => `<label class="dev-commit-file"><input type="checkbox" data-commit-file="${esc(x.file)}"> ${esc(x.xy)} ${esc(x.file)}</label>`).join('')
+        ? files.map((x) => `<label class="dev-commit-file"><input type="checkbox" data-commit-file="${esc(x.file).replace(/\r/g, '&#13;')}"> ${esc(x.xy)} ${esc(x.file)}</label>`).join('')
         : '<span class="muted small">(clean)</span>';
     }
   } catch (err) { if (request !== gitRequest || epoch !== devEpoch) return; $('devCommitFiles').textContent = ''; $('devBranch').textContent = ui('dev.noGit'); out.textContent = ui('dev.openFail') + (err.message || err); }
@@ -3030,6 +3028,32 @@ async function devRun(command) {
   } catch (err) { out.textContent = ui('dev.openFail') + (err.message || err); }
   devLog(); devGit();
 }
+let devPtySending = false;
+function devPtyState(running) {
+  $('devPtyStart').disabled = running;
+  $('devPtyKill').disabled = $('devPtyInput').disabled = !running;
+  $('devPtySend').disabled = !running || devPtySending;
+}
+async function devSendPty() {
+  const input = $('devPtyInput');
+  if (input.disabled || devPtySending) return;
+  const value = input.value;
+  devPtySending = $('devPtySend').disabled = true;
+  try {
+    const sent = await window.chimera.dev.ptyInput(value + '\r');
+    if (!sent) {
+      devPtyState(false);
+      $('devPtyMsg').textContent = ui('dev.ptyNotSent');
+    } else if (input.value === value) {
+      input.value = '';
+    }
+  } catch (err) {
+    $('devPtyMsg').textContent = ui('dev.ptyNotSent') + ' ' + (err.message || err);
+  } finally {
+    devPtySending = false;
+    $('devPtySend').disabled = input.disabled;
+  }
+}
 function devTestPaths() {
   return $('devTests').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
 }
@@ -3046,15 +3070,28 @@ async function runDevOrder(action) {
   devOrderBusy = true;
   $('devOrderFields').disabled = $('devClose').disabled = true;
   msg.textContent = ui('dev.orderBusy');
+  const previous = $('devOrderOut').textContent;
   $('devOrderOut').textContent = '';
   try {
     const r = await window.chimera.dev.order(payload);
     if (epoch !== devEpoch) return;
-    if (r.cancelled) { msg.textContent = ui('dev.cancel'); return; }
-    field.value = r.id;
-    try { localStorage.setItem('chimera_order:' + root, r.id); } catch {}
+    if (r.cancelled) {
+      $('devOrderOut').textContent = previous;
+      msg.textContent = ui('dev.cancel');
+      return;
+    }
     $('devOrderOut').textContent = r.output;
-    msg.textContent = ui(r.state === 'closed' ? 'dev.closed' : r.state === 'checks_passed' ? 'dev.passed' : 'dev.review');
+    if (r.state === 'terminal_required') {
+      msg.textContent = ui('dev.terminalRequired');
+      return;
+    }
+    field.value = r.id;
+    if (r.known) {
+      try { localStorage.setItem('chimera_order:' + root, r.id); } catch {}
+    }
+    msg.textContent = ui(r.state === 'submitted' ? 'dev.submitted' : r.state === 'closed' ?
+      'dev.closed' : r.state === 'checks_passed' ? 'dev.passed' :
+      r.state === 'unverified' ? 'dev.unverified' : 'dev.review');
     $('devClose').disabled = !r.canClose;
   } catch (err) {
     if (epoch === devEpoch) msg.textContent = id + ' · ' + (err.message || err);
@@ -3156,19 +3193,22 @@ async function runDevOrder(action) {
       devGit(); devLog();
     } else if (e.target.id === 'devPtyStart') {
       const out = $('devPtyOut');
+      $('devPtyStart').disabled = true;
       try {
         const r = await window.chimera.dev.ptyStart(24, 100);
+        devPtyState(!!r.started);
         $('devPtyMsg').textContent = r.started ? uiFmt('dev.ptyRunning', r.shell)
           : r.cancelled ? ui('dev.saveCancelled') : (r.error || '');
         if (r.started && out) out.textContent = '';
-      } catch (err) { $('devPtyMsg').textContent = ui('dev.openFail') + (err.message || err); }
+      } catch (err) {
+        devPtyState(false);
+        $('devPtyMsg').textContent = ui('dev.openFail') + (err.message || err);
+      }
       devLog();
     } else if (e.target.id === 'devPtyKill') {
       await window.chimera.dev.ptyKill().catch(() => {});
     } else if (e.target.id === 'devPtySend') {
-      const input = $('devPtyInput');
-      await window.chimera.dev.ptyInput(input.value + '\r').catch(() => {});
-      input.value = '';
+      await devSendPty();
     } else if (e.target.id === 'devGitBtn') { devGit(); devLog(); }
     else if (e.target.id === 'devRunBtn') { devRun($('devCmdInput').value); }
     else if (e.target.id === 'devLogBtn') { devLog(); }
@@ -3181,9 +3221,10 @@ async function runDevOrder(action) {
       out.textContent = (out.textContent + String(data).replace(/\x1b\][^\x07]*\x07/g, '').replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')).slice(-60000);
       out.scrollTop = out.scrollHeight;
     });
-    window.chimera.dev.onPtyExit(({ code }) => {
+    window.chimera.dev.onPtyExit(({ code, error }) => {
+      devPtyState(false);
       const msg = $('devPtyMsg');
-      if (msg) msg.textContent = uiFmt('dev.ptyExited', code);
+      if (msg) msg.textContent = error || uiFmt('dev.ptyExited', code);
       devLog();
     });
   }

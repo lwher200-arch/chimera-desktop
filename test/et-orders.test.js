@@ -9,8 +9,8 @@ const vm = require('node:vm');
 const { DevTools } = require('../lib/devTools');
 const { EtOrders } = require('../lib/etOrders');
 
-const receipt = (id, state = 'checks_passed') =>
-  'order=' + id + ' state=' + state + ' passed=4 trials=0 human_review=1\nGoal local tests\nEvidence /tmp/evidence.json';
+const receipt = (id, state = 'checks_passed', file = '/tmp/evidence.json') =>
+  'order=' + id + ' state=' + state + ' passed=4 trials=0 human_review=1\nGoal local tests\nEvidence ' + file;
 
 function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-et-')));
@@ -20,18 +20,32 @@ function fixture(t) {
   const log = [], calls = [];
   const dev = new DevTools({ getRoot: () => root, log: { append: row => log.push(row) },
     confirm: async () => true, backupDir: path.join(root, 'backup') });
-  const orders = new EtOrders(dev, { locate: () => '/cli', run: async (cli, args, dir) => {
+  const workspace = '4'.repeat(64), ordersDir = path.join(root, 'orders');
+  fs.mkdirSync(path.join(ordersDir, workspace), { recursive: true });
+  const evidence = path.join(ordersDir, workspace, 'check-1.json');
+  const record = {
+    version: 1, workspace, order: 'check-1', phase: 'checks_passed', passed: 4,
+    spec: { goal: 'local tests' }, plan: { tests: files, batches: [files], unmapped: [] },
+    result: { tests: 1, batches: 1, ran: 1, passed: 4, failed: 0, unresolved: 0,
+      partial: false, drift: false, unmapped: [], exit: 0 },
+  };
+  fs.writeFileSync(evidence, JSON.stringify(record));
+  const orders = new EtOrders(dev, { ordersDir, locate: () => '/cli', run: async (cli, args, dir) => {
     calls.push({ cli, args, dir });
-    return { code: 0, output: receipt(args[1], args.includes('--close') ? 'closed' : 'checks_passed') };
+    if (args[0] === 'submit') return { code: 0, output: receipt(args[1]).split('\n')[0] };
+    const phase = args.includes('--close') ? 'closed' : 'checks_passed';
+    if (phase === 'closed') fs.writeFileSync(evidence, JSON.stringify({ ...record, phase }));
+    return { code: 0, output: receipt(args[1], phase, evidence) };
   } });
   const order = { id: 'check-1', action: 'submit', files, goal: 'local tests', root };
-  return { root, dev, orders, order, calls, log };
+  return { root, dev, orders, order, calls, log, evidence, record };
 }
 
 test('submit runs in the selected directory, then inspect and confirm the same receipt', async t => {
   const { root, orders, order, calls, log } = fixture(t);
   const close = { ...order, action: 'close' };
   const submit = await orders.perform(order);
+  assert.equal(submit.state, 'submitted');
   assert.equal(submit.canClose, false);
   assert.deepEqual(calls[0], { cli: '/cli', dir: root,
     args: ['submit', 'check-1', 'demo.test.js', '--goal', 'local tests', '--timeout', '90'] });
@@ -42,6 +56,8 @@ test('submit runs in the selected directory, then inspect and confirm the same r
     ['accept', order.id, flag]));
   assert.deepEqual(log.map(r => r.kind), ['et-submit', 'et-explain', 'et-close']);
   await assert.rejects(orders.perform(close));
+  orders.run = async () => ({ code: 1, output: 'et-dev: Local orders require a trusted terminal. Keep MCP operations in their existing boundary.' });
+  assert.equal((await orders.perform(order)).state, 'terminal_required');
 });
 
 test('reject invalid files, wrong project, declined submissions and missing CLI', async t => {
@@ -58,10 +74,10 @@ test('reject invalid files, wrong project, declined submissions and missing CLI'
 });
 
 test('human review, changed, failed, empty and mismatched evidence cannot be closed', async t => {
-  const { orders, order, calls } = fixture(t);
+  const { orders, order, calls, evidence } = fixture(t);
   const explain = { ...order, action: 'explain' };
   const close = { ...order, action: 'close' };
-  const good = receipt(order.id);
+  const good = receipt(order.id, 'checks_passed', evidence);
   for (const output of [receipt(order.id, 'review'), good.split('\n')[0], receipt('other'),
     good.replace('passed=4', 'passed=0'), '']) {
     orders.run = async () => ({ code: 0, output });
@@ -75,6 +91,39 @@ test('human review, changed, failed, empty and mismatched evidence cannot be clo
   orders.run = async (_, args) => { calls.push(args); return { code: 0, output: good + '.changed' }; };
   await assert.rejects(orders.perform(close));
   assert.deepEqual(calls, [['accept', order.id, '--explain']]);
+});
+
+test('only complete matching evidence enables close and a changed file invalidates confirmation', async t => {
+  const { orders, order, calls, evidence, record, dev } = fixture(t);
+  const inspect = () => orders.perform({ ...order, action: 'explain' });
+  const write = data => fs.writeFileSync(evidence, JSON.stringify(data));
+  for (const patch of [{ ran: 0 }, { passed: 3 }, { failed: 1 }, { unresolved: 1 }, { unmapped: ['a'] },
+    { partial: true }, { drift: true }, { tests: 2 }, { exit: 1 }]) {
+    write({ ...record, result: { ...record.result, ...patch } });
+    assert.equal((await inspect()).canClose, false);
+  }
+  for (const patch of [{ order: 'other' }, { workspace: 'b'.repeat(64) }, { phase: 'closed' },
+    { spec: { goal: 'other' } }, { plan: { ...record.plan, batches: [[]] } }]) {
+    write({ ...record, ...patch });
+    assert.equal((await inspect()).canClose, false);
+  }
+  fs.writeFileSync(evidence, '{');
+  assert.equal((await inspect()).canClose, false);
+  const other = evidence + '.copy';
+  fs.renameSync(evidence, other);
+  assert.equal((await inspect()).canClose, false);
+  fs.writeFileSync(other, JSON.stringify(record));
+  fs.symlinkSync(other, evidence);
+  assert.equal((await inspect()).canClose, false);
+  fs.unlinkSync(evidence);
+  write(record);
+  const check = await inspect();
+  assert.equal(check.canClose, true);
+  assert.match(check.output, /batches=1\/1/);
+  assert.match(check.output, /demo\.test\.js/);
+  dev.confirm = async () => { write({ ...record, finished: 5 }); return true; };
+  await assert.rejects(orders.perform({ ...order, action: 'close' }), /回执已变化/);
+  assert.ok(calls.every(c => c.args.includes('--explain')));
 });
 
 test('isolated Python repair is opt-in and never applies changes', async t => {
@@ -163,6 +212,65 @@ test('project switch drops old results, clears editor, reports Git errors and di
   assert.equal($('devOrderFields').disabled, true);
 });
 
+test('PTY controls follow the session and keep input on failed or delayed delivery', async () => {
+  const { ctx, dev, $ } = renderer();
+  const input = $('devPtyInput');
+  input.value = 'pwd';
+  ctx.devPtyState(false);
+  assert.ok(input.disabled && $('devPtySend').disabled && $('devPtyKill').disabled);
+  assert.equal($('devPtyStart').disabled, false);
+  await ctx.devSendPty();
+  assert.equal(input.value, 'pwd');
+  ctx.devPtyState(true);
+  dev.ptyInput = async () => false;
+  await ctx.devSendPty();
+  assert.ok(input.disabled);
+  assert.equal(input.value, 'pwd');
+  assert.match($('devPtyMsg').textContent, /ptyNotSent/);
+  ctx.devPtyState(true);
+  dev.ptyInput = async () => { throw Error('IPC failed'); };
+  await ctx.devSendPty();
+  assert.equal(input.value, 'pwd');
+  assert.match($('devPtyMsg').textContent, /IPC failed/);
+  let deliver;
+  const sent = [];
+  dev.ptyInput = data => new Promise(resolve => { sent.push(data); deliver = resolve; });
+  const pending = ctx.devSendPty();
+  await ctx.devSendPty();
+  assert.deepEqual(sent, ['pwd\r']);
+  input.value = 'next';
+  deliver(true);
+  await pending;
+  assert.equal(input.value, 'next');
+  dev.ptyInput = async () => true;
+  await ctx.devSendPty();
+  assert.equal(input.value, '');
+});
+
+test('cancel retains the visible receipt and invalid lookups do not replace the project order', async () => {
+  const { ctx, dev, $ } = renderer();
+  const storage = new Map();
+  ctx.localStorage = { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v) };
+  dev.root = async () => ({ root: '/work', hasCli: true });
+  ctx.devList = ctx.devGit = () => {};
+  await ctx.refreshDevTools();
+  $('devOrderId').value = 'valid';
+  dev.order = async p => ({ id: p.id, output: receipt(p.id), known: true, state: 'checks_passed', canClose: true });
+  await ctx.runDevOrder('explain');
+  dev.order = async () => ({ cancelled: true });
+  await ctx.runDevOrder('close');
+  assert.equal($('devOrderOut').textContent, receipt('valid'));
+  assert.equal($('devClose').disabled, true);
+  $('devOrderId').value = 'typo';
+  dev.order = async p => ({ id: p.id, state: 'review', known: false, output: 'invalid order', canClose: false });
+  await ctx.runDevOrder('explain');
+  assert.equal($('devOrderOut').textContent, 'invalid order');
+  ctx.resetDevProject('/elsewhere');
+  assert.equal($('devOrderId').value, '');
+  ctx.resetDevProject('/work');
+  assert.equal($('devOrderId').value, 'valid');
+});
+
 test('orders use dev IPC and a reviewed receipt controls the close button', async () => {
   const { ctx, dev, $ } = renderer();
   dev.root = async () => ({ root: '/work', hasCli: true });
@@ -173,16 +281,22 @@ test('orders use dev IPC and a reviewed receipt controls the close button', asyn
   const actions = [];
   dev.order = async p => {
     actions.push(p);
-    return { id: p.id, output: receipt(p.id), state: 'checks_passed', canClose: p.action === 'explain' };
+    return { id: p.id, output: receipt(p.id), state: p.action === 'submit' ? 'submitted' : 'checks_passed', canClose: p.action === 'explain' };
   };
   await ctx.runDevOrder('submit');
   assert.equal(actions[0].files[0], 'demo.test.js');
   assert.equal(actions[0].root, '/work');
   assert.equal($('devClose').disabled, true);
+  assert.equal($('devOrderMsg').textContent, 'dev.submitted');
   await ctx.runDevOrder('explain');
   assert.equal(actions[1].id, actions[0].id);
   assert.equal($('devClose').disabled, false);
   assert.match($('devOrderOut').textContent, /Evidence/);
+  dev.order = async p => ({ id: p.id, output: 'et-dev: Local orders require a trusted terminal.', state: 'terminal_required', canClose: false });
+  await ctx.runDevOrder('submit');
+  assert.equal($('devOrderId').value, actions[0].id);
+  assert.equal($('devClose').disabled, true);
+  assert.equal($('devOrderMsg').textContent, 'dev.terminalRequired');
   ctx.devSetFile('unsaved', '', null);
   await ctx.runDevOrder('submit');
   assert.equal(actions.length, 2);

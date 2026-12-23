@@ -894,7 +894,7 @@ function registerIpc() {
   });
   ipcMain.handle('dev:order', withProject((_e, payload) => orders.perform(payload)));
   ipcMain.handle('dev:root', () => {
-    try { return { root: devTools.root(), hasCli: !!orders.locate() }; } catch (e) { return { root: null, error: e.message }; }
+    try { return { root: devTools.root(), ptyRunning: !!ptySession, hasCli: !!orders.locate() }; } catch (e) { return { root: null, error: e.message }; }
   });
   ipcMain.handle('dev:set-root', (_e, { root } = {}) => {
     // 校验先行：非法/越界抛错不写 store，原绑定不变（负向项）。
@@ -953,13 +953,13 @@ function registerIpc() {
   ipcMain.handle('dev:pty-input', (_e, { data } = {}) => {
     if (!ptySession) return false;
     const text = String(data || '');
+    if (!ptySession.write(text)) return false;
     ptySession._lineBuf = (ptySession._lineBuf || '') + text;
     if (text.includes('\r') || text.includes('\n')) {
       const line = ptySession._lineBuf.replace(/[\r\n]+$/, '');
       if (line.trim()) devTools.log.append({ kind: 'pty-input', command: line.slice(0, 500), result: 'sent' });
       ptySession._lineBuf = '';
     }
-    ptySession.write(text);
     return true;
   });
   ipcMain.handle('dev:pty-resize', (_e, { rows, cols } = {}) => {

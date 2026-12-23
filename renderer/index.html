@@ -372,13 +372,13 @@
                   <pre id="devCmdOut" class="dev-out"></pre>
                   <div class="dev-tool-head"><b data-i18n="dev.toolPty">⑧ 真 PTY 终端</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>
                     <button id="devPtyStart" class="btn ghost" data-i18n="dev.ptyStart">启动 PTY（弹确认）</button>
-                    <button id="devPtyKill" class="btn ghost" data-i18n="dev.ptyKill">结束</button>
+                    <button id="devPtyKill" disabled class="btn ghost" data-i18n="dev.ptyKill">结束</button>
                   </div>
                   <p class="muted small" data-i18n="dev.ptyNote">真 PTY（python pty 桥）：启动前强确认；会话内命令不再逐条确认，高危拦截不作用于会话内，输入行记调用日志。Windows 不支持，明示回退等效通道。</p>
                   <pre id="devPtyOut" class="dev-out dev-pty" tabindex="0"></pre>
                   <div class="dev-tool-row">
-                    <input id="devPtyInput" class="dev-input dev-cmd" spellcheck="false" placeholder="PTY 输入，回车发送">
-                    <button id="devPtySend" class="btn ghost" data-i18n="dev.ptySend">发送</button>
+                    <input id="devPtyInput" disabled class="dev-input dev-cmd" spellcheck="false" placeholder="PTY 输入，回车发送">
+                    <button id="devPtySend" disabled class="btn ghost" data-i18n="dev.ptySend">发送</button>
                     <span id="devPtyMsg" class="muted small"></span>
                   </div>
                 </div>

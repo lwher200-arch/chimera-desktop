@@ -13,12 +13,20 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { DevTools, CallLog, fencePath, diffText, blockedReason } = require('../lib/devTools');
 
-let passed = 0;
-async function check(name, fn) { await fn(); passed += 1; console.log('ok -', name); }
 const sha = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 
 async function main() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-devtools-'));
+  try {
+    await exercise(base);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+}
+
+async function exercise(base) {
+  let passed = 0;
+  async function check(name, fn) { await fn(); passed += 1; console.log('ok -', name); }
   const root = path.join(base, 'proj');
   fs.mkdirSync(path.join(root, 'src'), { recursive: true });
   fs.writeFileSync(path.join(root, 'README.md'), '# demo\nhello chimera\n');
@@ -141,7 +149,8 @@ async function main() {
     assert.strictEqual(n2, n1 + 1);
   });
 
-  fs.rmSync(base, { recursive: true, force: true });
   console.log(`dev-tools: ${passed} passed`);
 }
-main().catch((e) => { console.error(e); process.exit(1); });
+
+module.exports = main;
+if (require.main === module) main().catch((e) => { console.error(e); process.exit(1); });
