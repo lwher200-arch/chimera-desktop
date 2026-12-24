@@ -34,13 +34,15 @@ function extractFn(name) {
   assert.deepStrictEqual(paneLayout('conv'), { list: 'conv', right: true });
   ok(true, '会话模块：会话分类列表 + 在线栏');
   assert.deepStrictEqual(paneLayout('posts'), { list: 'boards', right: false });
-  ok(true, '帖子模块：板块列表，无在线栏');
-  assert.deepStrictEqual(paneLayout('community'), { list: 'community', right: true });
-  ok(true, '社区模块：成员与群组分类 + 在线栏');
-  for (const v of ['home', 'dev', 'search', 'team', 'proposals', 'node', 'notif', 'settings']) {
+  ok(true, '论坛模块：板块列表，无在线栏');
+  assert.deepStrictEqual(paneLayout('community'), { list: 'community', right: false });
+  ok(true, '社区模块：公共功能/公共资产分类，无在线栏');
+  assert.deepStrictEqual(paneLayout('team'), { list: 'teams', right: false });
+  ok(true, '团队模块：我的团队列表，无在线栏');
+  for (const v of ['home', 'dev', 'search', 'proposals', 'node', 'notif', 'settings']) {
     assert.deepStrictEqual(paneLayout(v), { list: null, right: false }, v);
   }
-  ok(true, '首页/EternaTide/搜索/团队/提议/节点/通知/设置：无列表栏无在线栏、主区占满');
+  ok(true, '首页/EternaTide/搜索/提议/节点/通知/设置：无列表栏无在线栏、主区占满');
   ok(renderer.includes('function syncPaneLayout(v)') && extractFn('showPane').includes('syncPaneLayout(v)'),
     'showPane 统一切 layout class 管显隐');
   ok(renderer.includes("layout.className = 'pane-' + v"), 'layout class 带 pane 名供 CSS 选侧栏分区');
@@ -48,14 +50,15 @@ function extractFn(name) {
 
 // ---- 2 CSS 列宽与显隐 ----
 {
-  ok(/#layout \{[^}]*grid-template-columns: 348px minmax\(0, 1fr\) 264px/.test(css), '会话/社区四栏比例 348/1fr/264 保留');
+  ok(/#layout \{[^}]*grid-template-columns: 348px minmax\(0, 1fr\) 264px/.test(css), '会话四栏比例 348/1fr/264 保留');
   ok(css.includes('#layout.layout-list { grid-template-columns: 348px minmax(0, 1fr); }'), '帖子三栏 348/1fr');
   ok(css.includes('#layout.layout-list #rightbar { display: none; }'), '帖子隐藏在线栏');
   ok(css.includes('#layout.layout-full { grid-template-columns: minmax(0, 1fr); }'), '无列表模块主区占满');
   ok(css.includes('#layout.layout-full #sidebar, #layout.layout-full #rightbar { display: none; }'), '无列表模块隐藏列表栏与在线栏');
   ok(css.includes('#layout:not(.pane-conv) #convSection { display: none; }'), '会话分类只在会话模块');
   ok(css.includes('#layout:not(.pane-posts) #boardSection { display: none; }'), '板块只在帖子模块');
-  ok(css.includes('#layout:not(.pane-community) #communitySection { display: none; }'), '成员与群组只在社区模块');
+  ok(css.includes('#layout:not(.pane-community) #communitySection { display: none; }'), '社区分类只在社区模块');
+  ok(css.includes('#layout:not(.pane-team) #teamSection { display: none; }'), '我的团队只在团队模块');
   ok(css.includes('@media (max-width: 1100px)') && css.includes('#layout.layout-list-right, #layout.layout-list { grid-template-columns: 320px minmax(0, 1fr); }'),
     '≤1100 列表 320、在线栏隐藏（既有断点适配新列宽）');
   ok(css.includes('@media (max-width: 960px)') && css.includes('grid-template-columns: 240px minmax(0, 1fr); }'),
@@ -66,7 +69,7 @@ function extractFn(name) {
 
 // ---- 3 DOM 结构：三分区 + 三分类 tabs + 全局搜索落点 ----
 {
-  for (const id of ['convSection', 'boardSection', 'communitySection', 'communitySideList',
+  for (const id of ['convSection', 'boardSection', 'communitySection', 'communitySideList', 'teamSection', 'teamSideList',
     'tabAll', 'tabGroups', 'tabFriends', 'tabAllBadge', 'tabGroupsBadge', 'tabFriendsBadge',
     'convSearch', 'globalSearchInput', 'searchPaneInput', 'convItems', 'boardList', 'rightbarBody']) {
     ok(html.includes('id="' + id + '"'), 'DOM 保留/新增 id=' + id);
@@ -78,7 +81,7 @@ function extractFn(name) {
     '搜索 pane 内有搜索框（无列表栏模块的全局搜索落点）');
   ok(html.indexOf('id="boardSection"') > html.indexOf('id="convSection"')
     && html.indexOf('id="communitySection"') > html.indexOf('id="boardSection"'),
-    '侧栏三分区顺序：会话/板块/社区');
+    '侧栏分区顺序：会话/板块/社区');
   ok(renderer.includes("$('searchPaneInput').addEventListener('keydown'"), '搜索 pane 输入框回车走 runSearch');
   ok(renderer.includes('data-i18n="side.tabAll"') || html.includes('data-i18n="side.tabAll"'), '全部会话 tab 走 i18n');
 }
@@ -129,9 +132,9 @@ function extractFn(name) {
 // ---- 6 社区侧栏与 i18n ----
 {
   ok(renderer.includes('function renderCommunitySide()'), '社区侧栏渲染函数');
-  ok(renderer.includes('state.community') && renderer.includes('c.members') && renderer.includes('c.groups'),
-    '社区分类数据与 pane 同源（members/groups）');
-  ok(extractFn('renderCommunity').includes('renderCommunitySide()'), 'renderCommunity 同步画侧栏分类');
+  ok(renderer.includes('community.publicFunctions') && renderer.includes('community.publicAssets'),
+    '社区侧栏只有公共功能/公共资产两类');
+  ok(!extractFn('renderCommunitySide').includes('members'), '社区侧栏无成员名单');
   const tr = require('../renderer/translate.js');
   for (const k of ['side.tabAll', 'side.noConvs', 'side.commCats', 'side.commMembers',
     'side.commGroups', 'side.commLoading', 'side.commEmpty', 'chat.pickConvTitle', 'chat.pickConvSub']) {

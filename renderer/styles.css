@@ -897,6 +897,7 @@ html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
 #layout:not(.pane-conv) #convSection { display: none; }
 #layout:not(.pane-posts) #boardSection { display: none; }
 #layout:not(.pane-community) #communitySection { display: none; }
+#layout:not(.pane-team) #teamSection { display: none; }
 .side-section { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
 #boardSection { max-height: none; flex: 1 1 auto; }
 #communitySideList { flex: 1; overflow-y: auto; min-height: 0; }
@@ -915,3 +916,11 @@ html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
   #layout.layout-list-right, #layout.layout-list { grid-template-columns: 240px minmax(0, 1fr); }
   #layout.layout-full { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* IA 再分清（2026-12-24）：社区公共功能/公共资产、团队侧栏 */
+.comm-cat-item { cursor: pointer; }
+.asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 10px 0; }
+.asset-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 14px; }
+.asset-card b { font-size: 20px; display: block; }
+.asset-card .asset-label { color: var(--muted); font-size: 12px; }
+.comm-entry-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 10px 0; }

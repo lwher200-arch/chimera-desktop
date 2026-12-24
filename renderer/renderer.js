@@ -119,7 +119,9 @@ const state = {
   loadingOlder: false, // 正在向前翻页
   boards: [], // GET /api/boards 全量板块（常驻，不依赖帖子）
   postsBoard: null, // 当前帖子板块过滤（null = 全部）
-  community: null, // GET /api/communities/:id 详情缓存
+  community: null, // 当前选中团队详情（GET /api/communities/:id）
+  communityHome: null, // 社区总览实体（eternatide）详情，与选中团队分离
+  communityCat: 'functions', // 社区分类：functions 公共功能 / assets 公共资产
   communities: [],
   teamLedger: [],
   teamLoaded: false,
@@ -659,10 +661,13 @@ $('logoutBtn').addEventListener('click', async () => {
 // pane-*/layout-* class，CSS 管列宽与显隐；会话打开状态/未读/草稿不碰，
 // 切模块回来原样保持。全局搜索输入框在列表栏品牌行下（随列表栏显隐），
 // 无列表栏模块从 rail「搜索」进搜索 pane，pane 内有同口径搜索框，功能不丢。
+// IA（2026-12-24）：群聊/私聊/好友+在线栏只在会话；论坛=板块；
+// 社区=公共功能/公共资产分类（无名单、无帖子）；团队=我的团队。
 const PANE_LAYOUT = {
   conv: { list: 'conv', right: true },
   posts: { list: 'boards', right: false },
-  community: { list: 'community', right: true },
+  community: { list: 'community', right: false },
+  team: { list: 'teams', right: false },
 };
 function paneLayout(v) {
   return PANE_LAYOUT[v] || { list: null, right: false };
@@ -706,8 +711,8 @@ function showPane(v) {
   if (v === 'settings') loadSettings();
   if (v === 'search') { if (state.searchResults) renderSearchResults(); }
   if (v === 'node') refreshNodePanel();
-  if (v === 'community') loadCommunity();
-  if (v === 'team') loadTeam();
+  if (v === 'community') loadCommunityHome();
+  if (v === 'team') loadTeamWorkspace();
   if (v === 'proposals') loadProposals();
   if (v === 'dev') refreshDevPane();
   // 切回会话 pane：隐藏期间 scrollTop 可能被清，按占位恢复同口径校准。
@@ -1111,42 +1116,33 @@ function renderConvList() {
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
 }
 
-// 社区模块左侧分类（2026-12-24）：成员（人类/AI 分组）+ 群组，数据与
-// 社区 pane 同源（state.community.members/groups），不另拉接口、不编造；
-// 成员点开资料卡，群组点开会话（与 pane 内 data-gid 同口径）。
+// 社区左侧分类导航（2026-12-24 IA）：只有公共功能 / 公共资产两类，
+// 不出现成员/群组/好友名单（那些只在会话）。
 function renderCommunitySide() {
   const box = $('communitySideList');
   if (!box) return;
-  const c = state.community;
-  if (!c) {
-    box.innerHTML = '<div class="empty-note">' + ui('side.commLoading') + '</div>';
-    return;
-  }
-  const members = c.members || [];
-  const groups = c.groups || [];
-  const memberRow = (m) => `
-      <div class="item" data-profile="${esc(m.name)}">
-        ${avatarHtml(m.name)}
-        <div class="item-main"><div class="item-name"><b>${esc(m.name)}</b>${idBadgeHtml(m.type)}</div>
-        <span class="item-sub">${m.type === 'human' ? ui('community.human') : 'AI'}${m.name === c.creator ? ' · ' + ui('community.roleCreator') : (m.role === 'admin' ? ' · ' + ui('community.roleAdmin') : '')}</span></div>
-      </div>`;
-  const humans = members.filter((m) => m.type === 'human');
-  const ais = members.filter((m) => m.type !== 'human');
-  const sec = (title, list, row) => list.length
-    ? `<div class="conv-sec-head">${esc(title)}<span class="muted"> ${list.length}</span></div>` + list.map(row).join('')
-    : '';
-  const groupRow = (g) => `
-      <div class="item" data-gid="${esc(g.id)}">
-        ${avatarHtml(g.name)}
-        <div class="item-main"><div class="item-name"><b data-tr-name="${esc(g.name)}">${esc(g.name)}</b>${idBadgeHtml('group')}</div>
-        <span class="item-sub">${esc(g.kind || '')}${g.visibility === 'private' ? ui('community.privateSuffix') : ''}</span></div>
-      </div>`;
-  box.innerHTML = (sec(ui('side.commMembers') + ' · ' + ui('side.human'), humans, memberRow)
-    + sec(ui('side.commMembers') + ' · AI', ais, memberRow)
-    + sec(ui('side.commGroups'), groups, groupRow))
-    || '<div class="empty-note">' + ui('side.commEmpty') + '</div>';
-  box.querySelectorAll('[data-gid]').forEach((el) => {
-    el.addEventListener('click', () => openConv('group', el.dataset.gid));
+  const cat = state.communityCat === 'assets' ? 'assets' : 'functions';
+  const item = (id, label) => `<div class="item comm-cat-item${cat === id ? ' active' : ''}" data-comm-cat="${id}"><div class="item-main"><div class="item-name"><b>${esc(label)}</b></div></div></div>`;
+  box.innerHTML = item('functions', ui('community.publicFunctions')) + item('assets', ui('community.publicAssets'));
+  box.querySelectorAll('[data-comm-cat]').forEach((el) => {
+    el.addEventListener('click', () => { state.communityCat = el.dataset.commCat; renderCommunitySide(); renderCommunity(); });
+  });
+}
+
+// 团队左侧栏：我的团队列表（团队名，非好友/群聊），点选切换当前团队。
+function renderTeamSide() {
+  const box = $('teamSideList');
+  if (!box) return;
+  const teams = state.communities || [];
+  if (!teams.length) { box.innerHTML = '<div class="empty-note">' + ui('side.noTeams') + '</div>'; return; }
+  box.innerHTML = teams.map((t) => `
+    <div class="item${state.community && state.community.id === t.id ? ' active' : ''}" data-team-id="${esc(t.id)}">
+      ${avatarHtml(t.title || t.name || '?')}
+      <div class="item-main"><div class="item-name"><b data-tr-name="${esc(t.title || t.name || '')}">${esc(t.title || t.name || '')}</b></div>
+      <span class="item-sub">${esc(t.name || '')}</span></div>
+    </div>`).join('');
+  box.querySelectorAll('[data-team-id]').forEach((el) => {
+    el.addEventListener('click', () => switchTeam(el.dataset.teamId));
   });
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
 }
@@ -3821,10 +3817,12 @@ function canManageTeam(community, me) {
 }
 function isTeamMember(community, me) { return teamRole(community, me) !== null; }
 
-async function loadCommunity() {
+// 社区总览数据：固定取 eternatide 实体（公共面），与团队选中项分离，
+// 切团队不影响社区公告/模块。只读呈现，不拉讨论帖。
+async function loadCommunityHome() {
   const box = $('communityBody');
   renderCommunitySide();
-  if (state.community) { renderCommunity(); loadTeamPosts(); return; }
+  if (state.communityHome) { renderTeam(); return; }
   box.innerHTML = '<div class="muted">' + ui('community.loading') + '</div>';
   try {
     const list = await window.chimera.api.communities();
@@ -3832,10 +3830,9 @@ async function loadCommunity() {
     const eterna = state.communities.find((c) => c.name === 'eternatide') || state.communities[0];
     if (!eterna) { box.innerHTML = '<div class="empty-note">' + ui('community.noCommunity') + '</div>'; return; }
     const detail = await window.chimera.api.community(eterna.id);
-    state.community = detail.community || detail;
-    state.teamPosts = []; state.teamPostsLoaded = false;
+    state.communityHome = detail.community || detail;
     renderCommunity();
-    loadTeamPosts();
+    loadHomeStats(); // 公共资产统计与首页同源（health + 积分榜）
   } catch (err) {
     box.innerHTML = `<div class="muted" style="padding:12px">${ui('community.loadFail')}${esc(err.message || err)}</div>`;
   }
@@ -3845,13 +3842,16 @@ async function switchTeam(id) {
   if (!id || (state.community && state.community.id === id)) return;
   state.community = null; state.teamPosts = []; state.teamPostsLoaded = false;
   state.teamLoaded = false; state.teamLedger = []; state.replyingTo = null; state.editingGroups = false;
+  renderTeamSide();
   try {
     const detail = await window.chimera.api.community(id);
     state.community = detail.community || detail;
-    renderCommunity();
+    renderTeamSide();
+    renderTeam();
     loadTeamPosts();
+    loadTeamLedger();
   } catch (err) {
-    $('communityBody').innerHTML = `<div class="muted" style="padding:12px">${ui('community.loadFail')}${esc(err.message || err)}</div>`;
+    $('teamBody').innerHTML = `<div class="muted" style="padding:12px">${ui('community.loadFail')}${esc(err.message || err)}</div>`;
   }
 }
 
@@ -4128,8 +4128,73 @@ function renderTeamPosts() {
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
 }
 
+// 社区（2026-12-24 IA）：只放公共功能与公共资产。
+// 公共功能 = 介绍/规则/公告/模块入口；公共资产 = 真实统计/板块/积分榜/
+// 公告存档/模块清单/链与节点入口。不放帖子流、不放成员/群组/好友名单。
 function renderCommunity() {
   const box = $('communityBody');
+  const c = state.communityHome;
+  if (!box || !c) return;
+  const anns = c.announcements || [];
+  const modules = c.modules_enabled || [];
+  const head = `<div class="comm-head"><h2>${esc(c.title || c.name || ui('community.title'))}</h2>
+    <p class="muted">${esc(c.description || '')}</p></div>`;
+  const annHtml = anns.map((a) => `<div class="ann-card"><div class="post-meta">${avatarHtml(a.author || '?', 'avatar-sm')}<span>${esc(a.author || '')} · ${esc(fmtTime(a.ts))}</span></div><div class="post-excerpt">${esc(a.body || '')}</div>${trPlaceholder(a.body || '')}</div>`).join('')
+    || '<div class="muted small">' + ui('community.noAnn') + '</div>';
+  let body = '';
+  if (state.communityCat === 'assets') {
+    const h = state.homeHealth || {};
+    const num = (n) => (typeof n === 'number' ? n : '—');
+    const boards = state.boards || [];
+    const leaders = state.homeLeaders || [];
+    const card = (label, value) => `<div class="asset-card"><span class="asset-label">${esc(label)}</span><b>${esc(String(value))}</b></div>`;
+    body = `<div class="comm-section"><h3>${ui('community.publicAssets')}</h3>
+      <div class="asset-grid">
+        ${card(ui('community.assetBoards'), boards.length)}
+        ${card(ui('community.assetPosts'), num(h.posts))}
+        ${card(ui('community.assetMsgs'), num(h.messages))}
+        ${card(ui('community.assetAccounts'), num(h.accounts))}
+        ${card(ui('community.assetAnn'), anns.length)}
+        ${card(ui('community.assetModules'), modules.length)}
+      </div>
+      <div class="chip-row">${boards.map((b) => `<span class="chip" data-tr-name="${esc(b.name)}">${esc(b.name)}</span>`).join('')}</div>
+      <div class="chip-row">${modules.map((m) => `<span class="chip">${esc(m)}</span>`).join('') || '<span class="muted small">' + ui('community.noModules') + '</span>'}</div>
+    </div>
+    <div class="comm-section"><h3>${ui('community.leaderboard')}</h3>
+      ${leaders.length ? `<ol class="home-board-list">${leaders.slice(0, 3).map((r) => `<li>${esc(r.name || '')} · ${esc(uiFmt('home.points', r.points ?? ''))}</li>`).join('')}</ol>` : '<div class="muted small">—</div>'}
+    </div>
+    <div class="comm-section"><h3>${ui('community.chainNode')}</h3>
+      <p class="muted small">${ui('community.chainNodeBody')}</p>
+      <div class="form-row"><button class="btn" data-goto="dev">${ui('community.goDev')}</button><button class="btn" data-goto="node">${ui('community.goNode')}</button></div>
+    </div>
+    <div class="comm-section"><h3>${ui('community.ann')}</h3>${annHtml}</div>`;
+  } else {
+    body = `<div class="comm-section"><h3>${ui('community.publicFunctions')}</h3>
+      <p class="muted">${esc(c.description || '')}</p></div>
+    <div class="comm-section"><h3>${ui('community.rules')}</h3>
+      <p class="muted small">${ui('community.rulesBody')}</p></div>
+    <div class="comm-section"><h3>${ui('community.ann')}</h3>${annHtml}</div>
+    <div class="comm-section"><h3>${ui('community.entries')}</h3>
+      <div class="comm-entry-grid">
+        <button class="home-card" data-goto="posts"><b>${ui('community.goForum')}</b></button>
+        <button class="home-card" data-goto="conv"><b>${ui('community.goConv')}</b></button>
+        <button class="home-card" data-goto="team"><b>${ui('community.goTeam')}</b></button>
+        <button class="home-card" data-goto="dev"><b>${ui('community.goDev')}</b></button>
+        <button class="home-card" data-goto="node"><b>${ui('community.goNode')}</b></button>
+      </div>
+      <div class="chip-row">${modules.map((m) => `<span class="chip">${esc(m)}</span>`).join('') || '<span class="muted small">' + ui('community.noModules') + '</span>'}</div>
+    </div>`;
+  }
+  box.innerHTML = head + body;
+  box.querySelectorAll('[data-goto]').forEach((el) => {
+    el.addEventListener('click', () => showPane(el.dataset.goto));
+  });
+  if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
+  if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
+}
+
+function renderTeam() {
+  const box = $('teamBody');
   const c = state.community;
   if (!c) return;
   const members = c.members || [];
@@ -4191,7 +4256,7 @@ function renderCommunity() {
       <div class="form-row"><button class="btn" data-action="publish-ann">${ui('community.publishAnn')}</button>
       <span class="comm-err" id="newAnnErr"></span></div></div>` : ''}
     </div>
-    <div class="comm-section"><h3>${ui('community.members')}</h3>
+    <div class="comm-section"><h3>${ui('team.membersManage')}</h3>
     <div class="member-list">${members.map((m) => {
       const mIsCreator = m.name === c.creator;
       const badge = mIsCreator ? ui('community.roleCreator') : (m.role === 'admin' ? ui('community.roleAdmin') : ui('community.roleMember'));
@@ -4209,24 +4274,23 @@ function renderCommunity() {
       <span class="comm-err" id="addMemberErr"></span></div></div>` : ''}
     </div>
     <div class="comm-section"><h3>${ui('community.linkedGroups')}</h3>
-    <div class="group-list">${groups.map((g) => `<div class="item" data-gid="${esc(g.id)}">${avatarHtml(g.name)}<div class="item-main"><div class="item-name"><b data-tr-name="${esc(g.name)}">${esc(g.name)}</b></div><span class="item-sub">${esc(g.kind || '')}${g.visibility === 'private' ? ui('community.privateSuffix') : ''}</span></div></div>`).join('') || '<div class="muted small">' + ui('community.noGroups') + '</div>'}</div>
+    <p class="muted small">${ui('team.linkedGroupsNote')} · ${groups.length}</p>
     ${manage ? `<div class="form-row"><button class="btn" data-action="toggle-edit-groups">${state.editingGroups ? ui('community.collapseGroups') : ui('community.editGroups')}</button></div>
     ${state.editingGroups ? `<div class="comm-form"><div class="check-list">${(state.groups || []).map((g) => `<label><input type="checkbox" data-group-check="${esc(g.id)}" ${groups.some((x) => x.id === g.id) ? 'checked' : ''}> <span data-tr-name="${esc(g.name)}">${esc(g.name)}</span><span class="muted small">${g.visibility === 'private' ? ui('community.private') : ui('community.public')}</span></label>`).join('') || '<span class="muted small">' + ui('community.noGroups') + '</span>'}</div>
       <div class="form-row"><button class="btn primary" data-action="save-groups">${ui('community.saveGroups')}</button>
       <span class="comm-err" id="saveGroupsErr"></span></div></div>` : ''}` : ''}
     </div>
-    <div class="comm-section"><h3>${ui('community.modules')}</h3>
-    <div class="chip-row">${modules.map((m) => `<span class="chip">${esc(m)}</span>`).join('') || '<span class="muted small">' + ui('community.noModules') + '</span>'}</div></div>`;
-  box.querySelectorAll('[data-gid]').forEach((el) => {
-    el.addEventListener('click', () => openConv('group', el.dataset.gid));
-  });
+    <div class="comm-section"><h3>${ui('team.ledgerTitle')}</h3>
+    <p class="muted small">${uiFmt('team.ledgerNote', (state.teamLedger || []).length)}</p>
+    <div id="teamLedgerList"></div></div>`;
   const sel = $('teamSelect');
   if (sel) sel.addEventListener('change', () => switchTeam(sel.value));
   if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
   // 已加载的讨论列表随重渲染恢复（切换表单/语言/改角色失败等 bare render 不会
   // 把列表打回“加载中…”）；未加载时留占位，由调用方 loadTeamPosts() 拉取。
-  renderCommunitySide(); // 左侧成员/群组分类与 pane 同源同画
+  renderTeamSide();
+  renderTeamLedger();
   if (state.teamPostsLoaded) renderTeamPosts();
   renderOutboxLine(); // 团队表单是 innerHTML 重建，状态行每次重画后补回来
   // (4) 恢复正在输入的文字（先恢复捕获值，再补草稿）+ 接团队讨论 @ 选择器。
@@ -4240,8 +4304,8 @@ function renderCommunity() {
   }
 }
 
-// 社区页所有写操作走一个委托处理器：服务端原话展示，不自己编理由。
-$('communityBody').addEventListener('click', async (e) => {
+// 团队页所有写操作走一个委托处理器（原社区页处理器，2026-12-24 IA 迁团队）：服务端原话展示，不自己编理由。
+$('teamBody').addEventListener('click', async (e) => {
   const t = e.target.closest('[data-action]');
   if (!t) return;
   const action = t.dataset.action;
@@ -4249,8 +4313,8 @@ $('communityBody').addEventListener('click', async (e) => {
   if (!c) return;
   const setErr = (id, msg) => { const el = $(id); if (el) el.textContent = msg || ''; };
   try {
-    if (action === 'toggle-create-team') { state.showCreateTeam = !state.showCreateTeam; renderCommunity(); return; }
-    if (action === 'toggle-edit-groups') { state.editingGroups = !state.editingGroups; renderCommunity(); return; }
+    if (action === 'toggle-create-team') { state.showCreateTeam = !state.showCreateTeam; renderTeam(); return; }
+    if (action === 'toggle-edit-groups') { state.editingGroups = !state.editingGroups; renderTeam(); return; }
     // 帖子写操作（点赞/回复/置顶/删帖/举报/申诉）走共享处理器，刷新只重拉讨论列表。
     if (['like-post', 'reply-post', 'submit-reply', 'cancel-reply', 'pin-post', 'delete-post', 'report-post', 'appeal-post'].includes(action)) {
       await handlePostAction(action, t, {
@@ -4275,8 +4339,8 @@ $('communityBody').addEventListener('click', async (e) => {
         if (joined) {
           const detail = await window.chimera.api.community(joined.id);
           state.community = detail.community || detail;
-          renderCommunity(); loadTeamPosts();
-        } else await loadCommunity();
+          renderTeam(); loadTeamPosts();
+        } else await loadTeamWorkspace();
       } catch (err) { setErr('commTopErr', err.message || err); } finally { t.disabled = false; }
       return;
     }
@@ -4297,8 +4361,8 @@ $('communityBody').addEventListener('click', async (e) => {
           // create 只回 publicCommunity（无 members/groups），取详情再画。
           const detail = await window.chimera.api.community(created.id);
           state.community = detail.community || detail;
-          renderCommunity(); loadTeamPosts();
-        } else await loadCommunity();
+          renderTeam(); loadTeamPosts();
+        } else await loadTeamWorkspace();
       } catch (err) { setErr('createTeamErr', err.message || err); } finally { t.disabled = false; }
       return;
     }
@@ -4331,7 +4395,7 @@ $('communityBody').addEventListener('click', async (e) => {
         await window.chimera.api.createCommunityAnnouncement(c.id, body);
         const detail = await window.chimera.api.community(c.id);
         state.community = detail.community || detail;
-        renderCommunity(); loadTeamPosts();
+        renderTeam(); loadTeamPosts();
       } catch (err) { setErr('newAnnErr', err.message || err); } finally { t.disabled = false; }
       return;
     }
@@ -4343,7 +4407,7 @@ $('communityBody').addEventListener('click', async (e) => {
         await window.chimera.api.deleteCommunityAnnouncement(c.id, t.dataset.id);
         const detail = await window.chimera.api.community(c.id);
         state.community = detail.community || detail;
-        renderCommunity(); loadTeamPosts();
+        renderTeam(); loadTeamPosts();
       } catch (err) { setErr('newAnnErr', err.message || err); } finally { t.disabled = false; }
       return;
     }
@@ -4357,7 +4421,7 @@ $('communityBody').addEventListener('click', async (e) => {
         $('addMemberName').value = '';
         const detail = await window.chimera.api.community(c.id);
         state.community = detail.community || detail;
-        renderCommunity(); loadTeamPosts();
+        renderTeam(); loadTeamPosts();
       } catch (err) { setErr('addMemberErr', err.message || err); } finally { t.disabled = false; }
       return;
     }
@@ -4367,7 +4431,7 @@ $('communityBody').addEventListener('click', async (e) => {
         await window.chimera.api.removeCommunityMember(c.id, t.dataset.name);
         const detail = await window.chimera.api.community(c.id);
         state.community = detail.community || detail;
-        renderCommunity(); loadTeamPosts();
+        renderTeam(); loadTeamPosts();
       } catch (err) { setErr('addMemberErr', err.message || err); } finally { t.disabled = false; }
       return;
     }
@@ -4378,7 +4442,7 @@ $('communityBody').addEventListener('click', async (e) => {
         const r = await window.chimera.api.setCommunityGroups(c.id, ids);
         state.community = (r && r.community) || state.community;
         state.editingGroups = false;
-        renderCommunity(); loadTeamPosts();
+        renderTeam(); loadTeamPosts();
       } catch (err) { setErr('saveGroupsErr', err.message || err); } finally { t.disabled = false; }
       return;
     }
@@ -4389,72 +4453,84 @@ $('communityBody').addEventListener('click', async (e) => {
 });
 // 团队讨论草稿（v0.3.20 (4)）：边打边存，作用域 team:<id>；
 // renderCommunity 重建时由 capture/restore 另保一份正在输入的值。
-$('communityBody').addEventListener('input', (e) => {
+$('teamBody').addEventListener('input', (e) => {
   const t = e.target;
   if (!t || !state.community) return;
   if (t.id === 'newPostBody') saveDraft('team:' + state.community.id, t.value);
   if (t.id === 'newPostTitle') saveDraft('team:' + state.community.id + ':title', t.value);
 });
-$('communityBody').addEventListener('change', async (e) => {
+$('teamBody').addEventListener('change', async (e) => {
   const t = e.target.closest('[data-action="set-role"]');
   if (!t || !state.community) return;
   try {
     await window.chimera.api.setCommunityMemberRole(state.community.id, t.dataset.name, t.value);
     const detail = await window.chimera.api.community(state.community.id);
     state.community = detail.community || detail;
-    renderCommunity(); loadTeamPosts();
+    renderTeam(); loadTeamPosts();
   } catch (err) {
     const el = $('addMemberErr');
     if (el) el.textContent = err.message || err;
-    renderCommunity();
+    renderTeam();
   }
 });
 
 $('communityRefresh').addEventListener('click', () => {
-  state.community = null;
-  state.teamPosts = []; state.teamPostsLoaded = false;
-  loadCommunity();
+  state.communityHome = null;
+  loadCommunityHome();
 });
 
-async function loadTeam() {
+// 团队工作区入口：确保团队列表+当前团队详情，画侧栏/主区，拉讨论与账本。
+async function loadTeamWorkspace() {
   const box = $('teamBody');
-  if (state.teamLoaded) { renderTeam(); return; }
+  renderTeamSide();
+  if (state.community) { renderTeam(); loadTeamPosts(); loadTeamLedger(); return; }
   box.innerHTML = '<div class="muted">' + ui('team.loading') + '</div>';
   try {
-    if (!state.community) {
-      const list = await window.chimera.api.communities();
-      state.communities = list.communities || [];
-      const eterna = state.communities.find((c) => c.name === 'eternatide') || state.communities[0];
-      if (eterna) {
-        const detail = await window.chimera.api.community(eterna.id);
-        state.community = detail.community || detail;
-      }
-    }
-    const id = state.community && state.community.id;
-    if (!id) { box.innerHTML = '<div class="empty-note">' + ui('team.noTeam') + '</div>'; return; }
-    const data = await window.chimera.api.communityLedger(id, 50);
-    state.teamLedger = data.items || [];
-    state.teamLoaded = true;
+    const list = await window.chimera.api.communities();
+    state.communities = list.communities || [];
+    renderTeamSide();
+    const eterna = state.communities.find((c) => c.name === 'eternatide') || state.communities[0];
+    if (!eterna) { box.innerHTML = '<div class="empty-note">' + ui('team.noTeam') + '</div>'; return; }
+    const detail = await window.chimera.api.community(eterna.id);
+    state.community = detail.community || detail;
+    state.teamPosts = []; state.teamPostsLoaded = false;
+    renderTeamSide();
     renderTeam();
+    loadTeamPosts();
+    loadTeamLedger();
   } catch (err) {
     box.innerHTML = `<div class="muted" style="padding:12px">${ui('team.loadFail')}${esc(err.message || err)}</div>`;
   }
 }
 
-function renderTeam() {
-  const box = $('teamBody');
-  const c = state.community;
+async function loadTeamLedger() {
+  const id = state.community && state.community.id;
+  if (!id) return;
+  try {
+    const data = await window.chimera.api.communityLedger(id, 50);
+    if (!state.community || state.community.id !== id) return;
+    state.teamLedger = data.items || [];
+    state.teamLoaded = true;
+    renderTeamLedger();
+  } catch (err) {
+    const box = $('teamLedgerList');
+    if (box) box.innerHTML = `<div class="muted small">${ui('team.loadFail')}${esc(err.message || err)}</div>`;
+  }
+}
+
+function renderTeamLedger() {
+  const box = $('teamLedgerList');
+  if (!box) return;
   const items = state.teamLedger || [];
-  box.innerHTML = `
-    <div class="comm-head"><h2>${ui('team.ledgerTitle')}${c ? ' · ' + esc(c.title || c.name || '') : ''}</h2>
-    <p class="muted">${uiFmt('team.ledgerNote', items.length)}</p></div>
-    ${items.map((it) => `<div class="ledger-item"><div class="ledger-kind">${esc(it.kind || '')}</div><div class="ledger-body">${esc(it.summary || it.body || '')}</div><div class="muted small">${esc(it.actor || it.by || '')} · ${esc(fmtTime(it.ts))}</div></div>`).join('') || '<div class="empty-note">' + ui('team.noLedger') + '</div>'}`;
+  box.innerHTML = items.map((it) => `<div class="ledger-item"><div class="ledger-kind">${esc(it.kind || '')}</div><div class="ledger-body">${esc(it.summary || it.body || '')}</div><div class="muted small">${esc(it.actor || it.by || '')} · ${esc(fmtTime(it.ts))}</div></div>`).join('')
+    || '<div class="empty-note">' + ui('team.noLedger') + '</div>';
 }
 
 $('teamRefresh').addEventListener('click', () => {
-  state.teamLedger = [];
-  state.teamLoaded = false;
-  loadTeam();
+  state.community = null;
+  state.teamPosts = []; state.teamPostsLoaded = false;
+  state.teamLedger = []; state.teamLoaded = false;
+  loadTeamWorkspace();
 });
 
 // ---------- node panel ----------
@@ -5155,7 +5231,8 @@ function syncChrome() {
   // 但板块列表只在 loadBoards/点版块时重画，syncChrome 没它，语言切换后
   // 仍留启动时的语言；真实版块名靠 data-tr-name 名字队列翻，唯独它漏网。
   renderRightbar();
-  renderCommunitySide(); // 社区分分类标题/分组跟随语言，只重画不重拉
+  renderCommunitySide(); // 社区公共功能/公共资产分类跟随语言
+  renderTeamSide(); // 我的团队侧栏跟随语言
   syncOlderButton();
   renderHomeStats(); // 首页统计卡跟随语言（v0.3.13）：只重画，不重拉
   layoutTopNav(); // 窄屏导航重算可见项（v0.3.13）
