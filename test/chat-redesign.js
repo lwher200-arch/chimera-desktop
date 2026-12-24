@@ -112,16 +112,15 @@ const TS = 1796230000000;
   ok(/\.avatar-md\s*\{\s*width:\s*36px;\s*height:\s*36px;\s*font-size:\s*18px;\s*\}/.test(cssSrc), 'avatar-md 为 36px');
   ok(/\.msg\s\.msg-col\s*\{[^}]*max-width:\s*100%/.test(cssSrc), 'msg-col 占满行宽');
   ok(/\.msg\.mine\s\.msg-col\s*\{[^}]*align-items:\s*flex-end/.test(cssSrc), '自己消息的 msg-col 右对齐');
-  ok(/\.msg\s\.bubble\s*\{[^}]*border-radius:\s*16px/.test(cssSrc), '气泡圆角 16px');
-  ok(/\.msg:not\(\.mine\)\s\.bubble\s*\{[^}]*border-bottom-left-radius:\s*4px/.test(cssSrc), '别人气泡朝头像侧底角 4px');
-  ok(/\.msg\.mine\s\.bubble\s*\{[^}]*background:\s*var\(--bubble-mine\)[^}]*border-bottom-right-radius:\s*4px/.test(cssSrc), '自己气泡浅蓝 + 朝头像侧底角 4px');
-  ok(/--bubble-mine:\s*#dcebfb/.test(cssSrc), '浅色主题自己气泡 #dcebfb');
-  ok(/--bubble-mine:\s*rgba\(99,\s*179,\s*237,\s*0\.28\)/.test(cssSrc), '深色主题自己气泡沿用网页深色值');
-  ok(/--bubble-other:\s*#ffffff/.test(cssSrc) && /--bubble-other:\s*#2d3748/.test(cssSrc), '别人气泡浅色纯白 / 深色 #2d3748');
-  ok(/\[data-theme="light"\]\s*\.chat-box\s*\{\s*background:\s*#ededed;?\s*\}/.test(cssSrc), '浅色主题消息区 #ededed');
-  ok(/\.input-pill\s*\{[^}]*border-radius:\s*24px/.test(cssSrc), '药丸圆角 24px');
-  ok(/\.send-btn\s*\{[^}]*background:\s*#07c160/.test(cssSrc), '发送键绿色 #07c160');
-  ok(/\.send-btn\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;[^}]*border-radius:\s*50%/.test(cssSrc), '发送键 36px 圆形');
+  // QQ 风格（2026-12-24）：左白右蓝不对称圆角 4/14，自己气泡 QQ 蓝白字。
+  ok(/\.msg\s\.bubble\s*\{[^}]*border-radius:\s*4px 14px 14px 14px/.test(cssSrc), '别人气泡圆角 4/14/14/14');
+  ok(/\.msg\.mine\s\.bubble\s*\{[^}]*background:\s*var\(--bubble-mine\)[^}]*border-radius:\s*14px 4px 14px 14px/.test(cssSrc), '自己气泡 QQ 蓝 + 圆角 14/4/14/14');
+  ok((cssSrc.match(/--bubble-mine:\s*#0099ff/g) || []).length === 2, '深浅主题自己气泡均为 QQ 蓝 #0099ff');
+  ok(/--bubble-other:\s*#ffffff/.test(cssSrc) && /--bubble-other:\s*#2a2b2f/.test(cssSrc), '别人气泡浅色纯白 / 深色 #2a2b2f');
+  ok(/--chat-bg:\s*#f5f7fa/.test(cssSrc) && /--chat-bg:\s*#1a1b1e/.test(cssSrc), '消息区底浅 #f5f7fa / 深 #1a1b1e');
+  ok(/\.input-pill\s*\{[^}]*border-radius:\s*10px/.test(cssSrc), '输入框圆角 10px');
+  ok(/\.send-btn\s*\{[^}]*background:\s*var\(--blue\)/.test(cssSrc), '发送键 QQ 蓝');
+  ok(/\.send-btn\s*\{[^}]*height:\s*36px;[^}]*border-radius:\s*8px/.test(cssSrc), '发送键高 36px 圆角 8px');
   ok(/\.input-row\s\.input-pill\sinput\s*\{[^}]*border:\s*none;[^}]*background:\s*transparent/.test(cssSrc), '药丸内输入框无边框透明底');
   ok(/\.input-pill\s\.icon-btn\s*\{[^}]*width:\s*32px;[^}]*height:\s*32px/.test(cssSrc), '药丸内图标按钮 32px');
 }

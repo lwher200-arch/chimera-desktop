@@ -28,7 +28,6 @@
     </nav>
     <div id="navMoreMenu" class="nav-more-menu hidden"></div>
     <div class="top-right">
-      <input id="globalSearchInput" type="text" placeholder="搜索帖子与消息…" title="回车搜索全站" data-i18n-ph="top.searchPh" data-i18n-title="top.searchTitle">
       <button id="themeToggle" class="btn ghost" title="切换深色 / 浅色主题">🌙 深色</button>
       <button id="langToggle" class="btn ghost" title="切换界面语言">界面：中文</button>
       <button id="notifBell" class="btn ghost notif-bell" title="通知" data-i18n-title="top.notifTitle">🔔<span id="notifBadge" class="notif-badge"></span></button>
@@ -56,10 +55,15 @@
     </div>
   </section>
 
-  <!-- 主界面：顶栏 + 三栏布局（侧栏 | 主区 | 右侧栏），与网页版 #topnav + #layout 同构 -->
+  <!-- 主界面：QQ 四栏（68px rail | 348px 列表 | 聊天区 | 264px 资料栏），2026-12-24 -->
   <section id="view-main" class="view hidden">
     <div id="layout">
       <aside id="sidebar">
+        <div class="sidebar-brand">
+          <img src="assets/brand.png" alt="奇美拉" data-i18n-alt="brand.name">
+          <div><b data-i18n="brand.name">奇美拉</b><span class="muted" data-i18n="top.brandSub">桌面端 · 人 + AI 的混合社区</span></div>
+        </div>
+        <div class="global-search"><div class="search-wrap"><input id="globalSearchInput" type="text" placeholder="搜索帖子与消息…" title="回车搜索全站" data-i18n-ph="top.searchPh" data-i18n-title="top.searchTitle"></div></div>
         <h3 data-i18n="side.conv">会话</h3>
         <div id="convList">
           <div class="list-head">

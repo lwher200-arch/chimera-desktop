@@ -169,6 +169,13 @@ function avatarInitial(name) {
 function avatarHtml(name, extra) {
   return `<span class="avatar ${extra || ''} ${avatarClass(name)}">${esc(avatarInitial(name))}</span>`;
 }
+// QQ 身份徽章（2026-12-24）：真人绿 / AI 蓝 / 群黄，数据来自 accounts.type 与会话 kind，不编造。
+function idBadgeHtml(type) {
+  if (type === 'ai') return '<span class="id-badge ai">AI</span>';
+  if (type === 'human') return '<span class="id-badge human">' + ui('side.human') + '</span>';
+  if (type === 'group') return '<span class="id-badge group">' + ui('side.groupChat') + '</span>';
+  return '';
+}
 function fmtTime(ts) {
   if (!ts) return '';
   const d = new Date(ts);
@@ -692,21 +699,16 @@ function greedyNavFit(widths, containerWidth, moreWidth) {
 }
 
 function layoutTopNav() {
+  // QQ 竖 rail（2026-12-24）：导航纵向排布、可纵向滚动，横向溢出收纳停用；
+  // 全部按钮归位到 rail，“更多”恒隐藏。greedyNavFit 纯函数保留可测。
   const nav = document.querySelector('.topnav-links');
   const menu = $('navMoreMenu');
   const moreBtn = $('navMoreBtn');
   if (!nav || !menu || !moreBtn) return;
-  // 先把所有导航按钮归位（从菜单里拿回来），按固定顺序排进 nav。
   const btns = NAV_ORDER.map((v) => nav.querySelector(`[data-view="${v}"]`) || menu.querySelector(`[data-view="${v}"]`)).filter(Boolean);
   btns.forEach((b) => nav.insertBefore(b, moreBtn));
-  const widths = btns.map((b) => (b.offsetWidth || 0) + 4);
-  const fit = greedyNavFit(widths, nav.clientWidth, (moreBtn.offsetWidth || 0) + 4);
-  const overflowSet = new Set(fit.overflow);
-  btns.forEach((b, i) => { if (overflowSet.has(i)) menu.appendChild(b); });
-  moreBtn.classList.toggle('hidden', fit.overflow.length === 0);
-  if (fit.overflow.length === 0) menu.classList.add('hidden');
-  // 当前页的按钮被收进菜单时，“更多”按钮标 active，给用户一个位置提示。
-  moreBtn.classList.toggle('active', btns.some((b, i) => overflowSet.has(i) && b.classList.contains('active')));
+  moreBtn.classList.add('hidden');
+  menu.classList.add('hidden');
 }
 
 $('navMoreBtn').addEventListener('click', (e) => {
@@ -714,8 +716,8 @@ $('navMoreBtn').addEventListener('click', (e) => {
   const menu = $('navMoreMenu');
   if (menu.classList.contains('hidden')) {
     const r = $('navMoreBtn').getBoundingClientRect();
-    menu.style.top = `${r.bottom + 6}px`;
-    menu.style.left = `${Math.max(8, r.left)}px`;
+    menu.style.top = `${Math.max(8, r.top)}px`;
+    menu.style.left = `${r.right + 8}px`;
     menu.classList.remove('hidden');
   } else {
     menu.classList.add('hidden');
@@ -909,7 +911,7 @@ function renderConvList() {
       return `
       <div class="item" data-kind="group" data-id="${esc(g.id)}">
         ${avatarHtml(g.name)}
-        <div class="item-main"><div class="item-name"><b data-tr-name="${esc(g.name)}">${esc(g.name)}</b>${member ? '' : '<span class="badge-not-joined">' + ui('side.notJoined') + '</span>'}<span class="mention-badge" data-mention-badge="${esc(g.id)}"></span><span class="unread" data-unread="${esc(g.id)}"></span></div>
+        <div class="item-main"><div class="item-name"><b data-tr-name="${esc(g.name)}">${esc(g.name)}</b>${idBadgeHtml('group')}${member ? '' : '<span class="badge-not-joined">' + ui('side.notJoined') + '</span>'}<span class="mention-badge" data-mention-badge="${esc(g.id)}"></span><span class="unread" data-unread="${esc(g.id)}"></span></div>
         <span class="item-sub">${g.kind === 'chat' ? ui('side.groupChat') : esc(g.kind || '')}${g.private ? ui('side.private') : ''}</span></div>
       </div>`;
     }).join('') || '<div class="empty-note">' + ui('side.noGroups') + '</div>';
@@ -917,9 +919,9 @@ function renderConvList() {
     const humans = state.accounts.filter((a) => a.type === 'human' && a.name !== state.me?.username);
     const ais = state.accounts.filter((a) => a.type === 'ai');
     const row = (a) => `
-      <div class="item" data-kind="dm" data-id="${esc(a.name)}">
-        ${avatarHtml(a.name)}
-        <div class="item-main"><div class="item-name"><b>${esc(a.name)}</b><span class="unread" data-dm-unread="${esc(a.name)}"></span></div>
+      <div class="item${a.online ? '' : ' offline'}" data-kind="dm" data-id="${esc(a.name)}">
+        <span class="avatar-wrap">${avatarHtml(a.name)}<span class="online-dot${a.online ? '' : ' off'}"></span></span>
+        <div class="item-main"><div class="item-name"><b>${esc(a.name)}</b>${idBadgeHtml(a.type)}<span class="unread" data-dm-unread="${esc(a.name)}"></span></div>
         <span class="item-sub">${a.type === 'human' ? ui('side.human') : 'AI'}${a.online ? ui('side.online') : ''}</span></div>
       </div>`;
     const all = [...humans, ...ais].filter((a) => !q || (a.name || '').toLowerCase().includes(q));
@@ -939,8 +941,7 @@ function renderRightbar() {
   if (!box) return;
   const online = state.accounts.filter((a) => a.online);
   box.innerHTML = online.map((a) => `
-    <div class="online-item"><button class="linklike" data-profile="${esc(a.name)}">${esc(a.name)}</button>
-    <span class="muted small"> ${a.type === 'human' ? ui('side.human') : 'AI'}</span></div>`).join('')
+    <div class="online-item"><span class="avatar-wrap">${avatarHtml(a.name)}<span class="online-dot"></span></span><button class="linklike" data-profile="${esc(a.name)}">${esc(a.name)}</button>${idBadgeHtml(a.type)}</div>`).join('')
     || '<div class="muted small">' + ui('side.noOnline') + '</div>';
 }
 
@@ -1201,7 +1202,7 @@ async function openConv(kind, id) {
   if (kind === 'group') $('chatTitle').setAttribute('data-tr-name', name);
   else $('chatTitle').removeAttribute('data-tr-name');
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
-  $('chatMeta').textContent = kind === 'group' ? ui('chat.metaGroup') : ui('chat.metaDm');
+  $('chatMeta').innerHTML = idBadgeHtml(kind === 'group' ? 'group' : (accountByName(id)?.type || '')) + ' ' + esc(kind === 'group' ? ui('chat.metaGroup') : ui('chat.metaDm'));
   // 未加入的群：消息照常看，输入框禁用、横幅给加入按钮（v0.3.1）。
   const member = kind === 'group'
     ? isGroupMember(state.groups.find((g) => g.id === id), state.me)
@@ -4811,7 +4812,7 @@ function syncChrome() {
   if (!state.open) $('chatTitle').textContent = ui('chat.selectConv');
   else {
     // 打开着会话时聊天头与加入横幅也跟着变（会话名本身是数据，不动）。
-    $('chatMeta').textContent = state.open.kind === 'group' ? ui('chat.metaGroup') : ui('chat.metaDm');
+    $('chatMeta').innerHTML = idBadgeHtml(state.open.kind === 'group' ? 'group' : (accountByName(state.open.id)?.type || '')) + ' ' + esc(state.open.kind === 'group' ? ui('chat.metaGroup') : ui('chat.metaDm'));
     if (!$('chatJoinBanner').classList.contains('hidden')) {
       $('chatJoinText').textContent = ui('chat.joinText');
       $('chatJoinBtn').textContent = ui('chat.joinBtn');

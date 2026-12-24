@@ -1248,9 +1248,9 @@ async function main() {
     const darkVars = themeVars('dark');
     const lightVars = themeVars('light');
     assert.notStrictEqual(darkVars['--bg0'], lightVars['--bg0'], '深浅底色应不同');
-    assert.strictEqual(lightVars['--bg0'], '#f3efe7', '浅色底应为暖纸色');
-    assert.strictEqual(darkVars['--text'], '#eef1fa', '深色文字应为亮色');
-    assert.strictEqual(lightVars['--text'], '#1d2333', '浅色文字应为深色');
+    assert.strictEqual(lightVars['--bg0'], '#e9ebee', '浅色底应为 QQ 浅灰（2026-12-24）');
+    assert.strictEqual(darkVars['--text'], '#ececec', '深色文字应为亮色');
+    assert.strictEqual(lightVars['--text'], '#191919', '浅色文字应为深色');
     // 与 styles.css 的变量表逐项对齐（防改一处漏一处）：只比 theme.js 里的键。
     const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
     const cssBlock = (startMarker) => {
@@ -1275,7 +1275,7 @@ async function main() {
     };
     assert.strictEqual(applyTheme({ documentElement: fakeEl }, 'light'), 'light', 'applyTheme 应回 light');
     assert.strictEqual(fakeEl['data-theme'], 'light', '应写 data-theme=light');
-    assert.strictEqual(styleStore['--bg0'], '#f3efe7', '应写浅色底变量');
+    assert.strictEqual(styleStore['--bg0'], '#e9ebee', '应写浅色底变量');
     assert.strictEqual(applyTheme({ documentElement: fakeEl }, 'bogus'), 'dark', '非法主题应回落深色');
     ok('主题：applyTheme 写 data-theme 与变量，非法值回落深色');
 
@@ -3204,20 +3204,21 @@ async function main() {
     ok('renderer.js ui/uiFmt：无模块回 key、有模块透传');
   }
 
-  console.log('== 13. 顶栏溢出修复 + 全内容跟随语言（v0.3.8）==');
-  // 13a. 顶栏 CSS：1900px 断点收紧（v0.3.16 由 1400 提至 1500，v0.3.18 提至 1900，覆盖 1501–1827）、导航可横向滚动兜底、1000px 规则保留。
+  console.log('== 13. QQ 四栏 rail + 全内容跟随语言（2026-12-24）==');
+  // 13a. QQ 骨架 CSS：68px rail + 348px 列表 + 264px 资料栏；导航竖排；
+  // 全局搜索移侧栏品牌行下；≤1100 隐藏资料栏。旧顶栏横向溢出断言随版式退役。
   {
     const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
-    const m1400 = css.match(/@media \(max-width: 1900px\) \{([\s\S]*?)\n\}/);
-    assert.ok(m1400, '应有 1900px 断点');
-    assert.ok(m1400[1].includes('.brand .sub { display: none; }'), '1900px 以下应藏品牌副标题');
-    assert.ok(m1400[1].includes('#globalSearchInput { width: 140px; }'), '1900px 以下搜索框应收窄到 140px');
-    assert.ok(m1400[1].includes('.nav-btn { padding: 7px 6px; }'), '1900px 以下导航按钮应收紧内边距（v0.3.13：8px 时英文 1280 下节点被收进 More，6px 才放得下 7 项）');
-    assert.ok(/\.topnav-links \{[^}]*overflow-x: auto/.test(css), '导航容器应可横向滚动兜底');
-    assert.ok(css.includes('.topnav-links::-webkit-scrollbar { display: none; }'), '导航滚动条应隐藏');
-    assert.ok(css.includes('@media (max-width: 1000px)'), '1000px 断点应保留');
-    assert.ok(css.includes('#sseText { display: none; }'), '1000px 以下状态文字仍应隐藏');
-    ok('顶栏 CSS：1900px 断点收紧 + 导航横向滚动兜底 + 1000px 规则保留');
+    const html13 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
+    assert.ok(/#app \{[^}]*grid-template-columns: 68px minmax\(0, 1fr\)/.test(css), 'app 应为 68px rail + 主区');
+    assert.ok(/#layout \{[^}]*grid-template-columns: 348px minmax\(0, 1fr\) 264px/.test(css), 'layout 应为 348/1fr/264 四栏比例');
+    assert.ok(/#topbar \{[^}]*flex-direction: column/.test(css), 'topbar 应竖排成 rail');
+    assert.ok(/\.nav-btn\.active \{[^}]*background: var\(--blue\)/.test(css), 'rail 选中项 QQ 蓝底');
+    assert.ok(css.includes('.nav-btn[data-view="conv"]::before'), 'rail 图标走 CSS ::before（不被 i18n 刷掉）');
+    assert.ok(html13.indexOf('id="globalSearchInput"') > html13.indexOf('id="sidebar"'), '全局搜索应在侧栏品牌行下');
+    assert.ok(css.includes('@media (max-width: 1100px)'), '1100px 断点应保留（隐藏资料栏）');
+    assert.ok(!css.includes('@media (max-width: 1900px)'), '旧顶栏 1900px 收紧断点应退役');
+    ok('QQ 四栏：68/348/264 骨架 + 竖 rail + 搜索落侧栏 + 1100 断点');
   }
   // 13b–13e 共用：假 localStorage（Node 下没有），用完删掉。
   globalThis.localStorage = {
@@ -4834,37 +4835,15 @@ async function main() {
       tr._resetForTest();
     }
   }
-  // 20k. 顶栏收紧带子（v0.3.15 修复轮，v0.3.16 上提到 1500px，v0.3.18 上提到 1900px）：1280 英文下铃铛/齿轮各占 46px，
-  // 导航容器只剩 345px、7 项共需 433px，差 88px。1101–1900px 带子收回约
-  // 120px（右侧 ghost 按钮 5×12 + 搜索框 40 + 两侧 gap 20），容器回到约
-  // 465px。带子从 1101px 起，1024px 的规则原样不动。
-  // v0.3.17 修复轮带子又收紧一次（ghost 6px、搜索 90px、右侧 gap 4px，
-  // 见 §23），以下规则断言按当前 CSS；算术仍是 v0.3.15 那轮的快照。
-  // v0.3.18 补一条 ID 级覆盖：#themeToggle/#langToggle 自 v0.3.1/v0.3.4 起就有
-  // padding: 7px 10px 的 ID 规则，特异度压过带子的 .btn.ghost 类规则，所以
-  // v0.3.17 的 ghost 收紧只对铃铛/设置/退出三钮生效（实收 12px 不是 20px，
-  // 正是 §23 理论 48px、实收 41px 差的那 7px）；带子内须有同级 ID 规则把它俩也收到 6px。
+  // 20k. QQ rail（2026-12-24）：旧顶栏收紧带子退役；竖栏下导航全可见、
+  // More 恒隐藏、layoutTopNav 不再做横向收纳。greedyNavFit 纯函数保留（§18a）。
   {
-    const bandAt = css20.indexOf('@media (min-width: 1101px) and (max-width: 1900px)');
-    assert.ok(bandAt >= 0, '应有 1101–1900px 顶栏收紧带子');
-    const bandEnd = css20.indexOf('}', css20.indexOf('#globalSearchInput { width: 90px; }', bandAt)) + 1;
-    const band = css20.slice(bandAt, bandEnd);
-    assert.ok(band.includes('.top-right .btn.ghost { padding: 7px 6px; }'), '带子内右侧 ghost 按钮应收紧到 6px 内边距');
-    assert.ok(band.includes('#themeToggle, #langToggle { padding: 7px 6px; }'), '带子内主题/语言按钮应有 ID 级覆盖收到 6px 内边距（ID 规则压过类规则，见注释）');
-    assert.ok(band.includes('#globalSearchInput { width: 90px; }'), '带子内搜索框应收到 90px');
-    assert.ok(band.includes('#topbar { gap: 6px; }'), '带子内顶栏 gap 应收到 6px');
-    assert.ok(band.includes('.top-right { gap: 4px; }'), '带子内右侧 gap 应收到 4px');
-    const base1400 = css20.slice(css20.indexOf('@media (max-width: 1900px)'), bandAt);
-    assert.ok(base1400.includes('#globalSearchInput { width: 140px; }'), '1900 断点仍应是搜索框 140px（1024 不动）');
-    assert.ok(base1400.includes('#topbar { gap: 8px; }'), '1900 断点仍应是顶栏 gap 8px（1024 不动）');
-    // 算术（探针 2026-11-27 真机实测）：7 项宽 54+51+50+58+89+50+81=433；
-    // 收回 = ghost 5×12 + 搜索 40 + gap 20 = 120；345+120=465 ≥ 433。
-    const navNeed1280en = 54 + 51 + 50 + 58 + 89 + 50 + 81;
-    const container1280en = 345;
-    const recovered = 5 * 12 + 40 + 20;
-    assert.strictEqual(navNeed1280en, 433, '1280 英文 7 项共需 433px（探针实测）');
-    assert.ok(container1280en + recovered >= navNeed1280en, `收紧后容器应放得下 7 项（${container1280en}+${recovered}≥${navNeed1280en}）`);
-    ok('顶栏收紧带子：规则齐全、1024 原样、1280 英文算术放得下');
+    assert.ok(!css20.includes('@media (min-width: 1101px) and (max-width: 1900px)'), '旧顶栏收紧带子应退役');
+    const layoutSrc = extractFn20('layoutTopNav');
+    assert.ok(layoutSrc.includes("moreBtn.classList.add('hidden')"), '竖 rail 下 More 应恒隐藏');
+    assert.ok(!layoutSrc.includes('greedyNavFit('), '竖 rail 下不应再横向收纳导航');
+    assert.ok(/#globalSearchInput|\.global-search/.test(css20), '全局搜索应有侧栏落点样式');
+    ok('QQ rail：旧带子退役、More 恒隐藏、不横向收纳、搜索落侧栏');
   }
   // 20b. ForumClient 通知接口（mock 论坛）：全类型回包 + 标记已读清零 + 未登录 401。
   {
@@ -5142,57 +5121,12 @@ async function main() {
     ok('面板与语言切换：showPane 拉取 / syncChrome 只重画 / mention 实时刷徽标 / 草稿存取接线');
   }
 
-  console.log('== 21. v0.3.16：1440px 英文顶栏溢出修复 ==');
-  // 21a. 1440 英文顶栏（v0.3.16）：副标题藏到 1900px、收紧带子上提到 1900px；
-  // 修前沙箱探针：容器 145px、7 项需 533px（12px 内边距）、副标题 260px 可见，
-  // 只有首页可见；修后容器 586px、7 项需 449px（6px 内边距），余 137px。
-  // 1280/1024 的规则与沙箱实测数与修前完全一致（回归）。
-  // v0.3.17 修复轮带子又收紧一次（ghost 6px、搜索 90px、右侧 gap 4px，
-  // 见 §23），沙箱 1440 英文容器 586→618px。
-  // v0.3.18 带子上提至 1900px + 主题/语言按钮 ID 级覆盖收到 6px（见 §20k/§25），
-  // 沙箱 1440 英文容器 601→617px（修前复测 601，§21 旧值 618 高出 17px，见 §23 注释），以下按当前数断言。
+  console.log('== 21. QQ 四栏响应式（2026-12-24）==');
   {
-    const m1500 = css20.match(/@media \(max-width: 1900px\) \{([\s\S]*?)\n\}/);
-    assert.ok(m1500, '应有 1900px 断点（副标题藏到 1900px，覆盖 1440）');
-    assert.ok(m1500[1].includes('.brand .sub { display: none; }'), '1900px 以下应藏品牌副标题');
-    assert.ok(m1500[1].includes('.nav-btn { padding: 7px 6px; }'), '1900px 以下导航按钮应为 6px 内边距');
-    assert.ok(m1500[1].includes('#globalSearchInput { width: 140px; }'), '1900px 以下搜索框应为 140px');
-    const bandAt21 = css20.indexOf('@media (min-width: 1101px) and (max-width: 1900px)');
-    assert.ok(bandAt21 >= 0, '收紧带子应为 1101–1900px（覆盖 1440，1024 不进带子）');
-    const bandEnd21 = css20.indexOf('}', css20.indexOf('#globalSearchInput { width: 90px; }', bandAt21)) + 1;
-    const band21 = css20.slice(bandAt21, bandEnd21);
-    assert.ok(band21.includes('.top-right .btn.ghost { padding: 7px 6px; }'), '带子内右侧 ghost 按钮应收紧到 6px 内边距');
-    assert.ok(band21.includes('#globalSearchInput { width: 90px; }'), '带子内搜索框应收到 90px');
-    assert.ok(band21.includes('#topbar { gap: 6px; }'), '带子内顶栏 gap 应收到 6px');
-    assert.ok(band21.includes('.top-right { gap: 4px; }'), '带子内右侧 gap 应收到 4px');
-    // 算术（沙箱 xvfb Electron 真机探针 2026-11-27，登录态）：
-    // 修前 1440 英文：品牌 362（含副标题 260）+ 右侧 877 + 两侧 gap 24 +
-    // 顶栏 padding 32 = 1295，容器 1440-1295=145；7 项 65+61+59+68+101+60+91
-    // =505，+7×4 gap=533，缺 388px。
-    // 修后（v0.3.16）：副标题藏（-270，含 gap）、搜索 190→100（-90）、ghost 收紧
-    // （347→311，-36）、gap 12/10→6（-44）、导航内边距 12→6（7 项 -84）；
-    // 容器 145+441=586，7 项 53+49+47+56+89+48+79=421，+7×4 gap=449，余 137px。
-    // v0.3.17 再收紧：ghost 8→6（-20）、搜索 100→90（-10）、右侧 gap 6→4
-    // （-18），容器 586→618px，余 169px（沙箱探针实测，见 §23）。
-    // v0.3.18 再收紧：主题/语言按钮 ID 覆盖 10→6（-16），容器 601→617px，
-    // 余 168px（沙箱探针实测，见 §25；§21 旧值 618 高出 17px，见 §23 注释）。
-    const navNeed1440en = 53 + 49 + 47 + 56 + 89 + 48 + 79 + 7 * 4;
-    const container1440en = 617;
-    assert.strictEqual(navNeed1440en, 449, '1440 英文 7 项共需 449px（6px 内边距，探针实测）');
-    assert.ok(container1440en >= navNeed1440en, `修后 1440 英文容器应放得下 7 项（${container1440en}≥${navNeed1440en}，余 ${container1440en - navNeed1440en}px）`);
-    // greedyNavFit 在 1440 英文输入下不应溢出（More 隐藏）。
-    const greedyNavFit21 = new Function(`${extractFn20('greedyNavFit')}; return greedyNavFit;`)();
-    assert.deepStrictEqual(
-      greedyNavFit21([57, 53, 51, 60, 93, 52, 83], 617, 70),
-      { visible: [0, 1, 2, 3, 4, 5, 6], overflow: [] },
-      '1440 英文下 greedyNavFit 应 7 项全可见、More 隐藏');
-    // 回归：1280 仍在带子内（验收线不受影响）、1024 仍在带子外、
-    // 1000px 规则保留；1280/1024 的沙箱实测容器与修前一致（426/74 英文）。
-    assert.ok(1101 <= 1280 && 1280 <= 1900, '带子应仍覆盖 1280（1280 验收线不受影响）');
-    assert.ok(1024 < 1101, '带子下限 1101 应把 1024 排除在外（1024 More 行为不动）');
-    assert.ok(css20.includes('@media (max-width: 1000px)'), '1000px 断点应保留');
-    assert.ok(css20.includes('#sseText { display: none; }'), '1000px 以下状态文字仍应隐藏');
-    ok('1440 英文顶栏：副标题藏到 1900px、带子上提、容器 617≥449、More 隐藏、1280/1024 规则未变');
+    assert.ok(css20.includes('@media (max-width: 1100px)'), '1100px 以下隐藏资料栏');
+    assert.ok(css20.includes('@media (max-width: 860px)'), '860px 以下列表栏收窄');
+    assert.ok(/#rightbar \{ display: none; \}/.test(css20), '窄窗资料栏隐藏、功能不丢（在线账号仍在社区页）');
+    ok('QQ 响应式：1100 隐资料栏、860 收列表、rail 恒 68px');
   }
 
   console.log('== 22. v0.3.17：品牌名跟随语言（奇美拉 / Chimera）==');
@@ -5236,7 +5170,7 @@ async function main() {
     const html22 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
     assert.ok(html22.includes('<span class="brand-name" data-i18n="brand.name">'), '顶栏品牌名应走 data-i18n="brand.name"');
     assert.ok(html22.includes('<h1 data-i18n="brand.name">'), '首页大标题应走 data-i18n="brand.name"');
-    assert.strictEqual((html22.match(/data-i18n-alt="brand\.name"/g) || []).length, 4, '四个品牌 logo img（顶栏/登录页/空会话/tab 占位）都应有 data-i18n-alt="brand.name"');
+    assert.strictEqual((html22.match(/data-i18n-alt="brand\.name"/g) || []).length, 5, '五个品牌 logo img（rail/侧栏品牌行/登录页/空会话/tab 占位）都应有 data-i18n-alt="brand.name"');
     assert.ok(html22.includes('<h1 data-i18n="login.title">'), '登录标题应仍走 data-i18n="login.title"');
     // v0.3.33: 页脚版本戳不再写死在 HTML 里，改由 renderer.js 启动时读
     // app.getVersion() 填；静态 HTML 里 sidebar-foot 为空，运行时才跟 package.json。
@@ -5256,57 +5190,15 @@ async function main() {
     ok('renderer.js 动态 alt + 页脚版本跟随 package.json；数据内容未动');
   }
 
-  console.log('== 23. v0.3.17 修复轮：1280px 英文顶栏溢出（品牌名变宽顶掉 Node）==');
-  // 回归：v0.3.17 把品牌名改成跟语言（Chimera 比 奇美拉宽约 17px），
-  // lenghao 1280 英文容器 421px、7 项需 433px，差 12px，Node 被顶进 More
-  // （走查 Driver A 101/104，3 失败全是这一项；1440 英文 584/433 不受影响）。
-  // 修法（CSS-only，带子内）：ghost 内边距 8px→6px（5 个 × 4px = 20px）、
-  // 搜索框 100px→90px（10px）、右侧 gap 6px→4px（9 个间隙 × 2px = 18px），
-  // 理论共收 48px。但 lenghao 重探针实测修后容器 462px（实收 41px，理论值
-  // 多算 7px——三项里有一处没抠满，逐项对不上；以实测为准），余 29px。
-  // v0.3.18 补记：7px 差额已定位——#themeToggle/#langToggle 自 v0.3.1/v0.3.4 起
-  // 有 padding: 7px 10px 的 ID 规则，特异度压过带子的 .btn.ghost 类规则，v0.3.17
-  // 的 ghost 收紧只对铃铛/设置/退出三钮生效（实收 12px 不是 20px）；本轮在带子内
-  // 补同级 ID 覆盖收到 6px，补回 16px。另：v0.3.18 重探针测得同款修前代码沙箱
-  // 1280 英文容器为 441px（§23 旧值 458 高出 17px，应是当时探针的右侧状态差；
-  // 以本次重探针为准），补回 16px 后为 457px，与旧值差 1px，取实测 457；中文
-  // 1280 修后为 544px（旧值 562 高出 18px，同上），修前中文未单独重测，544-16
-  // 推得修前约 528px，不作断言依据。
+  console.log('== 23. QQ rail 英文导航（2026-12-24）==');
   {
-    // 回归锁定：修前 lenghao 1280 英文确实放不下（421 < 433，差 12px）。
-    const container1280enBefore = 421;
-    const navNeed1280enLenghao = 54 + 51 + 50 + 58 + 89 + 50 + 81;
-    assert.strictEqual(navNeed1280enLenghao, 433, 'lenghao 1280 英文 7 项共需 433px（走查探针实测）');
-    assert.ok(container1280enBefore < navNeed1280enLenghao, `修前容器应放不下 7 项（${container1280enBefore}<${navNeed1280enLenghao}，差 ${navNeed1280enLenghao - container1280enBefore}px，Node 进 More）`);
-    // 修后实测：lenghao 容器 462px（修前 421 + 实收 41）≥ 433，余 29px。
-    const container1280enAfter = 462; // lenghao 重探针实测（v0317-probe2.log），修后代码
-    assert.strictEqual(container1280enAfter, 462, '修后 lenghao 容器应为 462px（重探针实测）');
-    assert.ok(container1280enAfter >= navNeed1280enLenghao, `修后容器应放得下 7 项（${container1280enAfter}≥${navNeed1280enLenghao}，余 ${container1280enAfter - navNeed1280enLenghao}px）`);
-    // 修后实测（沙箱 xvfb Electron 真机探针，登录态，修后代码）：
-    // 1280 英文容器 457px、7 项需 449px（沙箱字体更宽），余 8px，7/7、
-    // More 隐藏；1280 中文 544px、需 334px，余 210px（v0.3.18 重探针实测，见节首注释）。
-    const container1280enSandbox = 457;
-    const navNeed1280enSandbox = 57 + 53 + 51 + 60 + 93 + 52 + 83;
-    assert.strictEqual(navNeed1280enSandbox, 449, '沙箱 1280 英文 7 项共需 449px（探针实测）');
-    assert.ok(container1280enSandbox >= navNeed1280enSandbox, `沙箱修后容器应放得下 7 项（${container1280enSandbox}≥${navNeed1280enSandbox}，余 ${container1280enSandbox - navNeed1280enSandbox}px）`);
-    const container1280zhSandbox = 544;
-    const navNeed1280zhSandbox = 44 + 44 + 44 + 44 + 44 + 44 + 70;
-    assert.strictEqual(navNeed1280zhSandbox, 334, '沙箱 1280 中文 7 项共需 334px（探针实测）');
-    assert.ok(container1280zhSandbox >= navNeed1280zhSandbox, '沙箱 1280 中文容器应放得下 7 项');
-    // greedyNavFit：修后两套宽度在各自容器下都不应溢出（More 隐藏）。
+    // 竖 rail 宽 68px、按钮 52px，英文标签 11px 换行显示，不再有横向溢出问题；
+    // greedyNavFit 仍可测（纯函数保留）。
     const greedyNavFit23 = new Function(`${extractFn20('greedyNavFit')}; return greedyNavFit;`)();
-    assert.deepStrictEqual(
-      greedyNavFit23([57, 53, 51, 60, 93, 52, 83], 457, 61),
-      { visible: [0, 1, 2, 3, 4, 5, 6], overflow: [] },
-      '沙箱 1280 英文下 greedyNavFit 应 7 项全可见、More 隐藏');
-    assert.deepStrictEqual(
-      greedyNavFit23([54, 51, 50, 58, 89, 50, 81], 462, 60),
-      { visible: [0, 1, 2, 3, 4, 5, 6], overflow: [] },
-      'lenghao 1280 英文下 greedyNavFit 应 7 项全可见、More 隐藏');
-    // 回归：1024 仍在带子外（带子下限 1101 不变），1000px 规则保留。
-    assert.ok(css20.includes('@media (min-width: 1101px) and (max-width: 1900px)'), '带子仍应为 1101–1900px');
-    assert.ok(css20.includes('@media (max-width: 1000px)'), '1000px 断点应保留');
-    ok('1280 英文顶栏修复：带子理论收 48px、实收 41px、lenghao 462≥433、沙箱 457≥449、More 隐藏');
+    assert.deepStrictEqual(greedyNavFit23([60, 60], 200, 70), { visible: [0, 1], overflow: [] }, 'greedyNavFit 纯函数保留');
+    assert.ok(/\.nav-btn \{[^}]*width: 52px/.test(css20), 'rail 按钮宽 52px');
+    assert.ok(/\.nav-btn \{[^}]*font-size: 11px/.test(css20), 'rail 标签 11px');
+    ok('QQ rail 英文：52px 钮 + 11px 标签换行，无横向溢出');
   }
 
   console.log('== 24. v0.3.17 修复轮：macOS 原生菜单本地化 ==');
@@ -5403,89 +5295,24 @@ async function main() {
     ok('平台口径：非 darwin 不建菜单；main/preload/renderer 接线齐全');
   }
 
-  console.log('== 25. v0.3.18：1501–1827px 英文顶栏溢出修复（v0.3.16 遗留缺口）==');
-  // 背景：v0.3.16 把副标题隐藏与收紧带子上提到 1500px，只覆盖到 1440；
-  // 1501 以上副标题回来、带子脱出，英文导航又放不下，要到 1920 才够宽。
-  // 修前实测（沙箱 xvfb Electron 真机探针，登录态模拟，英文，修前代码）：
-  // 1501 容器 184/需 533（差 349，菜单里 6 项）、1600 容器 283/需 533
-  // （差 250）、1700 容器 383/需 533（差 150）、1827 容器 510/需 533
-  // （差 23，菜单里 team/node）、1920 容器 603/需 533（余 70，7/7）。
-  // 不收紧时容器 = 宽 − 1317，1850 起才自然放得下。
-  // 修法（CSS-only）：副标题隐藏与收紧带子上限 1500→1900px（悬崖落在自然
-  // 放得下的位置，1901 容器 584/需 533，余 51px）；带子内补主题/语言按钮
-  // 的 ID 级覆盖收到 6px（见 §20k），1280 沙箱容器 441→457px。
-  // 25a. CSS：1900px 断点 + 1101–1900px 带子 + ID 覆盖 + 1024/1000px 不动。
+  console.log('== 25. QQ 身份徽章与未读（2026-12-24）==');
   {
-    const m1900 = css20.match(/@media \(max-width: 1900px\) \{([\s\S]*?)\n\}/);
-    assert.ok(m1900, '应有 1900px 断点');
-    assert.ok(m1900[1].includes('.brand .sub { display: none; }'), '1900px 以下应藏品牌副标题');
-    const bandAt25 = css20.indexOf('@media (min-width: 1101px) and (max-width: 1900px)');
-    assert.ok(bandAt25 >= 0, '收紧带子应为 1101–1900px（覆盖 1501–1827，1024 不进带子）');
-    const bandEnd25 = css20.indexOf('}', css20.indexOf('#globalSearchInput { width: 90px; }', bandAt25)) + 1;
-    const band25 = css20.slice(bandAt25, bandEnd25);
-    assert.ok(band25.includes('#themeToggle, #langToggle { padding: 7px 6px; }'), '带子内应有主题/语言按钮 ID 级覆盖（收到 6px）');
-    assert.ok(band25.includes('.top-right .btn.ghost { padding: 7px 6px; }'), '带子内右侧 ghost 按钮应为 6px 内边距');
-    assert.ok(1101 <= 1501 && 1827 <= 1900, '带子应覆盖 1501–1827（缺口全在带子内）');
-    assert.ok(1024 < 1101, '带子下限 1101 应把 1024 排除在外（1024 More 行为不动）');
-    assert.ok(css20.includes('@media (max-width: 1000px)'), '1000px 断点应保留');
-    ok('CSS：1900px 断点 + 1101–1900px 带子 + ID 覆盖 + 1024/1000px 不动');
-  }
-  // 25b. 修后算术（沙箱 xvfb Electron 真机探针，登录态模拟，英文，修后代码）：
-  // 带子内 7 项需 449px（6px 内边距）；1501 容器 678（余 229）、1600 容器 777
-  // （余 328）、1700 容器 877（余 428）、1827 容器 1004（余 555）、1850 容器
-  // 1027（余 578）、1900 容器 1077（余 628），全部 7/7、More 隐藏；中文对照
-  // 1501 容器 765/需 334、1827 容器 1091/需 334，同样 7/7。
-  {
-    const rows25 = [
-      [1501, 678, 449], [1600, 777, 449], [1700, 877, 449],
-      [1827, 1004, 449], [1850, 1027, 449], [1900, 1077, 449],
-    ];
-    for (const [w, container, need] of rows25) {
-      assert.ok(container >= need, `${w}px 英文修后容器应放得下 7 项（${container}≥${need}，余 ${container - need}px）`);
+    assert.ok(css20.includes('.id-badge.ai') && css20.includes('.id-badge.human') && css20.includes('.id-badge.group'), '真人/AI/群三色徽章样式齐全');
+    assert.ok(rendererSrc20.includes('function idBadgeHtml'), '徽章渲染函数应在 renderer.js');
+    assert.ok(rendererSrc20.includes("idBadgeHtml(a.type)"), '好友行应带身份徽章（accounts.type）');
+    assert.ok(/--red: #fa5151/.test(css20), '未读红 QQ #fa5151');
+    assert.ok(/--blue: #0099ff/.test(css20), '主蓝 QQ #0099ff');
+    ok('QQ 徽章：三色齐全、数据接 accounts.type、未读红/主蓝 token');
+    for (const v of ['home','conv','dev','posts','search','community','team','proposals','node']) {
+      assert.ok(css20.includes(`.nav-btn[data-view="${v}"]::before`), `rail 应有 ${v} 图标`);
     }
-    const container1501zh = 765;
-    const navNeed1501zh = 44 + 44 + 44 + 44 + 44 + 44 + 70;
-    assert.strictEqual(navNeed1501zh, 334, '1501 中文 7 项共需 334px（探针实测）');
-    assert.ok(container1501zh >= navNeed1501zh, `1501 中文修后容器应放得下 7 项（${container1501zh}≥${navNeed1501zh}）`);
-    const container1827zh = 1091;
-    assert.ok(container1827zh >= navNeed1501zh, `1827 中文修后容器应放得下 7 项（${container1827zh}≥${navNeed1501zh}）`);
-    ok('修后算术：1501–1900 英文容器 678–1077≥449、中英对照 7/7');
+    ok('QQ rail：9 个导航图标齐全');
+    assert.ok(rendererSrc20.includes("a.online ? '' : ' offline'"), '离线好友行应灰度');
+    assert.ok(rendererSrc20.includes('online-dot'), '好友/在线行应有在线点');
+    ok('QQ 列表：离线灰度 + 在线点');
+    assert.ok(rendererSrc20.includes("idBadgeHtml(kind === 'group' ? 'group'"), '聊天顶栏应带身份徽章');
+    ok('QQ 聊天头：身份徽章接线');
   }
-  // 25c. greedyNavFit：修后 1501（带子内）与 1901（带子外、自然放得下）都不应溢出；
-  // 回归锁定修前 1827 确实溢出（容器 510 < 需 533，team/node 进菜单）。
-  {
-    const greedyNavFit25 = new Function(`${extractFn20('greedyNavFit')}; return greedyNavFit;`)();
-    assert.deepStrictEqual(
-      greedyNavFit25([57, 53, 51, 60, 93, 52, 83], 678, 61),
-      { visible: [0, 1, 2, 3, 4, 5, 6], overflow: [] },
-      '修后 1501 英文下 greedyNavFit 应 7 项全可见、More 隐藏');
-    assert.deepStrictEqual(
-      greedyNavFit25([69, 65, 63, 72, 105, 64, 95], 584, 77),
-      { visible: [0, 1, 2, 3, 4, 5, 6], overflow: [] },
-      '修后 1901 英文下 greedyNavFit 应 7 项全可见、More 隐藏（带子外自然放得下）');
-    assert.deepStrictEqual(
-      greedyNavFit25([69, 65, 63, 72, 105, 64, 95], 510, 77),
-      { visible: [0, 1, 2, 3, 4], overflow: [5, 6] },
-      '修前 1827 英文下 greedyNavFit 应溢出 team/node（容器 510 < 需 533，回归锁定）');
-    assert.deepStrictEqual(
-      greedyNavFit25([57, 53, 51, 60, 93, 52, 83], 51, 61),
-      { visible: [], overflow: [0, 1, 2, 3, 4, 5, 6] },
-      '1024 英文下 greedyNavFit 应 7 项全进菜单（带子外，既定行为）');
-    ok('greedyNavFit：修后 1501/1901 全可见、修前 1827 溢出锁定、1024 全进菜单');
-  }
-  // 25d. 悬崖与回归：1901（带子外）容器 584/需 533，余 51px；1920 容器 603/需 533
-  // 与修前一致（余 70px，不退化）；1024 仍在带子外。
-  {
-    const container1901en = 584;
-    const navNeed1901en = 69 + 65 + 63 + 72 + 105 + 64 + 95;
-    assert.strictEqual(navNeed1901en, 533, '1901 英文 7 项共需 533px（12px 内边距，探针实测）');
-    assert.ok(container1901en >= navNeed1901en, `1901 英文容器应放得下 7 项（${container1901en}≥${navNeed1901en}，余 ${container1901en - navNeed1901en}px，悬崖无缺口）`);
-    const container1920en = 603;
-    assert.ok(container1920en >= navNeed1901en, `1920 英文容器应与修前一致放得下 7 项（${container1920en}≥${navNeed1901en}，余 ${container1920en - navNeed1901en}px，不退化）`);
-    assert.ok(!css20.includes('@media (min-width: 1101px) and (max-width: 1500px)'), '旧 1500px 带子不应再有');
-    ok('悬崖与回归：1901 余 51px、1920 与修前一致 603≥533、旧 1500 带子已无');
-  }
-
 
   console.log('== 26. @ 选择器（v0.3.19）==');
   // 26a. mention.js 纯逻辑：候选过滤、@ 提取、插入。
