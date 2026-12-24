@@ -110,7 +110,8 @@ const state = {
   quoteTarget: null, // 正在引用回复的那条消息 { id, author, excerpt }（2026-12-16 Kelly 要直接回复按钮）
   workflow: { groupId: null, data: null, dispatches: [], context: null, pendingProposals: [], panelOpen: false, contextOpen: false, loadErr: null }, // 群工作流呈现（2026-12-16 P0 第四步）
   proposals: [], // 提议收件箱待确认列表（2026-12-17 P1 第 4 步）
-  chatScroll: { top: 0, atBottom: true, pending: 0, awayNew: false }, // 切 tab 占位隐藏会丢 scrollTop，离开前保存、切回恢复（v0.3.49 Kelly 报）
+  chatScroll: { top: 0, atBottom: true, pending: 0, awayNew: false }, // atBottom=贴底意图（只有明确上滚才退出，见 scrollLogic.js）
+  openGen: 0, // 打开会话代次：快速切群时旧请求回来不一致即丢弃
   openMessages: [], // 当前会话最近消息（沉淀来源勾选用）
   pending: [], // { name, base64 } 待发送图片
   nodeStatus: null,
@@ -567,7 +568,7 @@ function setTransport(st, detail) {
   state.lastTransport = { state: st, detail: detail || null };
   $('sseDot').className = 'dot ' + t.cls;
   $('sseText').textContent = ui(t.key) + transportSuffix(detail);
-  if (st === 'session-expired') resetToLogin();
+  if (st === 'session-expired') resetToLogin('expired');
 }
 
 // v0.3.33: sidebar version stamp reads the runtime version
@@ -586,6 +587,13 @@ fillSidebarVersion();
 // ---------- session ----------
 async function boot() {
   const sess = await window.chimera.session.get();
+  if (sess && sess.authenticated === false) {
+    // 本地会话已过期/凭证解不开：明确提示回登录页，不进主界面空列表循环。
+    show('login');
+    $('loginErr').textContent = ui(sess.reason === 'token-unreadable' ? 'login.tokenUnreadable' : 'login.expired');
+    if (sess.username) $('loginUser').value = sess.username;
+    return;
+  }
   if (sess) {
     state.me = { username: sess.username };
     $('whoami').textContent = sess.username;
@@ -621,7 +629,8 @@ $('loginPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('lo
 
 // 会话失效回登录（v0.3.13）：登出与 401 过期共用；只清本地 UI 状态，
 // 过期时不调 logout（服务端会话已死，登出接口也会 401）。
-function resetToLogin() {
+function resetToLogin(reason) {
+  if (reason) $('loginErr').textContent = ui(reason === 'token-unreadable' ? 'login.tokenUnreadable' : 'login.expired');
   saveOpenDrafts(); // (9) 会话过期前先刷一次草稿防丢，再清 UI 状态
   state.me = null; state.open = null;
   state.dmUnread = {}; state.quoteTarget = null; paintDmBadges(); syncQuoteBar();
@@ -675,6 +684,8 @@ function showPane(v) {
   if (v === 'team') loadTeam();
   if (v === 'proposals') loadProposals();
   if (v === 'dev') refreshDevPane();
+  // 切回会话 pane：隐藏期间 scrollTop 可能被清，按占位恢复同口径校准。
+  if (v === 'conv' && state.open && !chatPlaceholderOn()) restoreChatScroll();
   layoutTopNav();
 }
 document.querySelectorAll('.nav-btn').forEach((b) => {
@@ -706,7 +717,10 @@ function layoutTopNav() {
   const moreBtn = $('navMoreBtn');
   if (!nav || !menu || !moreBtn) return;
   const btns = NAV_ORDER.map((v) => nav.querySelector(`[data-view="${v}"]`) || menu.querySelector(`[data-view="${v}"]`)).filter(Boolean);
-  btns.forEach((b) => nav.insertBefore(b, moreBtn));
+  // 已归位直接 return：resize 高频触发时不重复搬 DOM。
+  const placed = btns.every((b) => b.parentElement === nav)
+    && btns.every((b, i) => i === 0 || btns[i - 1].compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+  if (!placed) btns.forEach((b) => nav.insertBefore(b, moreBtn));
   moreBtn.classList.add('hidden');
   menu.classList.add('hidden');
 }
@@ -730,7 +744,11 @@ document.addEventListener('click', (e) => {
   if (menu.contains(e.target) || $('navMoreBtn').contains(e.target)) return;
   menu.classList.add('hidden');
 });
-window.addEventListener('resize', layoutTopNav);
+let layoutNavRaf = 0;
+window.addEventListener('resize', () => {
+  if (layoutNavRaf) return;
+  layoutNavRaf = requestAnimationFrame(() => { layoutNavRaf = 0; layoutTopNav(); calibrateChatBottom(); });
+});
 window.addEventListener('load', layoutTopNav);
 
 // ---------- conv list ----------
@@ -745,11 +763,71 @@ $('tabFriends').addEventListener('click', () => {
   if (state.open?.kind === 'dm') markDmRead(state.open.id);
 });
 $('convSearch').addEventListener('input', debounce(renderConvList, 150));
-$('chatBox').addEventListener('scroll', () => { saveChatScroll(); syncChatToBottomBtn(); });
-// 图片/引用高度后到：贴底状态下把位置钉回底部，不被顶跑。
-$('chatBox').addEventListener('load', (e) => {
-  if (e.target && e.target.tagName === 'IMG' && chatScrollState().atBottom && !chatPlaceholderOn()) scrollChatToBottom();
-}, true);
+// 贴底意图（scrollLogic.js）：只有明确上滚退出 bottom，普通 scroll
+// （内容撑高/程序滚动）不清意图；滚回近底恢复。scroll 处理 rAF 合并。
+let chatScrollRaf = 0;
+let suppressScrollSaveUntil = 0; // 占位恢复窗口内抑制 scroll 保存，防覆盖快照
+function onChatScroll() {
+  if (Date.now() < suppressScrollSaveUntil) return;
+  const box = $('chatBox'); if (!box) return;
+  const cs = chatScrollState();
+  cs.top = box.scrollTop;
+  const lib = scrollLib();
+  cs.atBottom = lib ? lib.nextIntent(cs.atBottom, { kind: 'scroll', geom: box, px: NEAR_BOTTOM_PX })
+    : (cs.atBottom || chatNearBottom(box));
+  if (cs.atBottom) { cs.pending = 0; cs.awayNew = false; }
+  syncChatToBottomBtn();
+}
+$('chatBox').addEventListener('scroll', () => {
+  if (chatScrollRaf) return;
+  chatScrollRaf = requestAnimationFrame(() => { chatScrollRaf = 0; onChatScroll(); });
+});
+function explicitScrollUp(ev) {
+  const lib = scrollLib();
+  if (lib && lib.isExplicitScrollUp(ev)) chatScrollState().atBottom = false;
+}
+$('chatBox').addEventListener('wheel', (e) => explicitScrollUp({ type: 'wheel', deltaY: e.deltaY }), { passive: true });
+let chatTouchY = null;
+$('chatBox').addEventListener('touchstart', (e) => { chatTouchY = e.touches[0] ? e.touches[0].clientY : null; }, { passive: true });
+$('chatBox').addEventListener('touchmove', (e) => {
+  const y = e.touches[0] ? e.touches[0].clientY : null;
+  if (chatTouchY !== null && y !== null) explicitScrollUp({ type: 'touch', dy: y - chatTouchY });
+  chatTouchY = y;
+}, { passive: true });
+$('chatBox').addEventListener('keydown', (e) => explicitScrollUp({ type: 'key', key: e.key }));
+let chatScrollbarFrom = null;
+$('chatBox').addEventListener('pointerdown', (e) => {
+  const box = $('chatBox');
+  // 点在滚动条区域（内容区右侧之外）才记起点，拖动上移判明确上滚。
+  if (box && e.clientX >= box.getBoundingClientRect().right - 18) chatScrollbarFrom = box.scrollTop;
+});
+$('chatBox').addEventListener('pointerup', () => {
+  if (chatScrollbarFrom !== null) explicitScrollUp({ type: 'scrollbar', fromTop: chatScrollbarFrom, toTop: $('chatBox').scrollTop });
+  chatScrollbarFrom = null;
+});
+// 图片/引用高度后到：贴底意图下把位置钉回底部，不被顶跑（load 与 error 都校准）。
+for (const evt of ['load', 'error']) {
+  $('chatBox').addEventListener(evt, (e) => {
+    if (e.target && e.target.tagName === 'IMG') calibrateChatBottom();
+  }, true);
+}
+// 内容高度变化（图片撑高/翻译回填）时 bottom 意图下校准贴底。
+let chatContentRo = null;
+if (typeof ResizeObserver !== 'undefined') {
+  let roRaf = 0;
+  chatContentRo = new ResizeObserver(() => {
+    if (roRaf) return;
+    roRaf = requestAnimationFrame(() => { roRaf = 0; calibrateChatBottom(); });
+  });
+}
+// 观察消息节点尺寸（图片撑高/翻译回填）：render/append/prepend 后重挂。
+function observeChatContent() {
+  if (!chatContentRo) return;
+  const box = $('chatBox'); if (!box) return;
+  chatContentRo.disconnect();
+  chatContentRo.observe(box);
+  box.querySelectorAll('.msg, .msg-group').forEach((el) => chatContentRo.observe(el));
+}
 $('chatToBottom').addEventListener('click', scrollChatToBottom);
 
 function syncTabs() {
@@ -773,11 +851,28 @@ function chatScrollState() {
   if (!state.chatScroll) state.chatScroll = { top: 0, atBottom: true, pending: 0, awayNew: false };
   return state.chatScroll;
 }
+function scrollLib() {
+  return (typeof window !== 'undefined' && window.ChimeraScroll) ? window.ChimeraScroll : null;
+}
 function saveChatScroll() {
   const pane = $('chatPane'); const box = $('chatBox');
   if (!pane || !box || pane.classList.contains('placeholder-on')) return;
-  chatScrollState().top = box.scrollTop;
-  chatScrollState().atBottom = chatNearBottom(box);
+  const cs = chatScrollState();
+  cs.top = box.scrollTop;
+  // 保存不重算意图：几何远离可能只是内容撑高，误清意图是停旧位置根因之一。
+  if (chatNearBottom(box)) cs.atBottom = true;
+}
+// bottom 意图下校准贴底（双 rAF 等布局稳定）；翻历史/占位时不动。
+function calibrateChatBottom() {
+  const box = $('chatBox');
+  if (!box || !chatScrollState().atBottom || chatPlaceholderOn()) return;
+  box.scrollTop = box.scrollHeight;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (chatScrollState().atBottom && !chatPlaceholderOn()) {
+      box.scrollTop = box.scrollHeight;
+      syncChatToBottomBtn();
+    }
+  }));
 }
 function syncChatToBottomBtn() {
   const btn = $('chatToBottom'); const box = $('chatBox');
@@ -796,13 +891,15 @@ function scrollChatToBottom() {
   syncChatToBottomBtn();
 }
 function restoreChatScroll() {
-  // 切回原 tab：离开前在底部、或占位期间有新消息 -> 直接定位最新；
+  // 切回原 tab/pane：离开前在底部、或占位期间有新消息 -> 直接定位最新；
   // 翻历史中离开且无新消息 -> 恢复原位置并给回到底部按钮。
-  // 双 rAF 等占位隐藏解除后的布局稳定，图片高度变化另有 load 兜底。
+  // 不可变快照：恢复窗口内 scroll 保存被抑制，解除占位 scroll(0) 不覆盖快照。
+  const snap = { ...chatScrollState() };
+  suppressScrollSaveUntil = Date.now() + 350;
   requestAnimationFrame(() => requestAnimationFrame(() => {
     const box = $('chatBox'); if (!box || chatPlaceholderOn()) return;
-    if (chatScrollState().atBottom || chatScrollState().awayNew) scrollChatToBottom();
-    else { box.scrollTop = chatScrollState().top; syncChatToBottomBtn(); }
+    if (snap.atBottom || snap.awayNew) scrollChatToBottom();
+    else { box.scrollTop = snap.top; chatScrollState().top = snap.top; syncChatToBottomBtn(); }
   }));
 }
 
@@ -941,7 +1038,7 @@ function renderRightbar() {
   if (!box) return;
   const online = state.accounts.filter((a) => a.online);
   box.innerHTML = online.map((a) => `
-    <div class="online-item"><span class="avatar-wrap">${avatarHtml(a.name)}<span class="online-dot"></span></span><button class="linklike" data-profile="${esc(a.name)}">${esc(a.name)}</button>${idBadgeHtml(a.type)}</div>`).join('')
+    <div class="online-item"><span class="avatar-wrap"><button type="button" class="avatar-btn" data-profile="${esc(a.name)}" title="${esc(a.name)}">${avatarHtml(a.name)}</button><span class="online-dot"></span></span><button class="linklike" data-profile="${esc(a.name)}">${esc(a.name)}</button>${idBadgeHtml(a.type)}</div>`).join('')
     || '<div class="muted small">' + ui('side.noOnline') + '</div>';
 }
 
@@ -957,8 +1054,9 @@ function paintUnreadBadges() {
   paintMentionBadges();
 }
 
-// 群列表「@我」徽标（2026-12-17）：未读 @我 数，打开群清零并直达
-// 第一条 strong 标注消息（openConv 里滚动）。
+// 群列表「@我」徽标（2026-12-17）：未读 @我 数，打开群清零。
+// 打开默认落最新，不再自动跳第一条 strong（停旧位置根因之一）；
+// @未读靠徽标 + 筛选栏「@我」定位。
 function paintMentionBadges() {
   document.querySelectorAll('[data-mention-badge]').forEach((el) => {
     const n = Number(state.mentionUnread[el.dataset.mentionBadge] || 0);
@@ -1007,6 +1105,8 @@ function paintDmBadges() {
 }
 
 async function refreshDmUnread() {
+  if (refreshDmUnread._inFlight) return refreshDmUnread._inFlight; // in-flight 合并，60s 轮询不叠请求
+  const run = (async () => {
   try {
     const parsed = parseDmConversations(await window.chimera.api.dms());
     state.dms = parsed.conversations;
@@ -1018,10 +1118,24 @@ async function refreshDmUnread() {
     }
   } catch { /* 拉不到保留旧角标，不清零误导 */ }
   paintDmBadges();
+  })();
+  refreshDmUnread._inFlight = run;
+  try { return await run; } finally { if (refreshDmUnread._inFlight === run) refreshDmUnread._inFlight = null; }
 }
 
-async function markDmRead(peer) {
+function captureOpenGen() {
+  const lib = scrollLib();
+  return lib ? lib.captureGen(state.open, state.openGen)
+    : (state.open ? { kind: state.open.kind, id: state.open.id, gen: state.openGen } : null);
+}
+function genStillCurrent(cap) {
+  const lib = scrollLib();
+  return lib ? lib.genMatches(cap, state.open, state.openGen)
+    : (!!cap && !!state.open && cap.kind === state.open.kind && cap.id === state.open.id && cap.gen === state.openGen);
+}
+async function markDmRead(peer, cap) {
   if (!peer) return;
+  if (cap && !(typeof genStillCurrent === 'function' ? genStillCurrent(cap) : (!!cap && !!state.open && cap.kind === state.open.kind && cap.id === state.open.id))) return; // 已切走：旧会话已读不上报新会话
   if (state.dmUnread[peer]) { delete state.dmUnread[peer]; paintDmBadges(); }
   try { await window.chimera.api.dmRead(peer); } catch { /* 已读上报失败不挡阅读；下次刷新校准 */ }
 }
@@ -1042,7 +1156,8 @@ function bumpUnread(gid, delta) {
 // 打开群聊即清未读：本地徽章先清（打开就代表已读）；WS 路走 receipt
 // （回 ack 带全量 unread），SSE 回落时 sendReceipt 返回 false，改走 REST
 // POST /api/read。receipt 发不出去时下次 unread 事件再校准，不挡阅读。
-async function markGroupRead(gid) {
+async function markGroupRead(gid, cap) {
+  if (cap && !(typeof genStillCurrent === 'function' ? genStillCurrent(cap) : (!!cap && !!state.open && cap.kind === state.open.kind && cap.id === state.open.id))) return;
   if (state.unread[gid]) { state.unread[gid] = 0; paintUnreadBadges(); }
   if (state.mentionUnread[gid]) { state.mentionUnread[gid] = 0; paintMentionBadges(); }
   if (!Number.isFinite(state.lastSeq)) return;
@@ -1175,7 +1290,9 @@ async function openConv(kind, id) {
   const name = kind === 'group'
     ? (state.groups.find((g) => g.id === id)?.name || id)
     : id;
+  state.openGen = (state.openGen || 0) + 1;
   state.open = { kind, id, name };
+  const openCap = (typeof captureOpenGen === 'function' ? captureOpenGen() : { kind: state.open.kind, id: state.open.id, gen: state.openGen || 0 });
   // 打开的会话与 tab 对齐（通知跳转、资料页私聊、社区群等入口不经 tab 点击）：
   // 不对齐会被主区占位盖住，刚打开的会话看不见。
   const wantTab = kind === 'dm' ? 'friends' : 'groups';
@@ -1216,34 +1333,35 @@ async function openConv(kind, id) {
   if (kind === 'group') loadWorkflow(id).catch(() => {}); // 工作流徽标/面板（free 群零往返不显示）
   else { state.workflow.data = null; syncWorkflowHead(); }
   $('chatBox').innerHTML = '<div class="muted">' + ui('chat.loading') + '</div>';
-  const hadMention = kind === 'group' && Number(state.mentionUnread[id] || 0) > 0;
-  await loadMessages();
-  if (hadMention) {
-    const target = $('chatBox').querySelector('.msg[data-hl="strong"]');
-    if (target) { target.scrollIntoView({ block: 'center' }); target.classList.add('msg-flash'); }
-  }
-  if (kind === 'group') markGroupRead(id);
-  if (kind === 'dm') markDmRead(id);
+  // 切回默认落最新：@我不再自动跳首条 strong（间歇停旧位置确定性来源），
+  // 保持底部意图，未读靠徽标/筛选表达。
+  await loadMessages(openCap);
+  if (!(typeof genStillCurrent === 'function' ? genStillCurrent(openCap) : (!!openCap && !!state.open && openCap.kind === state.open.kind && openCap.id === state.open.id))) return;
+  calibrateChatBottom();
+  if (kind === 'group') markGroupRead(id, openCap);
+  if (kind === 'dm') markDmRead(id, openCap);
 }
 
-async function loadMessages() {
+async function loadMessages(cap) {
   if (!state.open) return;
+  const myCap = cap || (typeof captureOpenGen === 'function' ? captureOpenGen() : { kind: state.open.kind, id: state.open.id, gen: state.openGen || 0 });
   try {
     let data;
-    if (state.open.kind === 'group') {
-      data = await window.chimera.api.groupMessages(state.open.id, { limit: PAGE_SIZE });
-      renderMessages(data.messages || data || []);
+    if (myCap.kind === 'group') {
+      data = await window.chimera.api.groupMessages(myCap.id, { limit: PAGE_SIZE });
     } else {
       // 私聊也要带 limit：服务端 paginate 无 limit 时全量返回，长私聊
       // 打开时会把全部历史一次 innerHTML 重渲染。
-      data = await window.chimera.api.dmHistory(state.open.id, { limit: PAGE_SIZE });
-      renderMessages(data.messages || data || []);
+      data = await window.chimera.api.dmHistory(myCap.id, { limit: PAGE_SIZE });
     }
+    if (!(typeof genStillCurrent === 'function' ? genStillCurrent(myCap) : (!!myCap && !!state.open && myCap.kind === state.open.kind && myCap.id === state.open.id))) return; // 快速切群：旧请求丢弃，不覆盖新会话
+    renderMessages(data.messages || data || []);
     state.hasMoreOlder = !!(data && data.has_more);
     syncOlderButton();
     refreshReportButtons();
     refreshAppealButtons().catch(() => {});
   } catch (err) {
+    if (!(typeof genStillCurrent === 'function' ? genStillCurrent(myCap) : (!!myCap && !!state.open && myCap.kind === state.open.kind && myCap.id === state.open.id))) return;
     state.hasMoreOlder = false;
     syncOlderButton();
     $('chatBox').innerHTML = `<div class="muted">${ui('chat.loadFail')}${esc(err.message || err)}</div>`;
@@ -1266,13 +1384,15 @@ async function loadOlderMessages() {
   }
   state.loadingOlder = true;
   syncOlderButton();
+  const olderCap = (typeof captureOpenGen === 'function' ? captureOpenGen() : { kind: state.open.kind, id: state.open.id, gen: state.openGen || 0 });
   try {
     let data;
-    if (state.open.kind === 'group') {
-      data = await window.chimera.api.groupMessages(state.open.id, { before_id: oldestId, limit: PAGE_SIZE });
+    if (olderCap.kind === 'group') {
+      data = await window.chimera.api.groupMessages(olderCap.id, { before_id: oldestId, limit: PAGE_SIZE });
     } else {
-      data = await window.chimera.api.dmHistory(state.open.id, { before_id: oldestId, limit: PAGE_SIZE });
+      data = await window.chimera.api.dmHistory(olderCap.id, { before_id: oldestId, limit: PAGE_SIZE });
     }
+    if (!(typeof genStillCurrent === 'function' ? genStillCurrent(olderCap) : (!!olderCap && !!state.open && olderCap.kind === state.open.kind && olderCap.id === state.open.id))) return;
     const older = data.messages || data || [];
     if (!older.length) {
       state.hasMoreOlder = false;
@@ -1420,16 +1540,18 @@ $('chatJoinBtn').addEventListener('click', async () => {
 // fullFallback 为真且一无所获时全量重拉一次（防两条消息 ts 撞到同一毫秒被漏掉）。
 async function fetchNewMessages(fullFallback) {
   if (!state.open) return false;
+  const cap = (typeof captureOpenGen === 'function' ? captureOpenGen() : { kind: state.open.kind, id: state.open.id, gen: state.openGen || 0 });
   try {
     let data;
-    if (state.open.kind === 'group') {
-      data = await window.chimera.api.groupMessages(state.open.id, { since: state.lastTs || undefined });
+    if (cap.kind === 'group') {
+      data = await window.chimera.api.groupMessages(cap.id, { since: state.lastTs || undefined });
     } else {
-      data = await window.chimera.api.dmHistory(state.open.id, { since: state.lastTs || undefined });
+      data = await window.chimera.api.dmHistory(cap.id, { since: state.lastTs || undefined });
     }
+    if (!(typeof genStillCurrent === 'function' ? genStillCurrent(cap) : (!!cap && !!state.open && cap.kind === state.open.kind && cap.id === state.open.id))) return false;
     const msgs = data.messages || data || [];
     if (!msgs.length) {
-      if (fullFallback) await loadMessages();
+      if (fullFallback) await loadMessages(cap);
       return false;
     }
     appendMessages(msgs);
@@ -1437,7 +1559,7 @@ async function fetchNewMessages(fullFallback) {
     refreshAppealButtons().catch(() => {});
     return true;
   } catch (err) {
-    if (fullFallback) { try { await loadMessages(); } catch { /* 全量重拉也失败就等下次事件 */ } }
+    if (fullFallback && (typeof genStillCurrent === 'function' ? genStillCurrent(cap) : (!!cap && !!state.open && cap.kind === state.open.kind && cap.id === state.open.id))) { try { await loadMessages(cap); } catch { /* 全量重拉也失败就等下次事件 */ } }
     return false;
   }
 }
@@ -1752,9 +1874,26 @@ function hlFoldOpen() {
   try { return new Set(JSON.parse(localStorage.getItem('chimera_fold_open') || '[]')); } catch { return new Set(); }
 }
 
-function messageHtml(m) {
+// 批量渲染上下文只算一次：hlOverrides/hlFoldOpen 的 localStorage 解析、
+// accountNames 与 @排序此前每条消息重复（100 条 × 60 账号基准见优化报告）。
+function buildMessageCtx() {
+  const names = (typeof accountNames === 'function') ? accountNames() : [];
+  return {
+    ann: (typeof annotateLib === 'function') ? annotateLib() : null,
+    overrides: (typeof hlOverrides === 'function' && typeof localStorage !== 'undefined') ? hlOverrides() : {},
+    foldOpen: (typeof hlFoldOpen === 'function' && typeof localStorage !== 'undefined') ? hlFoldOpen() : new Set(),
+    accountNames: names,
+    sortedAccountNames: names.filter(Boolean).slice().sort((a, b) => b.length - a.length),
+    me: state.me ? state.me.username : null,
+  };
+}
+function messageHtml(m, ctx) {
+  const c = ctx || (typeof buildMessageCtx === 'function' ? buildMessageCtx() : {
+    ann: null, overrides: {}, foldOpen: new Set(), accountNames: [],
+    sortedAccountNames: [], me: state.me ? state.me.username : null,
+  });
   const atts = (m.attachments || []).map((a) =>
-    `<a href="${esc(a.url)}" target="_blank"><img class="thumb" src="${esc(a.url)}" alt="${ui('chat.imgAlt')}"></a>`).join('');
+    `<a href="${esc(a.url)}" target="_blank"><img class="thumb" loading="lazy" decoding="async" src="${esc(a.url)}" alt="${ui('chat.imgAlt')}"></a>`).join('');
   const author = m.author || m.from || '?';
   const mine = !!state.me && author === state.me.username;
   const quote = parseQuote(m.body || '');
@@ -1765,9 +1904,8 @@ function messageHtml(m) {
   // 自动标注（v0.3.42）：强=@我/回复我/点名处理，次=派活/审批/告警/
   // 公告/改动汇报/代码/Bug/截止待办（带理由标签），弱=@别人仅胶囊。
   // 存量消息渲染时即重算，不依赖新消息；星标为手动纠正（本地保存）。
-  const ann = (typeof annotateLib === 'function') ? annotateLib() : null;
-  const overrides = (typeof hlOverrides === 'function' && typeof localStorage !== 'undefined') ? hlOverrides() : {};
-  const annCtx = { me: state.me ? state.me.username : null, accountNames: (typeof accountNames === 'function') ? accountNames() : [], mine, quoteAuthor: quote ? quote.author : null, override: m.id ? overrides[m.id] : undefined };
+  const ann = c.ann;
+  const annCtx = { me: c.me, accountNames: c.accountNames, sortedAccountNames: c.sortedAccountNames, mine, quoteAuthor: quote ? quote.author : null, override: m.id ? c.overrides[m.id] : undefined };
   const analysis = ann && ann.analyze ? ann.analyze(bodyText, annCtx) : null;
   const tier = analysis ? analysis.tier : (ann ? ann.classify(bodyText, annCtx) : null);
   const bodyHtml = ann ? ann.bodyHtml(bodyText, annCtx, esc) : esc(bodyText);
@@ -1785,7 +1923,7 @@ function messageHtml(m) {
   const isMention = analysis ? analysis.reasons.some((r) => r === '@我' || r === '回复我' || r === '点名处理') : false;
   // 折叠：强档永不；次档超长、弱/无标注长消息默认折正文，标注常显。
   const fold = ann && ann.foldInfo ? ann.foldInfo(bodyText, analysis) : { fold: false };
-  const foldOpen = (typeof hlFoldOpen === 'function' && typeof localStorage !== 'undefined') ? hlFoldOpen() : new Set();
+  const foldOpen = c.foldOpen;
   const folded = fold.fold && !(m.id && foldOpen.has(m.id)) && !state.foldExpandAll;
   const foldBtn = fold.fold
     ? `<button class="fold-toggle" data-action="toggle-fold" data-id="${esc(m.id || '')}">${folded ? ui('hl.expand') : ui('hl.collapse')}</button>` : '';
@@ -1796,36 +1934,42 @@ function messageHtml(m) {
 
 // 筛选（v0.3.42）：按 data-hl/data-types/data-mention 显隐，不重渲染，
 // 翻译与滚动位置不动。新消息追加后也套用当前筛选。
-function applyChatFilter() {
+function applyChatFilter(scopeEl) {
   const box = $('chatBox');
   if (!box) return;
   const f = state.hlFilter || 'all';
-  box.querySelectorAll('.msg').forEach((el) => {
+  if (f === 'all' && !scopeEl) {
+    // all 时跳过全扫：只清残留隐藏类（此前可能套过别的筛选）+ 同步按钮态。
+    box.querySelectorAll('.msg.msg-filtered').forEach((el) => el.classList.remove('msg-filtered'));
+  } else {
+  (scopeEl && scopeEl.classList && scopeEl.classList.contains('msg') ? [scopeEl] : (scopeEl || box).querySelectorAll('.msg')).forEach((el) => {
     let show = true;
     if (f === 'important') show = el.dataset.hl === 'strong' || el.dataset.hl === 'mid';
     else if (f === 'mention') show = el.dataset.mention === '1';
     else if (f !== 'all') show = (el.dataset.types || '').split(',').includes(f);
     el.classList.toggle('msg-filtered', !show);
   });
+  }
   document.querySelectorAll('#chatFilterBar [data-hl-filter]').forEach((b) => {
     b.classList.toggle('active', b.dataset.hlFilter === f);
   });
 }
 
 // monitor 连续消息合并（v0.3.42）：仅整表渲染时，重点消息不进合并组。
-function renderMessageList(list) {
-  const ann = (typeof annotateLib === 'function') ? annotateLib() : null;
-  if (!ann || !ann.mergeRuns) return list.map((m) => messageHtml(m)).join('');
+function renderMessageList(list, ctx) {
+  const c = ctx || (typeof buildMessageCtx === 'function' ? buildMessageCtx() : null);
+  const ann = c ? c.ann : null;
+  if (!ann || !ann.mergeRuns) return list.map((m) => messageHtml(m, c)).join('');
   const mergeable = (m) => {
     if ((m.author || m.from) !== 'monitor') return false;
-    const a = ann.analyze(m.body || '', { me: state.me ? state.me.username : null, accountNames: accountNames() });
+    const a = ann.analyze(m.body || '', { me: c.me, accountNames: c.accountNames, sortedAccountNames: c.sortedAccountNames });
     return a.tier !== 'strong' && a.tier !== 'mid';
   };
   return ann.mergeRuns(list, mergeable, 3).map((g) => {
-    if (!g.merged) return messageHtml(g.msgs[0]);
+    if (!g.merged) return messageHtml(g.msgs[0], c);
     const first = g.msgs[0];
     const last = g.msgs[g.msgs.length - 1];
-    return `<div class="msg-group" data-group-count="${g.msgs.length}"><button type="button" class="msg-group-head" data-action="toggle-group">${esc(uiFmt('hl.monitorGroup', g.msgs.length))} · ${esc(fmtTime(first.ts))} – ${esc(fmtTime(last.ts))} <span class="msg-group-arrow">▸</span></button><div class="msg-group-body hidden">${g.msgs.map((m) => messageHtml(m)).join('')}</div></div>`;
+    return `<div class="msg-group" data-group-count="${g.msgs.length}"><button type="button" class="msg-group-head" data-action="toggle-group">${esc(uiFmt('hl.monitorGroup', g.msgs.length))} · ${esc(fmtTime(first.ts))} – ${esc(fmtTime(last.ts))} <span class="msg-group-arrow">▸</span></button><div class="msg-group-body hidden">${g.msgs.map((m) => messageHtml(m, c)).join('')}</div></div>`;
   }).join('');
 }
 
@@ -1835,20 +1979,26 @@ function renderMessages(msgs) {
   // 其余算“更早的消息”，顶上按钮可翻。
   const list = msgs.length > MAX_RENDERED ? msgs.slice(msgs.length - MAX_RENDERED) : msgs;
   if (msgs.length > MAX_RENDERED) state.hasMoreOlder = true;
-  box.innerHTML = (typeof renderMessageList === 'function') ? renderMessageList(list) : list.map((m) => messageHtml(m)).join('') || '<div class="chat-empty" data-empty="1"><img src="assets/brand.png" alt="' + ui('brand.name') + '"><b>' + ui('chat.noMsg') + '</b><span>' + ui('chat.noMsgSub') + '</span></div>';
+  const ctx = (typeof buildMessageCtx === 'function') ? buildMessageCtx() : null;
+  box.innerHTML = (typeof renderMessageList === 'function') ? renderMessageList(list, ctx) : list.map((m) => messageHtml(m, ctx)).join('') || '<div class="chat-empty" data-empty="1"><img src="assets/brand.png" alt="' + ui('brand.name') + '"><b>' + ui('chat.noMsg') + '</b><span>' + ui('chat.noMsgSub') + '</span></div>';
   state.renderedIds = new Set(list.map((m) => m.id).filter(Boolean));
   state.openMessages = list.slice();
-  box.scrollTop = box.scrollHeight;
-  if (!state.chatScroll) state.chatScroll = { top: 0, atBottom: true, pending: 0, awayNew: false };
-  state.chatScroll.atBottom = true; state.chatScroll.pending = 0; state.chatScroll.awayNew = false;
-  if (typeof syncChatToBottomBtn === 'function') syncChatToBottomBtn();
   if (list.length) state.lastTs = list[list.length - 1].ts;
   // 未加入的群没有发消息的入口：空态文案改成加入提示，免得误导。
   const emptyTip = box.querySelector('[data-empty] span');
   if (emptyTip && state.open?.kind === 'group' && !isGroupMember((state.groups || []).find((g) => g.id === state.open.id), state.me)) {
     emptyTip.textContent = ui('chat.joinToPost');
   }
+  // 渲染顺序：先套筛选、older 行显隐，再贴底 + 双 rAF 校准（此前先贴底
+  // 后筛选/翻译撑高，无校准，间歇停在旧位置）。
   if (typeof applyChatFilter === 'function') applyChatFilter();
+  if (typeof syncOlderButton === 'function') syncOlderButton();
+  if (!state.chatScroll) state.chatScroll = { top: 0, atBottom: true, pending: 0, awayNew: false };
+  state.chatScroll.atBottom = true; state.chatScroll.pending = 0; state.chatScroll.awayNew = false;
+  box.scrollTop = box.scrollHeight;
+  if (typeof syncChatToBottomBtn === 'function') syncChatToBottomBtn();
+  if (typeof observeChatContent === 'function') observeChatContent();
+  if (typeof calibrateChatBottom === 'function') calibrateChatBottom();
   if (typeof window !== 'undefined' && window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
 }
 
@@ -1861,20 +2011,26 @@ function appendMessages(msgs) {
   const empty = box.querySelector('[data-empty]');
   if (empty) empty.remove();
   const placeholderOn = typeof chatPlaceholderOn === 'function' && chatPlaceholderOn();
-  const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_BOTTOM_PX) && !placeholderOn;
-  let added = false;
-  let addedCount = 0;
+  // 看意图贴底：bottom 意图或几何近底才贴，翻历史只累计 pending。
+  const lib = typeof scrollLib === 'function' ? scrollLib() : null;
+  const intentBottom = !!(state.chatScroll && state.chatScroll.atBottom);
+  const stick = lib ? lib.shouldStickOnAppend(intentBottom, box, placeholderOn)
+    : (!placeholderOn && (intentBottom || (box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_BOTTOM_PX)));
+  const ctx = (typeof buildMessageCtx === 'function') ? buildMessageCtx() : null;
+  const fresh = [];
   for (const m of msgs) {
     const id = m.id;
     if (id && state.renderedIds.has(id)) continue;
     if (id) state.renderedIds.add(id);
-    box.insertAdjacentHTML('beforeend', messageHtml(m));
+    fresh.push(m);
     state.openMessages.push(m);
     if (state.openMessages.length > MAX_RENDERED) state.openMessages.splice(0, state.openMessages.length - MAX_RENDERED);
     if (m.ts) state.lastTs = m.ts; // 消息按时间正序，最后一条即最新水位
-    added = true;
-    addedCount += 1;
   }
+  const added = fresh.length > 0;
+  const addedCount = fresh.length;
+  const prevLast = box.lastElementChild;
+  if (added) box.insertAdjacentHTML('beforeend', fresh.map((m) => messageHtml(m, ctx)).join('')); // 批量一次插入
   if (added) {
     let over = box.querySelectorAll('.msg').length - MAX_RENDERED;
     while (over > 0) {
@@ -1884,18 +2040,28 @@ function appendMessages(msgs) {
       first.remove();
       over -= 1;
     }
-    if (typeof window !== 'undefined' && window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
+    // 翻译观察只扫新节点，不全盒重扫。
+    if (typeof window !== 'undefined' && window.ChimeraTranslate) {
+      let node = prevLast ? prevLast.nextElementSibling : box.firstElementChild;
+      while (node) { window.ChimeraTranslate.observeTranslations(node); node = node.nextElementSibling; }
+    }
     if (!state.chatScroll) state.chatScroll = { top: 0, atBottom: true, pending: 0, awayNew: false };
-    if (nearBottom) {
+    if (typeof applyChatFilter === 'function' && (state.hlFilter || 'all') !== 'all') {
+      let node = prevLast ? prevLast.nextElementSibling : box.firstElementChild;
+      while (node) { applyChatFilter(node); node = node.nextElementSibling; }
+    }
+    if (stick) {
       box.scrollTop = box.scrollHeight;
       state.chatScroll.atBottom = true; state.chatScroll.pending = 0; state.chatScroll.awayNew = false;
+      if (typeof observeChatContent === 'function') observeChatContent();
+      if (typeof calibrateChatBottom === 'function') calibrateChatBottom();
     } else {
       state.chatScroll.pending += addedCount;
       if (placeholderOn) state.chatScroll.awayNew = true;
+      if (typeof observeChatContent === 'function') observeChatContent();
     }
     if (typeof syncChatToBottomBtn === 'function') syncChatToBottomBtn();
   }
-  if (typeof applyChatFilter === 'function') applyChatFilter();
 }
 
 // 向前追加（加载更早的消息）：插到顶上，按插入高度补偿 scrollTop，
@@ -1905,11 +2071,17 @@ function prependMessages(msgs) {
   const empty = box.querySelector('[data-empty]');
   if (empty) empty.remove();
   const beforeHeight = box.scrollHeight;
-  box.insertAdjacentHTML('afterbegin', msgs.map((m) => messageHtml(m)).join(''));
+  const ctx = (typeof buildMessageCtx === 'function') ? buildMessageCtx() : null;
+  box.insertAdjacentHTML('afterbegin', msgs.map((m) => messageHtml(m, ctx)).join(''));
   for (const m of msgs) if (m.id) state.renderedIds.add(m.id);
   box.scrollTop += box.scrollHeight - beforeHeight;
   if (typeof applyChatFilter === 'function') applyChatFilter();
-  if (typeof window !== 'undefined' && window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
+  if (typeof observeChatContent === 'function') observeChatContent();
+  if (typeof window !== 'undefined' && window.ChimeraTranslate) {
+    // 只扫新插入的头部节点（前 msgs.length 个 .msg）。
+    Array.from(box.querySelectorAll('.msg')).slice(0, msgs.length)
+      .forEach((el) => window.ChimeraTranslate.observeTranslations(el));
+  }
 }
 
 // WS 直播事件自带 body/attachments（服务端 wsExtra），直接拼成消息对象追加。
@@ -4283,6 +4455,8 @@ $('nodeHeadersBtn').addEventListener('click', async () => {
 // 刷新：打开面板时 + 登录后每 60 秒（与网页版通知 60 秒常驻同口径）；
 // mention 事件到时也刷一次（@人实时到，徽标不用等 60 秒）。
 async function loadNotifications() {
+  if (loadNotifications._inFlight) return loadNotifications._inFlight; // in-flight 合并
+  const run = (async () => {
   if (!state.me) return;
   try {
     const data = await window.chimera.api.notifications();
@@ -4298,7 +4472,8 @@ async function loadNotifications() {
     const errEl = $('notifErr');
     if (errEl) errEl.textContent = '';
     paintNotifBadge();
-    renderNotifList();
+    // pane 隐藏时只刷徽章不渲染列表（60s 轮询省 DOM）；打开 pane 时 showPane 会再拉并渲染。
+    if (!$('pane-notif').classList.contains('hidden')) renderNotifList();
   } catch (err) {
     // (12) 拉取失败保留旧列表：已有内容时不动列表，只在顶部写一行失败提示；
     // 从没拉到过时才显示失败占位。
@@ -4311,6 +4486,9 @@ async function loadNotifications() {
       }
     }
   }
+  })();
+  loadNotifications._inFlight = run;
+  try { return await run; } finally { if (loadNotifications._inFlight === run) loadNotifications._inFlight = null; }
 }
 
 function paintNotifBadge() {
@@ -4691,7 +4869,7 @@ function queueFlash() {
 // 不再画指示器，避免两路状态打架。
 window.chimera.onRealtimeTransport(({ state, detail }) => setTransport(state, detail));
 // 会话过期（v0.3.13）：主进程 401 判定后推 session:expired，渲染进程回登录页。
-window.chimera.onSessionExpired(() => resetToLogin());
+window.chimera.onSessionExpired((payload) => resetToLogin(payload && payload.reason));
 // 更新已暂存（v0.3.13）：顶栏非打断提示，点一下隐藏，不弹窗、不打断。
 window.chimera.onUpdateStaged(({ version }) => {
   const pill = $('updatePill');

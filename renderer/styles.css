@@ -588,7 +588,9 @@ select {
   #layout { grid-template-columns: 320px minmax(0, 1fr); }
   #rightbar { display: none; }
 }
-@media (max-width: 860px) {
+@media (max-width: 960px) {
+  /* minWidth 900 下 860 断点是死规则：列表 240 断点提至 960，
+     900 宽时主区更宽（不降 minWidth）。 */
   #layout { grid-template-columns: 240px minmax(0, 1fr); }
 }
 @media (max-width: 700px) {
@@ -879,3 +881,7 @@ select {
   .nav-btn::before { font-size: 15px; }
   .top-right .btn.ghost, #themeToggle, #langToggle, #logoutBtn { min-height: 30px; }
 }
+
+/* 英文 rail：Community/Proposals 9 字符在 52px 宽内断词，字号降至 9px 且不换行（10px 实测仍断）。 */
+html[lang="en"] .nav-btn { font-size: 9px; letter-spacing: -0.3px; white-space: nowrap; overflow-wrap: normal; }
+html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }

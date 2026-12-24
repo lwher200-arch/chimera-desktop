@@ -2029,8 +2029,10 @@ async function main() {
     assert.strictEqual(state.lastTs, mkMsg(350).ts, '水位应为最新一条');
     ok('追加超上限：DOM 与 renderedIds 同裁到 300 条，最老 50 条出局');
 
-    // 6d. 贴底判断：滚上去读旧消息时新消息不抢滚动；贴底时才滚到底。
+    // 6d. 贴底判断（意图模型）：明确上滚退出 bottom 后新消息不抢滚动；
+    // bottom 意图/近底时才滚到底。假 DOM 无 wheel 事件，直接置意图模拟明确上滚。
     box.scrollTop = 1000; // 离底 12000-1000-400=10600，远大于 120
+    state.chatScroll.atBottom = false; // 明确上滚已退出贴底意图
     const topBefore = box.scrollTop;
     append3([mkMsg(351)]);
     assert.strictEqual(box.scrollTop, topBefore, '滚上去时追加不应动 scrollTop');
@@ -3882,7 +3884,7 @@ async function main() {
     assert.ok(syncChromeSrc.includes('layoutTopNav()'), 'syncChrome 末尾应重算导航');
     assert.ok(syncChromeSrc.includes('renderHomeStats()'), 'syncChrome 应重画首页统计');
     assert.ok(syncChromeSrc.includes("document.title = ui('top.title')"), 'syncChrome 应设窗口标题');
-    assert.ok(rendererSrc18.includes("addEventListener('resize', layoutTopNav)"), 'resize 应重算导航');
+    assert.ok(rendererSrc18.includes("addEventListener('resize'") && rendererSrc18.includes('layoutNavRaf'), 'resize 应 rAF 合并重算导航');
     assert.ok(rendererSrc18.includes("addEventListener('load', layoutTopNav)"), 'load 应重算导航');
     assert.ok(rendererSrc18.includes('if (!b.dataset.view) return;'), '导航点击绑定应跳过无 data-view 的“更多”按钮');
     ok('更多导航接线：HTML ids + CSS + showPane/syncChrome/resize/load 调用点齐全');
@@ -3931,10 +3933,10 @@ async function main() {
 
   // 18e. main.js 401 接线：guardApi 包住全部需 token 的 api 处理器。
   {
-    assert.ok(mainSrc18.includes('function guardApi(fn)'), '应有 guardApi');
-    assert.ok(mainSrc18.includes('function onSessionExpired()'), '应有 onSessionExpired');
+    assert.ok(mainSrc18.includes('function guardApi(fn, opts'), '应有 guardApi');
+    assert.ok(mainSrc18.includes('function onSessionExpired(reason)'), '应有 onSessionExpired');
     assert.ok(mainSrc18.includes("sendToRenderer('session:expired'"), '过期应推 session:expired');
-    assert.ok(mainSrc18.includes('function apiHandle(channel, fn)'), '应有 apiHandle');
+    assert.ok(mainSrc18.includes('function apiHandle(channel, fn, opts)'), '应有 apiHandle');
     const n = (mainSrc18.match(/apiHandle\('api:/g) || []).length;
     // 41（v0.3.13）+ 4（v0.3.15：notifications/notifications-read/outbox-status/
     // outbox-discard；后两个是本地状态、走同一注册口径，guardApi 只在 401
@@ -3959,7 +3961,7 @@ async function main() {
     assert.ok(mainSrc18.includes(`ipcMain.handle('api:health'`), 'api:health 公共接口应保持 plain ipcMain.handle');
     assert.ok(!mainSrc18.includes(`apiHandle('api:health'`), 'api:health 不应包 guardApi');
     assert.ok(mainSrc18.includes("realtime.on('session-expired'"), 'realtime session-expired 应有订阅');
-    assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\(\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
+    assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\('expired'\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
     ok('main.js 401 接线：guardApi + onSessionExpired + 75 个处理器 + 仅 health 除外');
   }
   // 18f. resetToLogin：抽函数在假 DOM 上跑；setTransport 遇 session-expired 调它。
@@ -5124,7 +5126,7 @@ async function main() {
   console.log('== 21. QQ 四栏响应式（2026-12-24）==');
   {
     assert.ok(css20.includes('@media (max-width: 1100px)'), '1100px 以下隐藏资料栏');
-    assert.ok(css20.includes('@media (max-width: 860px)'), '860px 以下列表栏收窄');
+    assert.ok(css20.includes('@media (max-width: 960px)'), '960px 以下列表栏收窄（minWidth 900 下 860 是死规则）');
     assert.ok(/#rightbar \{ display: none; \}/.test(css20), '窄窗资料栏隐藏、功能不丢（在线账号仍在社区页）');
     ok('QQ 响应式：1100 隐资料栏、860 收列表、rail 恒 68px');
   }
@@ -6401,9 +6403,9 @@ async function main() {
     assert.ok(renderer32.includes('data-dm-unread='), '好友行应有未读角标元素');
     assert.ok(renderer32.includes("$('tabFriendsBadge')"), '好友 tab 应有总数角标');
     assert.ok(renderer32.includes('async function refreshDmUnread()'), '应有私聊未读刷新');
-    assert.ok(renderer32.includes('async function markDmRead(peer)'), '应有私聊已读上报');
+    assert.ok(renderer32.includes('async function markDmRead(peer, cap)'), '应有私聊已读上报');
     assert.ok(renderer32.includes('window.chimera.api.dmRead(peer)'), '已读应走 dmRead IPC');
-    assert.ok(renderer32.includes("if (kind === 'dm') markDmRead(id);"), '打开私聊应清未读');
+    assert.ok(renderer32.includes("if (kind === 'dm') markDmRead(id, openCap);"), '打开私聊应清未读');
     assert.ok(renderer32.includes('refreshDmUnread().catch(() => {}); }, 60 * 1000)'), '60 秒轮询应刷私聊未读');
     const html32 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
     assert.ok(html32.includes('id="tabFriendsBadge"'), '好友 tab 角标元素应在 index.html');

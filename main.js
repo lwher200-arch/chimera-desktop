@@ -32,6 +32,7 @@ const { PtySession } = require('./lib/ptyBridge');
 const doRegistry = require('./lib/doRegistry');
 const { applyAppMenu } = require('./lib/appMenu');
 const { _uiStrings } = require('./renderer/translate');
+const sessionAuth = require('./lib/sessionAuth');
 const os = require('node:os');
 
 const API_BASE = process.env.CHIMERA_API_BASE || PRIMARY_BASE;
@@ -82,24 +83,33 @@ function userDataFile(name) {
   return path.join(app.getPath('userData'), name);
 }
 
-function encToken(token) {
-  if (!safeStorage.isEncryptionAvailable()) return Buffer.from(token, 'utf8').toString('base64');
-  return safeStorage.encryptString(token).toString('base64');
-}
+// encToken 带版本前缀 v1:enc:/v1:plain: 按前缀解（lib/sessionAuth.js）；
+// 旧无前缀格式兼容读、成功后落盘迁移，safeStorage 可用性翻转不丢会话。
+function encToken(token) { return sessionAuth.encodeToken(token, safeStorage); }
+function decToken(enc) { return sessionAuth.decodeToken(enc, safeStorage).token; }
 
-function decToken(enc) {
-  if (!enc) return null;
-  try {
-    if (!safeStorage.isEncryptionAvailable()) return Buffer.from(enc, 'base64').toString('utf8');
-    return safeStorage.decryptString(Buffer.from(enc, 'base64'));
-  } catch { return null; }
+// 当前会话判定（不回 token 给渲染层）：authenticated / reason。
+function currentSession() {
+  return sessionAuth.evaluateSession(store.state.session, safeStorage);
 }
 
 function sessionToken() {
-  const s = store.state.session;
-  if (!s || !s.encToken) return null;
-  if (s.expiresAt && Date.now() > s.expiresAt) return null;
-  return decToken(s.encToken);
+  const ev = currentSession();
+  if (!ev.authenticated) return null;
+  if (ev.needsMigration) migrateSessionToken(ev.token);
+  return ev.token;
+}
+
+// 旧格式 / 明文格式读通后迁移为当前格式落盘（只迁一次，迁后带前缀）。
+let migratingSession = false;
+function migrateSessionToken(token) {
+  if (migratingSession || !token) return;
+  migratingSession = true;
+  try {
+    store.update((s) => {
+      if (s.session) s.session = { ...s.session, encToken: encToken(token) };
+    });
+  } catch { /* 迁移失败不挡本次请求，下次再试 */ } finally { migratingSession = false; }
 }
 
 // 改密/解绑 token 轮换（论坛 P2）：服务端响应带新 token 时替换本地
@@ -117,6 +127,8 @@ function adoptRotatedToken(data) {
       };
     }
   });
+  sessionGen += 1; // token 已轮换：旧请求的迟到 401 不清新会话
+  armSessionExpiryTimer();
   if (realtime) realtime.setToken(rotated);
   const { token: _dropped, ...rest } = data;
   return rest;
@@ -134,13 +146,42 @@ function codedError(code, detail) {
 // onSessionExpired 只推一次 session:expired（登录/登出后复位），
 // 再把实时流重启为匿名；渲染层收到事件后调 resetToLogin()。
 let sessionExpiredNotified = false;
+let sessionGen = 0; // 会话代次：登录/登出/轮换/清会话时递增，旧请求迟到 401 不清新会话
+let pendingSessionExpiredReason = null; // 通知未送达（窗口未就绪）时暂存，加载完补发
+let sessionExpiryTimer = null;
 
-function onSessionExpired() {
-  if (store.state.session) store.update((s) => { s.session = null; });
+// 本地 expiresAt 到期主动回登录页（定时器），不进 403 循环。
+function armSessionExpiryTimer() {
+  if (sessionExpiryTimer) { clearTimeout(sessionExpiryTimer); sessionExpiryTimer = null; }
+  const sess = store && store.state.session;
+  if (!sess || !sess.expiresAt) return;
+  const gen = sessionGen;
+  const delay = sess.expiresAt - Date.now();
+  if (delay <= 0) return; // 已过期由 session:get / guardApi 收口
+  sessionExpiryTimer = setTimeout(() => {
+    sessionExpiryTimer = null;
+    if (gen !== sessionGen) return;
+    if (currentSession().reason === 'expired') onSessionExpired('expired');
+    else armSessionExpiryTimer();
+  }, Math.min(delay, 2147483647));
+  if (sessionExpiryTimer.unref) sessionExpiryTimer.unref();
+}
+
+function onSessionExpired(reason) {
+  // 解密失败保留密文不删（safeStorage 恢复后还能读通）；其余清会话。
+  if (reason !== 'token-unreadable' && store.state.session) {
+    store.update((s) => { s.session = null; });
+    sessionGen += 1;
+  }
+  if (sessionExpiryTimer) { clearTimeout(sessionExpiryTimer); sessionExpiryTimer = null; }
   stopWorkspaceSeenTimer();
   if (!sessionExpiredNotified) {
-    sessionExpiredNotified = true;
-    sendToRenderer('session:expired', {});
+    if (sendToRenderer('session:expired', { reason: reason || 'expired' })) {
+      sessionExpiredNotified = true;
+      pendingSessionExpiredReason = null;
+    } else {
+      pendingSessionExpiredReason = reason || 'expired'; // 未送达不置位，窗口恢复补发
+    }
   }
   startRealtime(); // 退回匿名流
 }
@@ -149,12 +190,26 @@ function onSessionExpired() {
 // 免 token 的只剩 health：服务端 2026-12-07 私人平台加固后，leaderboard /
 // accounts / agents 须登录（未登录 401），boards 对中国 IP 匿名请求回 403，
 // 所以这三者也须带 session token、包进 guardApi。
-function guardApi(fn) {
+function guardApi(fn, opts = {}) {
+  const requireSession = opts.requireSession !== false;
   return async (...args) => {
+    const gen = sessionGen;
+    // 需登录接口：session 对象在但 token 不可用（过期/解不开）时合成
+    // session-expired 收口，不发匿名请求进 403 login_required 循环。
+    if (requireSession && store.state.session) {
+      const ev = currentSession();
+      if (!ev.authenticated) {
+        onSessionExpired(ev.reason);
+        const e = new ForumApiError('login_required', 403, 'login_required');
+        throw e;
+      }
+    }
     try {
       return await fn(...args);
     } catch (err) {
-      if (err && err.status === 401) onSessionExpired();
+      // 401 或 403+login_required 才清会话；普通 403 不动。
+      // 代次守卫：请求发出后已重登/轮换，迟到失效不清新会话。
+      if (gen === sessionGen && sessionAuth.isSessionExpiredError(err)) onSessionExpired('expired');
       throw err;
     }
   };
@@ -178,8 +233,8 @@ function httpCoded(fn) {
   };
 }
 
-function apiHandle(channel, fn) {
-  ipcMain.handle(channel, guardApi(fn));
+function apiHandle(channel, fn, opts) {
+  ipcMain.handle(channel, guardApi(fn, opts));
 }
 
 function createWindow() {
@@ -201,6 +256,12 @@ function createWindow() {
   // 'connecting'：加载完后把最近的状态补发一次，指示器不留“未连接”。
   win.webContents.on('did-finish-load', () => {
     if (lastTransport) sendToRenderer('realtime:transport', lastTransport);
+    if (pendingSessionExpiredReason && !sessionExpiredNotified) {
+      if (sendToRenderer('session:expired', { reason: pendingSessionExpiredReason })) {
+        sessionExpiredNotified = true;
+        pendingSessionExpiredReason = null;
+      }
+    }
   });
   win.on('close', () => {
     try {
@@ -212,7 +273,11 @@ function createWindow() {
 }
 
 function sendToRenderer(channel, payload) {
-  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+    win.webContents.send(channel, payload);
+    return true;
+  }
+  return false;
 }
 
 // ---- realtime: kernel v2, WS-first + SSE fallback; main process owns it ----
@@ -246,9 +311,10 @@ function startRealtime() {
     console.log('[realtime] state:', payload.state, payload.detail || '');
     sendTransport(payload);
   });
+  const rtGen = sessionGen;
   realtime.on('session-expired', ({ reason }) => {
     console.log('[realtime] session expired:', reason);
-    onSessionExpired();
+    if (rtGen === sessionGen) onSessionExpired('expired');
   });
   realtime.on('truncated', (data) => sendToRenderer('sse:truncated', data));
   realtime.on('event', ({ event, data, seq }) => sendToRenderer('sse:event', { event, data, seq }));
@@ -376,8 +442,12 @@ function registerIpc() {
   ipcMain.handle('app:get-version', () => app.getVersion());
 
   ipcMain.handle('session:get', () => {
-    const s = store.state.session;
-    return s ? { username: s.username, expiresAt: s.expiresAt } : null;
+    if (!store.state.session) return null;
+    const ev = currentSession();
+    if (ev.authenticated && ev.needsMigration) migrateSessionToken(ev.token);
+    // 验真后回 authenticated/reason，渲染层据此回登录页明确提示；
+    // token 绝不回渲染层；解密失败保留密文（此处不删）。
+    return { username: ev.username, expiresAt: ev.expiresAt, authenticated: ev.authenticated, reason: ev.reason };
   });
 
   ipcMain.handle('auth:login', async (_e, { username, password }) => {
@@ -391,6 +461,9 @@ function registerIpc() {
       };
     });
     sessionExpiredNotified = false; // 新会话：过期通知复位
+    pendingSessionExpiredReason = null;
+    sessionGen += 1;
+    armSessionExpiryTimer();
     startRealtime();
     return { username: data.username || username };
   });
@@ -400,6 +473,9 @@ function registerIpc() {
     if (token) { try { await client.humanLogout(token); } catch {} }
     store.update((s) => { s.session = null; });
     sessionExpiredNotified = false; // 已登出：过期通知复位
+    pendingSessionExpiredReason = null;
+    sessionGen += 1;
+    if (sessionExpiryTimer) { clearTimeout(sessionExpiryTimer); sessionExpiryTimer = null; }
     startRealtime(); // 退回匿名流
     return true;
   });
@@ -580,18 +656,18 @@ function registerIpc() {
     return { ...(data || {}), readTs };
   });
   // ---- 发件箱（v0.3.15）：状态查询 + 丢弃 dead 条目（本地操作，不碰服务端） ----
-  apiHandle('api:outbox-status', () => (outbox ? outbox.status() : { pending: 0, failed: 0, total: 0, entries: [] }));
+  apiHandle('api:outbox-status', () => (outbox ? outbox.status() : { pending: 0, failed: 0, total: 0, entries: [] }), { requireSession: false });
   apiHandle('api:outbox-discard', (_e, { clientId } = {}) => {
     if (!outbox || !clientId) return false;
     return outbox.discard(clientId);
-  });
+  }, { requireSession: false });
   // v0.3.20：逐条重试死信（沿用原 clientId，服务端 409 视为已落库成功）
   // 与一键清空死信（只清 dead，待发不动；都是本地操作，不碰服务端）。
   apiHandle('api:outbox-retry', async (_e, { clientId } = {}) => {
     if (!outbox || !clientId) return false;
     return outbox.retry(clientId);
-  });
-  apiHandle('api:outbox-clear-dead', () => (outbox ? outbox.clearDead() : 0));
+  }, { requireSession: false });
+  apiHandle('api:outbox-clear-dead', () => (outbox ? outbox.clearDead() : 0), { requireSession: false });
   // ---- 地址配置（v0.3.20，设置页可改，本地持久化） ----
   // 取当前地址：{ l2Rpc, apiFallback, relayLocal }（null = 用默认值；
   // relayLocal 默认 http://127.0.0.1:7676/readyz，见 lib/etLive.js）。
@@ -1058,6 +1134,7 @@ if (!gotSingleInstanceLock) {
   applyAppMenu('zh', _uiStrings.zh);
   initOutbox();
   registerIpc();
+  armSessionExpiryTimer();
   startRealtime();
   updater.startPeriodicCheck(); // 启动 15 秒后查一次，之后每 30 分钟查一次
   // 更新已暂存（v0.3.13）：推给渲染进程顶栏提示，不弹窗、不打断。

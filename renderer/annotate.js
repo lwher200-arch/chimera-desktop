@@ -13,6 +13,7 @@
 * 浏览器挂 window.ChimeraAnnotate；Node 里 require 供测试。
 */
 (function (root) {
+var mentionReCache = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
 var IMPORTANT_PREFIX = '\u3010\u91cd\u70b9\u3011';
 
 function isImportant(body) {
@@ -25,13 +26,49 @@ return isImportant(s)? s.slice(IMPORTANT_PREFIX.length).replace(/^\s+/, ''): s;
 
 // 在 body 里找 @账号名：只认已知账号名（最长优先），@ 前不能是
 // 字母数字下划线（邮箱不算），名字后不能紧跟名字字符。
-function parseMentions(body, accountNames) {
+function parseMentions(body, accountNames, sortedNames) {
 var s = String(body || '');
-var names = (accountNames || []).filter(Boolean).slice()
+// sortedNames：调用方批量渲染时预排序一次传入，免每条重复 filter+sort。
+var names = sortedNames || (accountNames || []).filter(Boolean).slice()
 .sort(function (a, b) { return b.length - a.length;});
 var out = [];
-if (!names.length) return out;
+if (!names.length || s.indexOf('@') < 0) return out;
 var nameChar = /[A-Za-z0-9_.\-]/;
+// 批量路径：sortedNames 同一数组复用预编译交替正则（WeakMap 缓存），
+// 免每个 @ 线性扫全部账号名；正则命中被 after 规则拒时回退手动扫该位置，
+// 语义与逐名扫描一致（最长优先、@ 前/名字后字符规则不变）。
+if (sortedNames && typeof WeakMap !== 'undefined') {
+var re = mentionReCache.get(sortedNames);
+if (!re) {
+var escRe = function (t) { return String(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
+re = new RegExp('@(' + names.map(escRe).join('|') + ')', 'g');
+mentionReCache.set(sortedNames, re);
+}
+re.lastIndex = 0;
+var mm;
+while ((mm = re.exec(s)) !== null) {
+var i2 = mm.index;
+var nm = mm[1];
+if (i2 > 0 && /[A-Za-z0-9_]/.test(s[i2 - 1])) { re.lastIndex = i2 + 1; continue; }
+var after2 = s[i2 + 1 + nm.length];
+if (after2 && nameChar.test(after2)) {
+// 最长名被拒：手动试其余名字（短名可能成立），都不成立则前进一格。
+var hit = null;
+for (var j2 = 0; j2 < names.length; j2++) {
+var cand = names[j2];
+if (s.substr(i2 + 1, cand.length) !== cand) continue;
+var af = s[i2 + 1 + cand.length];
+if (af && nameChar.test(af)) continue;
+hit = cand; break;
+}
+if (!hit) { re.lastIndex = i2 + 1; continue; }
+nm = hit;
+}
+out.push({ name: nm, start: i2, end: i2 + 1 + nm.length });
+re.lastIndex = i2 + 1 + nm.length;
+}
+return out;
+}
 for (var i = 0; i < s.length; i++) {
 if (s[i]!== '@') continue;
 if (i > 0 && /[A-Za-z0-9_]/.test(s[i - 1])) continue;
@@ -102,7 +139,7 @@ function analyze(body, opts) {
 opts = opts || {};
 var me = opts.me || null;
 var manual = isImportant(body);
-var mentions = parseMentions(stripImportant(body), opts.accountNames || []);
+var mentions = parseMentions(stripImportant(body), opts.accountNames || [], opts.sortedAccountNames);
 var mentionsMe =!!me && mentions.some(function (m) { return m.name === me;});
 var mentionsOther = mentions.some(function (m) { return m.name!== me;});
 var replyToMe =!!me &&!!opts.quoteAuthor && opts.quoteAuthor === me &&!opts.mine;
@@ -185,7 +222,7 @@ return out;
 // 正文 HTML：先转义再把 @名字 包成可点胶囊（data-profile 开资料卡）。
 function bodyHtml(body, opts, esc) {
 var s = stripImportant(body);
-var mentions = parseMentions(s, (opts && opts.accountNames) || []);
+var mentions = parseMentions(s, (opts && opts.accountNames) || [], opts && opts.sortedAccountNames);
 if (!mentions.length) return esc(s);
 var me = opts && opts.me;
 var html = '';
