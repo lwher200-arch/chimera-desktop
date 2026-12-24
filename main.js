@@ -973,7 +973,7 @@ function registerIpc() {
   // 校验 + 限流在主进程做，summary/context 再由 BugLog 脱敏。
   let bugReportCount = 0;
   let bugReportWindowStart = Date.now();
-  // EternaTide 开发工具（v0.3.44，A 档）：只读自动；写/跑命令每次
+  // EternaTide 工具（v0.3.44，A 档）：只读自动；写/跑命令每次
   // 主进程弹确认（不记住选择），取消不落盘/不启动；确认/取消/结果
   // 进只追加日志 userData/dev-calls.jsonl。本地操作，不走会话守卫。
   const devTools = new DevTools({
@@ -1001,31 +1001,56 @@ function registerIpc() {
     return selection.canceled ? null : selection.filePaths[0];
   });
   ipcMain.handle('dev:order', withProject((_e, payload) => orders.perform(payload)));
+  // 真 PTY 多会话（2026-12-25）：id -> { session, lineBuf }，上限 4。
+  const ptySessions = new Map();
+  let ptySeq = 0;
   ipcMain.handle('dev:root', () => {
-    try { return { root: devTools.root(), ptyRunning: !!ptySession, hasCli: !!orders.locate() }; } catch (e) { return { root: null, error: e.message }; }
+    try {
+      return {
+        root: devTools.root(), ptyRunning: ptySessions.size > 0,
+        ptySessions: [...ptySessions.keys()], hasCli: !!orders.locate(),
+      };
+    } catch (e) { return { root: null, error: e.message, ptySessions: [...ptySessions.keys()] }; }
   });
   ipcMain.handle('dev:set-root', (_e, { root } = {}) => {
     // 校验先行：非法/越界抛错不写 store，原绑定不变（负向项）。
-    if (devBusy || ptySession) throw new Error('请先等待当前操作完成，并结束已打开的项目终端');
+    if (devBusy || ptySessions.size) throw new Error('请先等待当前操作完成，并结束已打开的项目终端');
     const valid = validateRoot(root);
     orders.reviewed = null;
     store.update((s) => { s.dev = { ...(s.dev || {}), root: valid }; });
     return { root: devTools.root() };
   });
   ipcMain.handle('dev:list', (_e, { rel } = {}) => devTools.listDir(rel));
+  ipcMain.handle('dev:tree', (_e, { rel } = {}) => devTools.tree(rel));
+  ipcMain.handle('dev:file-index', () => devTools.fileIndex());
   ipcMain.handle('dev:read', (_e, { rel } = {}) => devTools.readFile(rel));
-  ipcMain.handle('dev:search', (_e, { query } = {}) => devTools.search(query));
+  ipcMain.handle('dev:search', (_e, { query, caseSensitive, regex } = {}) =>
+    devTools.search(query, null, { caseSensitive: !!caseSensitive, regex: !!regex }));
   ipcMain.handle('dev:write', withProject((_e, { rel, content, expectedSha, root } = {}) => devTools.writeFile(rel, content, expectedSha, root)));
   ipcMain.handle('dev:git-status', () => devTools.gitStatus());
   ipcMain.handle('dev:git-diff', (_e, { rel } = {}) => devTools.gitDiff(rel));
-  ipcMain.handle('dev:run', withProject((_e, { command } = {}) => devTools.runCommand(command)));
+  ipcMain.handle('dev:git-branches', () => devTools.gitBranches());
+  ipcMain.handle('dev:git-log', (_e, { limit, rel } = {}) => devTools.gitLog(limit, rel));
+  ipcMain.handle('dev:git-show', (_e, { hash } = {}) => devTools.gitShow(hash));
+  ipcMain.handle('dev:git-blame', (_e, { rel } = {}) => devTools.gitBlame(rel));
+  ipcMain.handle('dev:git-stage', withProject((_e, { files, unstage } = {}) => devTools.gitStage(files, !!unstage)));
+  ipcMain.handle('dev:git-switch', withProject((_e, { name } = {}) => devTools.gitSwitchBranch(name)));
+  ipcMain.handle('dev:tasks', () => devTools.tasks());
+  ipcMain.handle('dev:history', (_e, { limit } = {}) => devTools.commandHistory(limit));
+  // 运行：流式输出经 dev:run-data 推渲染器；取消走独立通道，
+  // 不被 withProject 的串行锁挡住（否则运行中点取消必被拒）。
+  ipcMain.handle('dev:run', withProject((_e, { command, runId } = {}) => devTools.runCommand(command, {
+    runId,
+    onData: (chunk) => { if (win && !win.isDestroyed()) win.webContents.send('dev:run-data', chunk); },
+  })));
+  ipcMain.handle('dev:run-cancel', (_e, { runId } = {}) => devTools.cancelRun(runId));
   ipcMain.handle('dev:call-log', (_e, { limit } = {}) => devTools.callLog(limit));
   ipcMain.handle('dev:git-commit', withProject((_e, { files, message } = {}) => devTools.gitCommit(files, message)));
-  // 真 PTY（v0.3.46）：启动前 A 档强确认；会话内命令不逐条确认
-  // （真终端性质，确认框明示），输入行记调用日志。
-  let ptySession = null;
+  // 真 PTY（v0.3.46，多会话 2026-12-25）：启动前 A 档强确认；
+  // 会话内命令不逐条确认（真终端性质，确认框明示），输入行记
+  // 调用日志。数据/退出事件带会话 id。
   ipcMain.handle('dev:pty-start', withProject(async (_e, { rows, cols } = {}) => {
-    if (ptySession) return { started: false, error: 'pty already running' };
+    if (ptySessions.size >= 4) return { started: false, error: 'PTY 会话已达上限 4 个，请先结束一个' };
     const root = devTools.root();
     const shell = process.env.SHELL || '/bin/bash';
     const ok = await devTools.confirm({
@@ -1037,45 +1062,47 @@ function registerIpc() {
       devTools.log.append({ kind: 'pty-start', decision: 'cancelled', result: 'not-started' });
       return { started: false, cancelled: true };
     }
-    let lineBuf = '';
-    ptySession = new PtySession({
+    const id = 'pty-' + (++ptySeq);
+    const session = new PtySession({
       cwd: root, shell, rows, cols,
-      onData: (data) => { if (win && !win.isDestroyed()) win.webContents.send('dev:pty-data', data); },
+      onData: (data) => { if (win && !win.isDestroyed()) win.webContents.send('dev:pty-data', { id, data }); },
       onExit: ({ code, error }) => {
-        devTools.log.append({ kind: 'pty-exit', result: error ? 'error' : 'ok', code, error: error || null });
-        ptySession = null;
-        if (win && !win.isDestroyed()) win.webContents.send('dev:pty-exit', { code, error: error || null });
+        devTools.log.append({ kind: 'pty-exit', session: id, result: error ? 'error' : 'ok', code, error: error || null });
+        ptySessions.delete(id);
+        if (win && !win.isDestroyed()) win.webContents.send('dev:pty-exit', { id, code, error: error || null });
       },
     });
     try {
-      const info = ptySession.start();
-      devTools.log.append({ kind: 'pty-start', decision: 'confirmed', result: 'ok', shell, root });
-      ptySession._lineBuf = lineBuf;
-      return { started: true, ...info };
+      const info = session.start();
+      ptySessions.set(id, { session, lineBuf: '' });
+      devTools.log.append({ kind: 'pty-start', session: id, decision: 'confirmed', result: 'ok', shell, root });
+      return { started: true, id, ...info };
     } catch (err) {
-      ptySession = null;
-      devTools.log.append({ kind: 'pty-start', decision: 'confirmed', result: 'error', error: err.message });
+      devTools.log.append({ kind: 'pty-start', session: id, decision: 'confirmed', result: 'error', error: err.message });
       return { started: false, error: err.message };
     }
   }));
-  ipcMain.handle('dev:pty-input', (_e, { data } = {}) => {
-    if (!ptySession) return false;
+  ipcMain.handle('dev:pty-input', (_e, { id, data } = {}) => {
+    const entry = ptySessions.get(id) || [...ptySessions.values()][0];
+    if (!entry) return false;
     const text = String(data || '');
-    if (!ptySession.write(text)) return false;
-    ptySession._lineBuf = (ptySession._lineBuf || '') + text;
+    if (!entry.session.write(text)) return false;
+    entry.lineBuf += text;
     if (text.includes('\r') || text.includes('\n')) {
-      const line = ptySession._lineBuf.replace(/[\r\n]+$/, '');
+      const line = entry.lineBuf.replace(/[\r\n]+$/, '');
       if (line.trim()) devTools.log.append({ kind: 'pty-input', command: line.slice(0, 500), result: 'sent' });
-      ptySession._lineBuf = '';
+      entry.lineBuf = '';
     }
     return true;
   });
-  ipcMain.handle('dev:pty-resize', (_e, { rows, cols } = {}) => {
-    if (ptySession) ptySession.resize(rows || 24, cols || 100);
-    return !!ptySession;
+  ipcMain.handle('dev:pty-resize', (_e, { id, rows, cols } = {}) => {
+    const entry = ptySessions.get(id);
+    if (entry) entry.session.resize(rows || 24, cols || 100);
+    return !!entry;
   });
-  ipcMain.handle('dev:pty-kill', () => {
-    if (ptySession) { ptySession.kill(); return true; }
+  ipcMain.handle('dev:pty-kill', (_e, { id } = {}) => {
+    const entry = id ? ptySessions.get(id) : [...ptySessions.values()][0];
+    if (entry) { entry.session.kill(); return true; }
     return false;
   });
 

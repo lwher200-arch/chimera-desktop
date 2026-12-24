@@ -208,7 +208,7 @@ test('project switch drops old results, clears editor, reports Git errors and di
   assert.equal($('devEditor').value, '');
   assert.equal($('devOrderOut').textContent, '');
   assert.equal($('devCurrentRoot').textContent, '/new');
-  assert.match($('devGitOut').textContent, /not a repo/);
+  assert.match($('devGitOut').innerHTML, /not a repo/);
   assert.equal($('devOrderFields').disabled, true);
 });
 
@@ -221,10 +221,11 @@ test('PTY controls follow the session and keep input on failed or delayed delive
   assert.equal($('devPtyStart').disabled, false);
   await ctx.devSendPty();
   assert.equal(input.value, 'pwd');
+  ctx.devPtyAdopt('pty-1');
   ctx.devPtyState(true);
   dev.ptyInput = async () => false;
   await ctx.devSendPty();
-  assert.ok(input.disabled);
+  assert.equal(input.disabled, false);
   assert.equal(input.value, 'pwd');
   assert.match($('devPtyMsg').textContent, /ptyNotSent/);
   ctx.devPtyState(true);
@@ -234,7 +235,7 @@ test('PTY controls follow the session and keep input on failed or delayed delive
   assert.match($('devPtyMsg').textContent, /IPC failed/);
   let deliver;
   const sent = [];
-  dev.ptyInput = data => new Promise(resolve => { sent.push(data); deliver = resolve; });
+  dev.ptyInput = (id, data) => new Promise(resolve => { sent.push(data); deliver = resolve; });
   const pending = ctx.devSendPty();
   await ctx.devSendPty();
   assert.deepEqual(sent, ['pwd\r']);

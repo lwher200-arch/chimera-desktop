@@ -253,6 +253,7 @@
             </section>
             <section class="et-section hidden" id="et-sec-nodes">
               <h3><span data-i18n="et.nodes">漂流节点</span><span class="et-badge real" data-i18n="et.real">实接</span></h3>
+              <div id="etLocalNode"></div>
               <div id="etNodes"></div>
               <p class="muted small" data-i18n="et.nodesNote">口径与社区巡查一致：产出（心跳/节点头）停 15 分钟以上、token 还在用 = 活着但写不进去；两者同停 = 真失联；retired 折叠不算坏集。</p>
             </section>
@@ -310,9 +311,14 @@
                   <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="order" data-i18n="dev.order">开发工单</button>
                   <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="git">Git</button>
                   <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="terminal" data-i18n="dev.terminal">终端</button>
+                  <button type="button" class="hl-filter" data-dev-tab="tasks" data-i18n="dev.tasks">任务</button>
+                  <button type="button" class="hl-filter" data-dev-tab="ai" data-i18n="dev.ai">AI 协作</button>
                   <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="log" data-i18n="dev.log">调用记录</button>
+                  <span class="spacer"></span>
+                  <button type="button" class="btn ghost" id="devPaletteBtn" data-i18n="dev.palette">命令面板</button>
+                  <button type="button" class="btn ghost" id="devShortcutsBtn" data-i18n="dev.shortcuts">快捷键</button>
                 </nav>
-                <p id="devNeedRoot" class="muted" data-i18n="dev.needRoot">请选择本机项目目录</p>
+                <p id="devNeedRoot" class="muted dev-empty-guide" data-i18n="dev.needRootGuide">还没有绑定项目。选一个本机项目目录后，文件、Git、终端、任务都在这里；只读自动，写和跑命令每次确认。</p>
                 <div class="dev-panel hidden" data-dev-panel="files">
                   <div class="dev-tool-grid">
                     <div class="dev-tool-col">
@@ -321,6 +327,12 @@
                         <input id="devSearchInput" class="dev-input" data-i18n-ph="dev.searchPh" placeholder="搜索文件名/内容">
                         <button id="devSearchBtn" class="btn ghost" data-i18n="dev.search">搜索</button>
                         <button id="devTreeUp" class="btn ghost">↑</button>
+                      </div>
+                      <div class="dev-tool-row muted small">
+                        <label><input type="checkbox" id="devSearchCase"> <span data-i18n="dev.searchCase">区分大小写</span></label>
+                        <label><input type="checkbox" id="devSearchRegex"> <span data-i18n="dev.searchRegex">正则</span></label>
+                        <button type="button" class="btn ghost" id="devQuickOpenBtn" data-i18n="dev.quickOpen">快速打开</button>
+                        <span id="devTreeMeta"></span>
                       </div>
                       <div id="devTreePath" class="muted small"></div>
                       <div id="devTree" class="dev-tree"></div>
@@ -332,8 +344,21 @@
                         <input id="devNewPath" class="dev-input" data-i18n-ph="dev.newPath" placeholder="新文件的相对路径">
                         <button id="devNewFile" class="btn ghost" data-i18n="dev.newFile">新建文件</button>
                       </div>
+                      <div id="devEditTabs" class="dev-edit-tabs" role="tablist"></div>
                       <div id="devEditPath" class="muted small" data-i18n="dev.editNone">未打开文件（点左侧文件）</div>
-                      <textarea id="devEditor" readonly class="dev-editor" spellcheck="false"></textarea>
+                      <div id="devFindBar" class="dev-tool-row hidden">
+                        <input id="devFindInput" class="dev-input" data-i18n-ph="dev.findPh" placeholder="在当前文件中查找">
+                        <span id="devFindCount" class="muted small"></span>
+                        <button type="button" class="btn ghost" id="devFindPrev">↑</button>
+                        <button type="button" class="btn ghost" id="devFindNext">↓</button>
+                        <button type="button" class="btn ghost" id="devFindClose">✕</button>
+                      </div>
+                      <div class="dev-editor-wrap">
+                        <pre id="devGutter" class="dev-gutter" aria-hidden="true">1</pre>
+                        <pre id="devHighlight" class="dev-highlight" aria-hidden="true"></pre>
+                        <textarea id="devEditor" readonly class="dev-editor" spellcheck="false" wrap="off"></textarea>
+                      </div>
+                      <p id="devEditorEmpty" class="muted small" data-i18n="dev.editorEmpty">从左侧文件树选一个文件，或按 Ctrl+P 快速打开。</p>
                       <div class="dev-tool-row">
                         <button id="devSaveBtn" disabled class="btn" data-i18n="dev.save">保存（弹确认看 diff）</button>
                         <span id="devSaveMsg" class="muted small"></span>
@@ -370,8 +395,18 @@
                   <div class="dev-tool-head"><b data-i18n="dev.toolGit">③ git status / diff / 提交</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>
                     <button id="devGitBtn" class="btn ghost" data-i18n="dev.gitRefresh">刷新 status + diff</button>
                   </div>
+                  <div class="dev-tool-row"><b data-i18n="dev.gitBranches">分支</b><span id="devGitBranches"></span></div>
                   <pre id="devGitOut" class="dev-out"></pre>
                   <div id="devCommitFiles" class="dev-tree"></div>
+                  <div class="dev-tool-row">
+                    <button type="button" class="btn ghost" id="devStageBtn" data-i18n="dev.gitStage">暂存勾选</button>
+                    <button type="button" class="btn ghost" id="devUnstageBtn" data-i18n="dev.gitUnstage">取消暂存勾选</button>
+                    <button type="button" class="btn ghost" id="devBlameBtn" data-i18n="dev.gitBlame">逐行追溯</button>
+                    <span id="devGitMsg" class="muted small"></span>
+                  </div>
+                  <div class="dev-tool-head"><b data-i18n="dev.gitLog">提交记录</b></div>
+                  <div id="devGitLog" class="dev-tree"></div>
+                  <pre id="devGitDetail" class="dev-out hidden"></pre>
                   <div class="dev-tool-row">
                     <input id="devCommitMsg" class="dev-input dev-cmd" data-i18n-ph="dev.commitPh" placeholder="提交信息">
                     <button id="devCommitBtn" class="btn" data-i18n="dev.commit">提交勾选文件（弹确认）</button>
@@ -385,14 +420,24 @@
                   <div class="dev-tool-row">
                     <input id="devCmdInput" class="dev-input dev-cmd" spellcheck="false" placeholder="npm test">
                     <button id="devRunBtn" class="btn" data-i18n="dev.run">运行（弹确认）</button>
+                    <button id="devRunCancelBtn" class="btn ghost hidden" data-i18n="dev.termCancelRun">取消运行</button>
                     <button class="btn ghost" data-dev-quick="npm test">npm test</button>
                     <button class="btn ghost" data-dev-quick="git status --short">git status</button>
                   </div>
-                  <pre id="devCmdOut" class="dev-out"></pre>
-                  <div class="dev-tool-head"><b data-i18n="dev.toolPty">⑧ 真 PTY 终端</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>
-                    <button id="devPtyStart" class="btn ghost" data-i18n="dev.ptyStart">启动 PTY（弹确认）</button>
-                    <button id="devPtyKill" disabled class="btn ghost" data-i18n="dev.ptyKill">结束</button>
+                  <div class="dev-tool-row">
+                    <label class="muted small" data-i18n="dev.termHistory">命令历史</label>
+                    <select id="devHistorySelect" class="dev-input"></select>
+                    <input id="devOutSearch" class="dev-input" data-i18n-ph="dev.termSearchPh" placeholder="搜索输出">
+                    <span id="devOutSearchMsg" class="muted small"></span>
                   </div>
+                  <pre id="devCmdOut" class="dev-out"></pre>
+                  <div id="devCmdLocations" class="dev-locations"></div>
+                  <div class="dev-tool-head"><b data-i18n="dev.toolPty">⑧ 真 PTY 终端</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>
+                    <button id="devPtyStart" class="btn ghost" data-i18n="dev.termNew">新建会话</button>
+                    <button id="devPtyKill" disabled class="btn ghost" data-i18n="dev.ptyKill">结束</button>
+                    <button id="devPtyCtrlC" disabled class="btn ghost" data-i18n="dev.termCtrlC">中断 (Ctrl+C)</button>
+                  </div>
+                  <div class="dev-tool-row"><span class="muted small" data-i18n="dev.termSessions">终端会话</span><span id="devPtyTabs"></span></div>
                   <p class="muted small" data-i18n="dev.ptyNote">真 PTY（python pty 桥）：启动前强确认；会话内命令不再逐条确认，高危拦截不作用于会话内，输入行记调用日志。Windows 不支持，明示回退等效通道。</p>
                   <pre id="devPtyOut" class="dev-out dev-pty" tabindex="0"></pre>
                   <div class="dev-tool-row">
@@ -400,6 +445,45 @@
                     <button id="devPtySend" disabled class="btn ghost" data-i18n="dev.ptySend">发送</button>
                     <span id="devPtyMsg" class="muted small"></span>
                   </div>
+                </div>
+                <div class="dev-panel hidden" data-dev-panel="tasks">
+                  <div class="dev-tool-head"><b data-i18n="dev.tasksPreset">预设任务（探测自项目清单）</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>
+                    <button type="button" class="btn ghost" id="devTasksRefresh" data-i18n="dev.refresh">↻ 刷新</button>
+                  </div>
+                  <div id="devTaskPresets" class="dev-task-list"></div>
+                  <div class="dev-tool-head"><b data-i18n="dev.tasksCustom">自定义任务</b></div>
+                  <div id="devTaskCustom" class="dev-task-list"></div>
+                  <div class="dev-tool-row">
+                    <input id="devTaskName" class="dev-input" data-i18n-ph="dev.taskNamePh" placeholder="任务名">
+                    <input id="devTaskCmd" class="dev-input dev-cmd" data-i18n-ph="dev.taskCmdPh" placeholder="命令（运行前弹确认）" spellcheck="false">
+                    <button type="button" class="btn ghost" id="devTaskAdd" data-i18n="dev.taskAdd">添加</button>
+                    <span id="devTaskMsg" class="muted small"></span>
+                  </div>
+                  <pre id="devTaskOut" class="dev-out"></pre>
+                  <div class="dev-tool-head"><b data-i18n="dev.taskLocations">输出定位（点开文件行）</b></div>
+                  <div id="devTaskLocations" class="dev-locations"></div>
+                </div>
+                <div class="dev-panel hidden" data-dev-panel="ai">
+                  <div class="dev-tool-head"><b data-i18n="dev.aiDispatch">派单队列</b><span class="et-badge real" data-i18n="et.real">实接</span>
+                    <button type="button" class="btn ghost" id="devAiRefresh" data-i18n="dev.refresh">↻ 刷新</button>
+                  </div>
+                  <div class="dev-tool-row">
+                    <label class="muted small" data-i18n="dev.aiGroup">群</label>
+                    <select id="devAiGroup" class="dev-input"></select>
+                    <input id="devAiTo" class="dev-input" data-i18n-ph="dev.aiTo" placeholder="派给（账号名）">
+                  </div>
+                  <div class="dev-tool-row">
+                    <input id="devAiInstruction" class="dev-input" data-i18n-ph="dev.aiInstruction" placeholder="指令">
+                    <button type="button" class="btn" id="devAiSend" data-i18n="dev.aiSend">派单</button>
+                    <span id="devAiMsg" class="muted small"></span>
+                  </div>
+                  <div id="devAiDispatches" class="dev-ai-box"></div>
+                  <div class="dev-tool-head"><b data-i18n="dev.aiProposals">提案收件箱</b></div>
+                  <div id="devAiProposals" class="dev-ai-box"></div>
+                  <div class="dev-tool-head"><b data-i18n="dev.aiReceipts">审批收据</b></div>
+                  <div id="devAiReceipts" class="dev-ai-box"></div>
+                  <div class="dev-tool-head"><b data-i18n="dev.aiLog">调用记录</b></div>
+                  <div id="devAiLog" class="dev-log"></div>
                 </div>
                 <div class="dev-panel hidden" data-dev-panel="log">
                   <div class="dev-tool-head"><b data-i18n="dev.toolLog">⑥ 调用记录</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span>
@@ -507,7 +591,24 @@
 <script src="mention.js"></script>
 <script src="annotate.js"></script>
 <script src="scrollLogic.js"></script>
+<div id="devPaletteModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-backdrop" id="devPaletteBackdrop"></div>
+  <div class="modal-card dev-palette-card">
+    <h3 id="devPaletteTitle">EternaTide</h3>
+    <input id="devPaletteInput" class="dev-input" spellcheck="false" autocomplete="off">
+    <div id="devPaletteList" class="dev-palette-list" role="listbox"></div>
+  </div>
+</div>
+<div id="devShortcutsModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-backdrop" id="devShortcutsBackdrop"></div>
+  <div class="modal-card">
+    <h3 data-i18n="dev.shortcuts">快捷键</h3>
+    <div id="devShortcutsList"></div>
+    <div class="form-row" style="justify-content:flex-end"><button type="button" class="btn ghost" id="devShortcutsClose">✕</button></div>
+  </div>
+</div>
 <script src="eternatide.js"></script>
+<script src="etDev.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>
