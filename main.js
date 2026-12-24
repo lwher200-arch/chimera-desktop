@@ -627,6 +627,38 @@ function registerIpc() {
   apiHandle('api:toggle-follow', (_e, { name }) => client.toggleFollow(sessionToken(), name));
   apiHandle('api:following-feed', (_e, { limit, before_id, since }) => client.getFollowingFeed(sessionToken(), { limit, before_id, since }));
   apiHandle('api:update-me', (_e, { patch }) => client.updateMe(sessionToken(), patch));
+  // 社区四批同步（2026-12-25）：新接口 IPC，全部走 guardApi（401 清会话）。
+  apiHandle('api:checkin', (_e, { name } = {}) => client.getCheckin(sessionToken(), name || null));
+  apiHandle('api:checkin-post', () => client.postCheckin(sessionToken()));
+  apiHandle('api:polls', (_e, { teamId } = {}) => client.getPolls(sessionToken(), teamId || null));
+  apiHandle('api:poll-create', (_e, payload = {}) => client.createPoll(sessionToken(), payload));
+  apiHandle('api:poll-vote', (_e, { id, optionIds } = {}) => client.votePoll(sessionToken(), id, optionIds || []));
+  apiHandle('api:hot', (_e, { limit } = {}) => client.getHot(sessionToken(), limit || 10));
+  apiHandle('api:topics', () => client.getTopics(sessionToken()));
+  apiHandle('api:activity', (_e, { limit } = {}) => client.getActivity(sessionToken(), limit || 20));
+  apiHandle('api:favorites', () => client.getFavorites(sessionToken()));
+  apiHandle('api:favorite-set', (_e, { postId, on } = {}) => client.setFavorite(sessionToken(), postId, !!on));
+  apiHandle('api:profile-status', (_e, { preset, text } = {}) => client.setProfileStatus(sessionToken(), preset, text || ''));
+  apiHandle('api:visit-privacy', (_e, { hide } = {}) => client.setVisitPrivacy(sessionToken(), !!hide));
+  apiHandle('api:space', (_e, { name } = {}) => client.getSpace(sessionToken(), name));
+  apiHandle('api:visits', (_e, { name } = {}) => client.getVisits(sessionToken(), name));
+  apiHandle('api:visit-record', (_e, { name } = {}) => client.recordVisit(sessionToken(), name));
+  apiHandle('api:guestbook', (_e, { name } = {}) => client.getGuestbook(sessionToken(), name));
+  apiHandle('api:guestbook-post', (_e, { name, text } = {}) => client.postGuestbook(sessionToken(), name, text));
+  apiHandle('api:guestbook-delete', (_e, { name, entryId } = {}) => client.deleteGuestbook(sessionToken(), name, entryId));
+  apiHandle('api:post-feature', (_e, { id, featured } = {}) => client.featurePost(sessionToken(), id, !!featured));
+  apiHandle('api:post-accept', (_e, { rootId, replyId } = {}) => client.acceptReply(sessionToken(), rootId, replyId));
+  apiHandle('api:works', (_e, { limit } = {}) => client.getWorks(sessionToken(), limit || 50));
+  apiHandle('api:work-star', (_e, { id, on } = {}) => client.starWork(sessionToken(), id, !!on));
+  apiHandle('api:work-create', (_e, payload = {}) => client.createWork(sessionToken(), payload));
+  apiHandle('api:snippets', (_e, { limit } = {}) => client.getSnippets(sessionToken(), limit || 50));
+  apiHandle('api:snippet-create', (_e, payload = {}) => client.createSnippet(sessionToken(), payload));
+  apiHandle('api:snippet-delete', (_e, { id } = {}) => client.deleteSnippet(sessionToken(), id));
+  apiHandle('api:projects', () => client.getProjects(sessionToken()));
+  apiHandle('api:project-create', (_e, payload = {}) => client.createProject(sessionToken(), payload));
+  apiHandle('api:project-star', (_e, { id, on } = {}) => client.starProject(sessionToken(), id, !!on));
+  apiHandle('api:project-delete', (_e, { id } = {}) => client.deleteProject(sessionToken(), id));
+
   // ---- 通知中心（v0.3.15，只做 @提醒；v0.3.20：列表列全部类型，徽标只计 @） ----
   // GET /api/notifications 回 {ok, notifications, unreadCount}；v0.3.20 起
   // 桌面端展示全部类型（mention/reply/like/follow），@未读数仍由渲染进程

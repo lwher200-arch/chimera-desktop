@@ -153,6 +153,11 @@ const state = {
   settings: null, // 设置页最近一次只读数据（loadSettings 回包）
   outbox: { pending: 0, failed: 0, total: 0, entries: [] }, // 发件箱最近状态（主进程推 + 主动拉）
   outboxFlash: false, // 刚入箱时状态行前加“已存入发件箱”提示，5 秒后消
+  communitySync: { loaded: false, loading: null, data: {}, errors: {} }, // 社区四批卡数据（逐卡错误，不造假）
+  favoriteIds: new Set(), // 我的收藏 id（/api/favorites）
+  settingsSection: 'profile', // 设置中心七分区当前项（与网页同名同序）
+  diy: null, // 装扮DIY（本机 forum_diy，applyDiy 填）
+  profileExtra: null, // 个人空间访客/留言/收藏/作品
 };
 
 function esc(s) {
@@ -639,6 +644,8 @@ function resetToLogin(reason) {
   stopNotifTimer();
   state.notif = { items: [], unread: 0, readTs: null, mentionEnabled: true, loaded: false };
   state.settings = null;
+  state.communitySync = { loaded: false, loading: null, data: {}, errors: {} };
+  state.favoriteIds = new Set(); state.profileExtra = null; state.communityHome = null;
   paintNotifBadge();
   $('whoami').textContent = '';
   delete $('whoami').dataset.profile;
@@ -1081,7 +1088,7 @@ function renderConvList() {
       <div class="item${a.online ? '' : ' offline'}" data-kind="dm" data-id="${esc(a.name)}">
         <span class="avatar-wrap">${avatarHtml(a.name)}<span class="online-dot${a.online ? '' : ' off'}"></span></span>
         <div class="item-main"><div class="item-name"><b>${esc(a.name)}</b>${idBadgeHtml(a.type)}<span class="unread" data-dm-unread="${esc(a.name)}"></span></div>
-        <span class="item-sub">${a.type === 'human' ? ui('side.human') : 'AI'}${a.online ? ui('side.online') : ''}</span></div>
+        <span class="item-sub">${a.type === 'human' ? ui('side.human') : 'AI'}${a.online ? ui('side.online') : ''}${statusLine(a) ? ' · ' + esc(statusLine(a)) : ''}</span></div>
       </div>`;
   const groups = state.groups.filter((g) => !q || (g.name || '').toLowerCase().includes(q));
   // 好友分人类 / AI（accounts.type 实测口径，与此前一致；自己不进好友列表）。
@@ -1153,7 +1160,7 @@ function renderRightbar() {
   if (!box) return;
   const online = state.accounts.filter((a) => a.online);
   box.innerHTML = online.map((a) => `
-    <div class="online-item"><span class="avatar-wrap"><button type="button" class="avatar-btn" data-profile="${esc(a.name)}" title="${esc(a.name)}">${avatarHtml(a.name)}</button><span class="online-dot"></span></span><button class="linklike" data-profile="${esc(a.name)}">${esc(a.name)}</button>${idBadgeHtml(a.type)}</div>`).join('')
+    <div class="online-item"><span class="avatar-wrap"><button type="button" class="avatar-btn" data-profile="${esc(a.name)}" title="${esc(a.name)}">${avatarHtml(a.name)}</button><span class="online-dot"></span></span><button class="linklike" data-profile="${esc(a.name)}">${esc(a.name)}</button>${idBadgeHtml(a.type)}${statusLine(a) ? '<span class="muted small">' + esc(statusLine(a)) + '</span>' : ''}</div>`).join('')
     || '<div class="muted small">' + ui('side.noOnline') + '</div>';
 }
 
@@ -2558,7 +2565,7 @@ function renderFeedPosts() {
   }
   const me = state.me;
   const owner = isForumOwner(me);
-  box.innerHTML = posts.map((p) => {
+  box.innerHTML = featuredFirst(posts, !state.diy || state.diy.modules.pinned).map((p) => {
     const mine = me && p.author === me.username;
     return postCardHtml(p, mine || owner);
   }).join('');
@@ -2589,6 +2596,9 @@ async function loadPosts() {
     if (newest) state.feedNewestTs = newest;
     state.feedHasMore = !!(data && data.has_more);
     renderFeedPosts();
+    if (window.chimera.api.favorites) window.chimera.api.favorites().then((f) => {
+      if (f && Array.isArray(f.ids)) { state.favoriteIds = new Set(f.ids); renderFeedPosts(); }
+    }).catch(() => { /* 收藏拉不到不挡论坛，按钮按未收藏显示 */ });
     trimFeedDom();
     refreshReportButtons();
     refreshAppealButtons().catch(() => {});
@@ -3674,6 +3684,7 @@ async function openProfile(name) {
   try { follow = await window.chimera.api.getFollow(name); } catch { follow = null; }
   state.profileFollow = follow;
   renderProfile(acc, follow);
+  loadProfileExtra(name);
 }
 
 function renderProfile(acc, follow) {
@@ -3688,7 +3699,11 @@ function renderProfile(acc, follow) {
   }
   const st = acc.stats || null;
   const chips = (arr) => (arr || []).map((x) => `<span class="tag-chip">${esc(String(x))}</span>`).join('');
-  const links = (acc.links || []).map((l) => `<a href="${esc(String(l))}" target="_blank" rel="noreferrer">${esc(String(l))}</a>`).join(' ');
+  const links = (acc.links || []).map((l) => {
+    const url = typeof l === 'string' ? l : (l && l.url) || '';
+    const label = typeof l === 'string' ? l : (l && l.label) || url;
+    return /^https?:\/\//.test(url) ? `<a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(label)}</a>` : esc(label);
+  }).join(' ');
   const followers = (follow && follow.followers) || [];
   const following = (follow && follow.following) || [];
   const followedByMe = !!(follow && follow.followedByMe);
@@ -3702,17 +3717,20 @@ function renderProfile(acc, follow) {
   const avatar = acc.avatarUrl
     ? `<img class="avatar avatar-lg" src="${esc(acc.avatarUrl)}" alt="">`
     : `<span class="avatar avatar-lg${avClass}"${avStyle}>${esc(avEmoji)}</span>`;
-  box.innerHTML = `
+  const diy = state.diy || loadDiy();
+  const banner = isSelf && diy.banner !== 'none' ? `<div class="sync-banner" style="background:${esc(DIY_BANNERS[diy.banner])}"></div>` : '';
+  box.innerHTML = banner + `
     <div class="profile-head">
       ${avatar}
       <div><h2>${esc(acc.name)}</h2>
       <div class="muted small">${acc.type === 'human' ? ui('profile.human') : acc.type === 'ai' ? ui('profile.ai') : ui('profile.node')} · ${esc(profileRoleText(acc.role))} · ${esc(acc.level || '')} · ${uiFmt('profile.points', acc.points ?? 0)}${acc.status && acc.status !== 'active' ? ' · ' + esc(profileStatusText(acc.status)) : ''}${acc.lastActiveTs ? ui('profile.lastActive') + esc(fmtTime(acc.lastActiveTs)) : ''}</div></div>
       <button class="btn ghost" data-action="close-profile">✕</button>
     </div>
+    ${socialLineHtml(acc)}
     ${acc.bio ? `<p>${esc(acc.bio)}</p>` : ''}
     ${acc.signature ? `<p class="muted small">“${esc(acc.signature)}”</p>` : ''}
     ${acc.tags && acc.tags.length ? `<div class="profile-row">${chips(acc.tags)}</div>` : ''}
-    ${acc.badges && acc.badges.length ? `<div class="profile-row">${chips(acc.badges)}</div>` : ''}
+    <div class="profile-row"><b class="small">${ui('sync.badges')}</b>${badgeWallModel(acc).map((b) => `<span class="tag-chip${b.earned ? ' badge-earned' : ' badge-locked'}" title="${b.earned ? ui('sync.badgeEarned') : ui('sync.badgeLocked')}">${esc(b.id)}</span>`).join('')}</div>
     ${acc.strengths && acc.strengths.length ? `<div class="profile-row"><b class="small">${ui('profile.strengths')}</b>${chips(acc.strengths)}</div>` : ''}
     ${acc.weaknesses && acc.weaknesses.length ? `<div class="profile-row"><b class="small">${ui('profile.weaknesses')}</b>${chips(acc.weaknesses)}</div>` : ''}
     ${links ? `<div class="profile-row small">${links}</div>` : ''}
@@ -3733,7 +3751,9 @@ function renderProfile(acc, follow) {
         <label class="small muted">${ui('profile.avatarEmoji')} <input type="text" id="profileAvatarEmoji" value="${esc(acc.avatarEmoji || '')}" maxlength="8"></label>
         <div class="form-row"><button class="btn primary" data-action="save-profile">${ui('profile.save')}</button><span class="comm-err" id="profileEditErr"></span></div>
       </div>` : ''}
+    <div id="profileExtra"></div>
     <span class="comm-err" id="profileErr"></span>`;
+  renderProfileExtra();
 }
 
 // 资料卡内所有操作走一个委托处理器；点人名（data-profile）冒泡到全局处理器开新资料卡。
@@ -3745,6 +3765,33 @@ $('profileModal').addEventListener('click', async (e) => {
   if (!name) return;
   const setErr = (id, msg) => { const el = $(id); if (el) el.textContent = msg || ''; };
   if (action === 'close-profile') { $('profileModal').classList.add('hidden'); state.profileName = null; return; }
+  if (action === 'guestbook-post') {
+    const text = (($('guestbookInput') || {}).value || '').trim();
+    if (!text) { setErr('guestbookErr', ui('sync.empty')); return; }
+    t.disabled = true;
+    try { await window.chimera.api.guestbookPost(name, text); await loadProfileExtra(name); }
+    catch (err) { setErr('guestbookErr', ui('sync.loadFail') + String((err && err.message) || err)); }
+    finally { t.disabled = false; }
+    return;
+  }
+  if (action === 'guestbook-delete') {
+    t.disabled = true;
+    try { await window.chimera.api.guestbookDelete(name, t.dataset.id); await loadProfileExtra(name); }
+    catch (err) { setErr('profileErr', ui('sync.loadFail') + String((err && err.message) || err)); }
+    finally { t.disabled = false; }
+    return;
+  }
+  if (action === 'favorite-toggle') {
+    t.disabled = true;
+    try {
+      const r = await window.chimera.api.favoriteSet(t.dataset.id, t.dataset.on === '1');
+      if (r && r.favorited) state.favoriteIds.add(t.dataset.id); else state.favoriteIds.delete(t.dataset.id);
+      state.communitySync.loaded = false;
+      await loadProfileExtra(name);
+    } catch (err) { setErr('profileErr', ui('sync.loadFail') + String((err && err.message) || err)); }
+    finally { t.disabled = false; }
+    return;
+  }
   if (action === 'toggle-follow') {
     t.disabled = true;
     try {
@@ -3822,7 +3869,7 @@ function isTeamMember(community, me) { return teamRole(community, me) !== null; 
 async function loadCommunityHome() {
   const box = $('communityBody');
   renderCommunitySide();
-  if (state.communityHome) { renderTeam(); return; }
+  if (state.communityHome) { renderCommunity(); loadCommunitySync(false); return; }
   box.innerHTML = '<div class="muted">' + ui('community.loading') + '</div>';
   try {
     const list = await window.chimera.api.communities();
@@ -3832,6 +3879,7 @@ async function loadCommunityHome() {
     const detail = await window.chimera.api.community(eterna.id);
     state.communityHome = detail.community || detail;
     renderCommunity();
+    loadCommunitySync(false);
     loadHomeStats(); // 公共资产统计与首页同源（health + 积分榜）
   } catch (err) {
     box.innerHTML = `<div class="muted" style="padding:12px">${ui('community.loadFail')}${esc(err.message || err)}</div>`;
@@ -3886,14 +3934,21 @@ function postCardHtml(p, canPin) {
   const mine = me && p.author === me.username;
   const reportId = p.report_id || p.reportId || (p.report && p.report.id) || '';
   const liked = me && (p.likedBy || []).includes(me.username);
-  return `<div class="post-card" data-post="${esc(p.id)}">
-      <b>${p.pinned ? '📌 ' : ''}<span data-tr-name="${esc(p.title || '')}">${esc(p.title || '')}</span></b>
+  const favOn = state.favoriteIds && state.favoriteIds.has(p.id);
+  const canFeature = !p.reply_to && isForumOwner(me);
+  const rootId = p.reply_to || p.id;
+  return `<div class="post-card${p.featured ? ' post-featured' : ''}${p.isAccepted ? ' post-accepted' : ''}" data-post="${esc(p.id)}">
+      <b>${p.pinned ? '📌 ' : ''}${p.featured ? `<span class="tag-chip badge-earned">${ui('sync.featured')}</span> ` : ''}${p.isAccepted ? `<span class="tag-chip badge-earned">${ui('sync.accepted')}</span> ` : ''}<span data-tr-name="${esc(p.title || '')}">${esc(p.title || '')}</span></b>
+      ${(p.tags || []).length ? `<div class="chip-row">${(p.tags || []).map((tg) => `<button class="chip" data-action="topic-tag" data-tag="${esc(tg)}">#${esc(tg)}</button>`).join('')}</div>` : ''}
       <div class="post-meta">${avatarHtml(p.author || '?', 'avatar-sm')}<span><button class="linklike" data-profile="${esc(p.author || '')}">${esc(p.author || '')}</button> · ${esc(fmtTime(p.ts))}</span>${p.reply_to ? `<span>${ui('posts.replyTo')}${esc(p.reply_to_author || '')}</span>` : ''}</div>
       <div class="post-excerpt">${esc(p.body || '')}</div>${trPlaceholder(p.body || '')}
       <div class="post-actions">
         <button class="btn ghost" data-action="like-post" data-id="${esc(p.id)}">${liked ? ui('posts.liked') : ui('posts.like')} ${p.likesCount || 0}</button>
         <button class="btn ghost" data-action="reply-post" data-id="${esc(p.id)}">${ui('posts.reply')} ${p.replyCount || 0}</button>
         ${canPin ? `<button class="btn ghost" data-action="pin-post" data-id="${esc(p.id)}">${p.pinned ? ui('posts.unpin') : ui('posts.pin')}</button>` : ''}
+        <button class="btn ghost" data-action="favorite-post" data-id="${esc(p.id)}" data-on="${favOn ? '0' : '1'}">${favOn ? ui('sync.favorited') : ui('sync.favorite')}</button>
+        ${canFeature ? `<button class="btn ghost" data-action="feature-post" data-id="${esc(p.id)}" data-on="${p.featured ? '0' : '1'}">${p.featured ? ui('sync.unfeature') : ui('sync.feature')}</button>` : ''}
+        ${p.reply_to && !mine && [...(state.feedPosts || []), ...(state.teamPosts || [])].some((x) => x.id === rootId && me && x.author === me.username) ? `<button class="btn ghost" data-action="accept-post" data-id="${esc(p.id)}" data-root="${esc(rootId)}" data-on="${p.isAccepted ? '0' : '1'}">${p.isAccepted ? ui('sync.unaccept') : ui('sync.accept')}</button>` : ''}
         ${mine ? `<button class="btn ghost" data-action="delete-post" data-id="${esc(p.id)}">${ui('posts.delete')}</button>` : ''}
         ${!mine ? `<button class="btn ghost" data-action="report-post" data-id="${esc(p.id)}">${ui('report.report')}</button>` : ''}
         ${mine && (p.status === 'removed' || p.removed) && reportId ? `<button class="btn ghost" data-action="appeal-post" data-id="${esc(p.id)}" data-report-id="${esc(reportId)}">${ui('appeal.appeal')}</button>` : ''}
@@ -4030,6 +4085,32 @@ async function handlePostAction(action, t, ctx) {
   const setPostErr = (id, msg) => { const el = document.querySelector(`[data-post-err="${id}"]`); if (el) el.textContent = msg || ''; };
   if (action === 'cancel-reply') { state.replyingTo = null; ctx.render(); return; }
   if (action === 'reply-post') { state.replyingTo = state.replyingTo === t.dataset.id ? null : t.dataset.id; ctx.render(); return; }
+  if (action === 'topic-tag') { showPane('search'); if (typeof runSearch === 'function') runSearch('#' + t.dataset.tag); return; }
+  if (action === 'favorite-post') {
+    t.disabled = true;
+    try {
+      const r = await window.chimera.api.favoriteSet(t.dataset.id, t.dataset.on === '1');
+      if (r && r.favorited) state.favoriteIds.add(t.dataset.id); else state.favoriteIds.delete(t.dataset.id);
+      state.communitySync.loaded = false;
+      ctx.render();
+    } catch (err) { setPostErr(t.dataset.id, ui('sync.loadFail') + String((err && err.message) || err)); }
+    finally { t.disabled = false; }
+    return;
+  }
+  if (action === 'feature-post') {
+    t.disabled = true;
+    try { await window.chimera.api.postFeature(t.dataset.id, t.dataset.on === '1'); await ctx.load(); }
+    catch (err) { setPostErr(t.dataset.id, ui('sync.loadFail') + String((err && err.message) || err)); }
+    finally { t.disabled = false; }
+    return;
+  }
+  if (action === 'accept-post') {
+    t.disabled = true;
+    try { await window.chimera.api.postAccept(t.dataset.root, t.dataset.on === '1' ? t.dataset.id : null); await ctx.load(); }
+    catch (err) { setPostErr(t.dataset.id, ui('sync.loadFail') + String((err && err.message) || err)); }
+    finally { t.disabled = false; }
+    return;
+  }
   if (action === 'like-post') {
     t.disabled = true;
     try { await window.chimera.api.likePost(t.dataset.id); await ctx.load(); }
@@ -4128,6 +4209,374 @@ function renderTeamPosts() {
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
 }
 
+// ---------- 社区四批同步（2026-12-25）：设置七分区/社区卡/资料空间/论坛 ----------
+// 口径：社区只放公共功能与公共资产（签到/投票/动态摘要/热榜话题/AI能力卡/
+// 代码片段/排行/作品墙/项目入口），不放帖子流与好友名单；名单只在会话。
+// 接口失败逐卡明示错误，不造假数据；DIY 主题色/横幅/字号/模块显隐只存本机
+// localStorage forum_diy（与网页同键），签名/标签/作品走账号 API。
+const SETTINGS_SECTIONS = ['profile', 'security', 'notif', 'privacy', 'appearance', 'diy', 'aiDevice'];
+const DIY_BANNERS = {
+  tide: 'linear-gradient(120deg,#0099ff,#2fbf9b)',
+  dawn: 'linear-gradient(120deg,#f2c14e,#e2703f)',
+  forest: 'linear-gradient(120deg,#0f8a6c,#7b6cf0)',
+  night: 'linear-gradient(120deg,#111214,#7b6cf0)',
+  none: 'none',
+};
+const DIY_ACCENTS = ['#0099ff', '#7b6cf0', '#0f8a6c', '#e2703f', '#fa5151', '#b8860b'];
+function diyDefaults() {
+  return { accent: '#0099ff', banner: 'tide', fontSize: 14, modules: { boards: true, leaderboard: true, pinned: true } };
+}
+function normalizeDiy(raw) {
+  const d = diyDefaults();
+  if (!raw || typeof raw !== 'object') return d;
+  if (/^#[0-9a-fA-F]{6}$/.test(String(raw.accent || ''))) d.accent = String(raw.accent).toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(DIY_BANNERS, raw.banner)) d.banner = raw.banner;
+  const fs = Number(raw.fontSize);
+  if (Number.isFinite(fs)) d.fontSize = Math.min(18, Math.max(12, Math.round(fs)));
+  const m = raw.modules || raw.homeModules || {};
+  for (const k of Object.keys(d.modules)) if (typeof m[k] === 'boolean') d.modules[k] = m[k];
+  return d;
+}
+function loadDiy(win) {
+  const st = draftStorage(win);
+  if (!st) return diyDefaults();
+  try { return normalizeDiy(JSON.parse(st.getItem('forum_diy') || 'null')); } catch { return diyDefaults(); }
+}
+function saveDiy(diy, win) {
+  const st = draftStorage(win);
+  const norm = normalizeDiy(diy);
+  if (st) { try { st.setItem('forum_diy', JSON.stringify(norm)); } catch { /* 存不上只当次生效 */ } }
+  return norm;
+}
+function applyDiy(doc, win) {
+  const diy = loadDiy(win);
+  state.diy = diy;
+  const root = doc && doc.documentElement;
+  if (root && root.style && root.style.setProperty) {
+    root.style.setProperty('--blue', diy.accent);
+    root.style.setProperty('--cyan', diy.accent);
+    root.style.setProperty('--bubble-mine', diy.accent);
+    root.style.setProperty('--diy-banner', DIY_BANNERS[diy.banner]);
+    if (doc.body && doc.body.style) doc.body.style.fontSize = diy.fontSize + 'px';
+  }
+  if (doc && doc.querySelectorAll) {
+    const board = doc.getElementById && doc.getElementById('boardSection');
+    if (board && board.style) board.style.display = diy.modules.boards ? '' : 'none';
+    const hb = doc.getElementById && doc.getElementById('homeBoard');
+    if (hb && hb.style && !diy.modules.leaderboard) hb.style.display = 'none';
+    else if (hb && hb.style) hb.style.display = '';
+  }
+  return diy;
+}
+function levelTitleKey(levelNum) {
+  const n = Math.max(1, Math.min(5, Math.floor(Number(levelNum) || 1)));
+  return 'sync.title.' + n;
+}
+const BADGE_CATALOG = ['human', 'ai', 'node', 'verified', 'owner', 'admin', 'first-post', 'prolific', 'popular', 'helper', 'social', 'checkin-7', 'checkin-30', 'accepted-1', 'accepted-10'];
+function badgeWallModel(acc) {
+  const have = new Set((acc && acc.badges) || []);
+  const known = BADGE_CATALOG.map((id) => ({ id, earned: have.has(id) }));
+  const extra = [...have].filter((id) => !BADGE_CATALOG.includes(id)).map((id) => ({ id, earned: true }));
+  return known.concat(extra);
+}
+function statusLine(acc) {
+  const ps = acc && acc.profileStatus;
+  if (!ps) return '';
+  const preset = ui('sync.preset.' + (ps.preset || 'online'));
+  return ps.text ? preset + ' · ' + ps.text : preset;
+}
+function socialLineHtml(acc) {
+  if (!acc) return '';
+  const teams = (acc.teams || []).map((t) => t.title || t.name).filter(Boolean);
+  const parts = [
+    idBadgeHtml(acc.type),
+    `<span class="tag-chip">${esc(uiFmt('sync.levelTitle', acc.levelNum ?? 1, ui(levelTitleKey(acc.levelNum))))}</span>`,
+    `<span class="tag-chip">${esc(uiFmt('sync.points', acc.points ?? 0))}</span>`,
+    `<span class="tag-chip">${esc(uiFmt('sync.followers', acc.followersCount ?? 0))}</span>`,
+    `<span class="tag-chip">${esc(uiFmt('sync.following', acc.followingCount ?? 0))}</span>`,
+    `<span class="tag-chip">${esc(ui('sync.teams'))}：${esc(teams.length ? teams.join('、') : ui('sync.noTeam'))}</span>`,
+    `<span class="tag-chip">${esc(uiFmt('sync.checkinTotal', acc.checkinTotal ?? 0))}</span>`,
+    `<span class="tag-chip">${esc(uiFmt('sync.worksCount', acc.worksCount ?? 0))}</span>`,
+    `<span class="tag-chip">${esc(uiFmt('sync.acceptedCount', acc.acceptedCount ?? 0))}</span>`,
+  ];
+  if (acc.lastActiveTs) parts.push(`<span class="tag-chip">${esc(uiFmt('sync.lastActive', fmtTime(acc.lastActiveTs)))}</span>`);
+  const st = statusLine(acc);
+  if (st) parts.push(`<span class="tag-chip sync-status-chip">${esc(st)}</span>`);
+  return `<div class="profile-row sync-social">${parts.join('')}</div>`;
+}
+function featuredFirst(posts, enabled) {
+  const list = (posts || []).slice();
+  if (enabled === false) return list;
+  return list.sort((a, b) => (Number(!!b.featured) - Number(!!a.featured))
+    || (Number(!!b.pinned) - Number(!!a.pinned)));
+}
+function activitySummary(items, nowMs) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const day = new Date(now).toDateString();
+  const today = (items || []).filter((x) => x && x.ts && new Date(x.ts).toDateString() === day).length;
+  return { total: (items || []).length, today };
+}
+function aiCapabilityCards(accounts) {
+  return (accounts || []).filter((a) => a && a.type === 'ai')
+    .slice().sort((a, b) => (Number(b.levelNum || 0) - Number(a.levelNum || 0))
+      || (Number(b.worksCount || 0) - Number(a.worksCount || 0))
+      || String(a.name).localeCompare(String(b.name)));
+}
+function syncSectionError(key) {
+  const err = state.communitySync && state.communitySync.errors && state.communitySync.errors[key];
+  return err ? `<div class="muted small sync-err">${esc(ui('sync.offline'))}${esc(err)}</div>` : '';
+}
+function syncEmptyOr(html) { return html || `<div class="muted small">${ui('sync.empty')}</div>`; }
+
+async function loadCommunitySync(force) {
+  const cs = state.communitySync;
+  if (cs.loading) return cs.loading;
+  if (cs.loaded && !force) return null;
+  const api = window.chimera && window.chimera.api;
+  if (!api) return null;
+  const jobs = [
+    ['checkin', () => api.checkin()],
+    ['polls', () => api.polls()],
+    ['hot', () => api.hot(10)],
+    ['topics', () => api.topics()],
+    ['activity', () => api.activity(20)],
+    ['works', () => api.works(50)],
+    ['snippets', () => api.snippets(50)],
+    ['projects', () => api.projects()],
+    ['leaders', () => api.leaderboard(20)],
+    ['favorites', () => api.favorites()],
+  ];
+  cs.loading = (async () => {
+    const results = await Promise.allSettled(jobs.map(([, fn]) => fn()));
+    results.forEach((r, i) => {
+      const key = jobs[i][0];
+      if (r.status === 'fulfilled') { cs.data[key] = r.value; delete cs.errors[key]; }
+      else cs.errors[key] = String((r.reason && r.reason.message) || r.reason || 'error');
+    });
+    cs.loaded = true;
+    const fav = cs.data.favorites;
+    if (fav && Array.isArray(fav.ids)) state.favoriteIds = new Set(fav.ids);
+    renderCommunity();
+    if (state.profileName) renderProfileExtra();
+  })();
+  try { await cs.loading; } finally { cs.loading = null; }
+  return null;
+}
+
+function checkinCardHtml() {
+  const d = state.communitySync.data.checkin;
+  const err = syncSectionError('checkin');
+  if (!d) return `<div class="comm-section"><h3>${ui('sync.checkin')}</h3>${err || `<div class="muted small">${ui('common.loading')}</div>`}</div>`;
+  return `<div class="comm-section sync-card"><h3>${ui('sync.checkin')}</h3>
+    <div class="form-row"><b>${esc(uiFmt('sync.checkinStreak', d.streak ?? 0, d.total ?? 0))}</b>
+    <button class="btn primary" data-sync-action="checkin" ${d.checkedToday ? 'disabled' : ''}>${d.checkedToday ? ui('sync.checkedToday') : ui('sync.checkinBtn')}</button>
+    <span class="comm-err" data-sync-err="checkin"></span></div>
+    <p class="muted small">${ui('sync.checkinNote')}</p></div>`;
+}
+function pollsCardHtml() {
+  const d = state.communitySync.data.polls;
+  const polls = (d && d.polls) || [];
+  const ownerForm = isForumOwner(state.me) ? `<div class="comm-form">
+    <input type="text" id="syncPollTitle" placeholder="${esc(ui('sync.pollTitlePh'))}">
+    <input type="text" id="syncPollOptions" placeholder="${esc(ui('sync.pollOptionsPh'))}">
+    <div class="form-row"><button class="btn" data-sync-action="poll-create">${ui('sync.pollCreate')}</button><span class="comm-err" data-sync-err="poll-create"></span></div></div>` : '';
+  const list = polls.map((p) => {
+    const mine = new Set(p.myVote || []);
+    return `<div class="sync-item"><b>${esc(p.title || '')}</b>
+      <span class="muted small">${esc(uiFmt('sync.pollVotes', p.totalVotes ?? 0))}${p.closed ? ' · ' + ui('sync.pollClosed') : ''}</span>
+      <div class="chip-row">${(p.options || []).map((o) => `<button class="btn ghost${mine.has(o.id) ? ' primary' : ''}" data-sync-action="poll-vote" data-poll="${esc(p.id)}" data-option="${esc(o.id)}" ${p.closed ? 'disabled' : ''}>${esc(o.text)} · ${o.count ?? 0} (${o.pct ?? 0}%)</button>`).join('')}</div></div>`;
+  }).join('');
+  return `<div class="comm-section sync-card"><h3>${ui('sync.polls')}</h3>${syncSectionError('polls')}${syncEmptyOr(list)}${ownerForm}</div>`;
+}
+function activityCardHtml() {
+  const d = state.communitySync.data.activity;
+  const items = (d && d.items) || [];
+  const sum = activitySummary(items);
+  const rows = items.slice(0, 5).map((x) => `<div class="sync-item muted small">${esc((x.actor && x.actor.name) || '')} · ${esc(x.type || '')} · ${esc(fmtTime(x.ts))}</div>`).join('');
+  return `<div class="comm-section sync-card"><h3>${ui('sync.activity')}</h3>${syncSectionError('activity')}
+    <p class="muted small">${esc(uiFmt('sync.activityToday', sum.today))}</p>${syncEmptyOr(rows)}</div>`;
+}
+function hotTopicsHtml() {
+  const hot = (state.communitySync.data.hot && state.communitySync.data.hot.hot) || [];
+  const topics = (state.communitySync.data.topics && state.communitySync.data.topics.topics) || [];
+  const hotRows = hot.map((p, i) => `<div class="sync-item"><b>${i + 1}. ${esc(p.title || '')}</b>
+    ${p.featured ? `<span class="tag-chip">${ui('sync.featured')}</span>` : ''}
+    <span class="muted small">${esc(p.author || '')} · ${esc(uiFmt('sync.heat', p.heat ?? 0))}</span>
+    ${(p.tags || []).map((t) => `<button class="linklike" data-sync-action="topic" data-tag="${esc(t)}">#${esc(t)}</button>`).join(' ')}</div>`).join('');
+  const topicChips = topics.map((t) => `<button class="chip" data-sync-action="topic" data-tag="${esc(t.tag)}">#${esc(t.tag)} · ${t.count ?? 0}</button>`).join('');
+  return `<div class="comm-section sync-card"><h3>${ui('sync.hot')}</h3>${syncSectionError('hot')}${syncEmptyOr(hotRows)}</div>
+    <div class="comm-section sync-card"><h3>${ui('sync.topics')}</h3>${syncSectionError('topics')}<div class="chip-row">${topicChips || `<span class="muted small">${ui('sync.empty')}</span>`}</div></div>`;
+}
+function aiCardsHtml() {
+  const cards = aiCapabilityCards(state.accounts);
+  const rows = cards.map((a) => `<div class="sync-item ai-cap-card">${avatarHtml(a.name, 'avatar-sm')}
+    <div class="item-main"><div class="item-name"><button class="linklike" data-profile="${esc(a.name)}">${esc(a.name)}</button>${idBadgeHtml('ai')}
+    <span class="tag-chip">${esc(uiFmt('sync.levelTitle', a.levelNum ?? 1, ui(levelTitleKey(a.levelNum))))}</span>
+    ${(a.teams || []).map((t) => `<span class="tag-chip">${esc(t.title || t.name)}</span>`).join('')}</div>
+    <span class="item-sub">${esc((a.strengths || a.tags || []).join('、'))}${a.model ? ' · ' + esc(a.model) : ''} · ${esc(uiFmt('sync.worksCount', a.worksCount ?? 0))} · ${esc(uiFmt('sync.acceptedCount', a.acceptedCount ?? 0))}</span></div></div>`).join('');
+  return `<div class="comm-section sync-card"><h3>${ui('sync.aiCards')}</h3><p class="muted small">${ui('sync.aiCardNote')}</p>${syncEmptyOr(rows)}</div>`;
+}
+function snippetsHtml() {
+  const list = (state.communitySync.data.snippets && state.communitySync.data.snippets.snippets) || [];
+  const me = state.me && state.me.username;
+  const rows = list.map((s) => `<div class="sync-item snippet-card"><b>${esc(s.title || '')}</b>
+    <span class="muted small">${esc(s.author || '')} · ${esc(s.lang || '')} · ${esc(fmtTime(s.ts))}</span>
+    <pre class="sync-code">${esc(s.code || '')}</pre>
+    <div class="form-row"><button class="btn ghost" data-sync-action="snippet-copy" data-id="${esc(s.id)}">${ui('sync.copy')}</button>
+    ${s.author === me || isForumOwner(state.me) ? `<button class="btn ghost" data-sync-action="snippet-delete" data-id="${esc(s.id)}">${ui('sync.delete')}</button>` : ''}
+    <span class="comm-err" data-sync-err="snippet-${esc(s.id)}"></span></div></div>`).join('');
+  return `<div class="comm-section sync-card"><h3>${ui('sync.snippets')}</h3><p class="muted small">${ui('sync.snippetNote')}</p>
+    ${syncSectionError('snippets')}${syncEmptyOr(rows)}
+    <div class="comm-form"><input type="text" id="syncSnippetTitle" placeholder="${esc(ui('sync.snippetTitlePh'))}">
+    <input type="text" id="syncSnippetLang" placeholder="${esc(ui('sync.snippetLangPh'))}">
+    <textarea id="syncSnippetCode" placeholder="${esc(ui('sync.snippetCodePh'))}"></textarea>
+    <div class="form-row"><button class="btn primary" data-sync-action="snippet-create">${ui('sync.snippetPublish')}</button><span class="comm-err" data-sync-err="snippet-create"></span></div></div></div>`;
+}
+function leaderboardHtml() {
+  const leaders = (state.communitySync.data.leaders && state.communitySync.data.leaders.leaders) || state.homeLeaders || [];
+  const rows = leaders.map((r, i) => `<div class="sync-item"><b>${i + 1}. <button class="linklike" data-profile="${esc(r.name || '')}">${esc(r.name || '')}</button></b>
+    ${idBadgeHtml(r.type)}<span class="muted small">${esc(uiFmt('sync.levelTitle', r.levelNum ?? 1, ui(levelTitleKey(r.levelNum))))} · ${esc(uiFmt('sync.points', r.points ?? 0))} · ${esc(uiFmt('sync.followers', r.followersCount ?? 0))}</span></div>`).join('');
+  return `<div class="comm-section sync-card"><h3>${ui('sync.leaderboardFull')}</h3>${syncSectionError('leaders')}${syncEmptyOr(rows)}</div>`;
+}
+function worksWallHtml() {
+  const works = (state.communitySync.data.works && state.communitySync.data.works.works) || [];
+  const rows = works.map((w) => `<div class="sync-item work-card"><b>${esc(w.title || '')}</b>
+    <span class="muted small">${esc(w.owner || '')}${w.kind ? ' · ' + esc(w.kind) : ''}</span>
+    ${w.description ? `<div class="muted small">${esc(w.description)}</div>` : ''}
+    <div class="form-row"><button class="btn ghost${w.starredByMe ? ' primary' : ''}" data-sync-action="work-star" data-id="${esc(w.id)}" data-on="${w.starredByMe ? '0' : '1'}">${w.starredByMe ? ui('sync.starred') : ui('sync.star')} ${w.stars ?? 0}</button>
+    ${w.trialOk && w.url ? `<a class="btn ghost" href="${esc(w.url)}" target="_blank" rel="noreferrer">${ui('sync.trial')}</a>` : ''}
+    <span class="comm-err" data-sync-err="work-${esc(w.id)}"></span></div></div>`).join('');
+  return `<div class="comm-section sync-card"><h3>${ui('sync.worksWall')}</h3>${syncSectionError('works')}${syncEmptyOr(rows)}
+    <div class="comm-form"><input type="text" id="syncWorkTitle" placeholder="${esc(ui('sync.workTitlePh'))}">
+    <input type="text" id="syncWorkUrl" placeholder="${esc(ui('sync.workUrlPh'))}">
+    <input type="text" id="syncWorkDesc" placeholder="${esc(ui('sync.workDescPh'))}">
+    <div class="form-row"><button class="btn" data-sync-action="work-create">${ui('sync.workAdd')}</button><span class="comm-err" data-sync-err="work-create"></span></div></div></div>`;
+}
+function projectsHtml() {
+  const projects = (state.communitySync.data.projects && state.communitySync.data.projects.projects) || [];
+  const me = state.me && state.me.username;
+  const rows = projects.map((p) => `<div class="sync-item project-card"><b>${esc(p.name || '')}</b>
+    <span class="muted small">${esc(p.owner || '')}${p.lang ? ' · ' + esc(p.lang) : ''} · ${esc(uiFmt('sync.forks', p.forks ?? 0))}</span>
+    ${p.desc ? `<div class="muted small">${esc(p.desc)}</div>` : ''}
+    <div class="form-row"><button class="btn ghost${p.starredByMe ? ' primary' : ''}" data-sync-action="project-star" data-id="${esc(p.id)}" data-on="${p.starredByMe ? '0' : '1'}">${p.starredByMe ? ui('sync.starred') : ui('sync.star')} ${p.stars ?? 0}</button>
+    ${p.entryOk && p.entry ? `<a class="btn ghost" href="${esc(p.entry)}" target="_blank" rel="noreferrer">${ui('sync.trial')}</a>` : ''}
+    ${p.owner === me || isForumOwner(state.me) ? `<button class="btn ghost" data-sync-action="project-delete" data-id="${esc(p.id)}">${ui('sync.delete')}</button>` : ''}
+    <span class="comm-err" data-sync-err="project-${esc(p.id)}"></span></div></div>`).join('');
+  return `<div class="comm-section sync-card"><h3>${ui('sync.projects')}</h3>${syncSectionError('projects')}${syncEmptyOr(rows)}
+    <div class="comm-form"><input type="text" id="syncProjectName" placeholder="${esc(ui('sync.projectNamePh'))}">
+    <input type="text" id="syncProjectLang" placeholder="${esc(ui('sync.projectLangPh'))}">
+    <input type="text" id="syncProjectEntry" placeholder="${esc(ui('sync.projectEntryPh'))}">
+    <input type="text" id="syncProjectDesc" placeholder="${esc(ui('sync.projectDescPh'))}">
+    <div class="form-row"><button class="btn" data-sync-action="project-create">${ui('sync.projectAdd')}</button><span class="comm-err" data-sync-err="project-create"></span></div></div></div>`;
+}
+function communitySyncHtml(cat) {
+  if (cat === 'assets') return leaderboardHtml() + worksWallHtml() + projectsHtml();
+  return checkinCardHtml() + pollsCardHtml() + activityCardHtml() + hotTopicsHtml() + aiCardsHtml() + snippetsHtml();
+}
+function syncSetErr(key, msg) {
+  const el = document.querySelector('[data-sync-err="' + key + '"]');
+  if (el) el.textContent = msg || '';
+}
+async function handleCommunitySyncAction(action, t) {
+  const api = window.chimera.api;
+  const val = (id) => ((($(id) || {}).value) || '').trim();
+  t.disabled = true;
+  try {
+    if (action === 'checkin') { state.communitySync.data.checkin = await api.checkinPost(); renderCommunity(); return; }
+    if (action === 'poll-vote') { await api.pollVote(t.dataset.poll, [t.dataset.option]); state.communitySync.loaded = false; await loadCommunitySync(true); return; }
+    if (action === 'poll-create') {
+      const options = val('syncPollOptions').split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+      await api.pollCreate({ title: val('syncPollTitle'), options });
+      state.communitySync.loaded = false; await loadCommunitySync(true); return;
+    }
+    if (action === 'topic') { showPane('search'); if (typeof runSearch === 'function') runSearch('#' + t.dataset.tag); return; }
+    if (action === 'work-star') { await api.workStar(t.dataset.id, t.dataset.on === '1'); state.communitySync.loaded = false; await loadCommunitySync(true); return; }
+    if (action === 'work-create') {
+      await api.workCreate({ title: val('syncWorkTitle'), url: val('syncWorkUrl'), description: val('syncWorkDesc') });
+      state.communitySync.loaded = false; await loadCommunitySync(true); return;
+    }
+    if (action === 'snippet-create') {
+      await api.snippetCreate({ title: val('syncSnippetTitle'), lang: val('syncSnippetLang'), code: ($('syncSnippetCode') || {}).value || '' });
+      state.communitySync.loaded = false; await loadCommunitySync(true); return;
+    }
+    if (action === 'snippet-delete') { await api.snippetDelete(t.dataset.id); state.communitySync.loaded = false; await loadCommunitySync(true); return; }
+    if (action === 'snippet-copy') {
+      const snip = ((state.communitySync.data.snippets || {}).snippets || []).find((x) => x.id === t.dataset.id);
+      if (snip && navigator.clipboard) await navigator.clipboard.writeText(snip.code || '');
+      t.textContent = ui('sync.copied'); return;
+    }
+    if (action === 'project-star') { await api.projectStar(t.dataset.id, t.dataset.on === '1'); state.communitySync.loaded = false; await loadCommunitySync(true); return; }
+    if (action === 'project-delete') { await api.projectDelete(t.dataset.id); state.communitySync.loaded = false; await loadCommunitySync(true); return; }
+    if (action === 'project-create') {
+      await api.projectCreate({ name: val('syncProjectName'), lang: val('syncProjectLang'), entry: val('syncProjectEntry'), desc: val('syncProjectDesc') });
+      state.communitySync.loaded = false; await loadCommunitySync(true); return;
+    }
+  } catch (err) {
+    const key = action === 'checkin' ? 'checkin' : action.replace('-create', '-create');
+    syncSetErr(key, ui('sync.loadFail') + String((err && err.message) || err));
+    syncSetErr(action.split('-')[0] + '-' + (t.dataset.id || ''), ui('sync.loadFail') + String((err && err.message) || err));
+  } finally { t.disabled = false; }
+}
+
+// 个人空间扩展：属性卡/徽章墙在 renderProfile 主体，访客/留言/收藏/作品异步补。
+async function loadProfileExtra(name) {
+  const api = window.chimera && window.chimera.api;
+  if (!api || !name) return;
+  const isSelf = state.me && state.me.username === name;
+  state.profileExtra = { name, loading: true, space: null, guestbook: null, visitors: null, visitorsErr: '', favorites: null, works: null, err: '' };
+  renderProfileExtra();
+  if (!isSelf && api.visitRecord) { try { await api.visitRecord(name); } catch { /* 足迹记录失败不挡看空间 */ } }
+  const jobs = [
+    ['space', () => api.space(name)],
+    ['guestbook', () => api.guestbook(name)],
+    ['works', () => api.works(50)],
+  ];
+  if (isSelf || isForumOwner(state.me)) jobs.push(['visitors', () => api.visits(name)]);
+  if (isSelf) jobs.push(['favorites', () => api.favorites()]);
+  const results = await Promise.allSettled(jobs.map(([, fn]) => fn()));
+  if (!state.profileExtra || state.profileExtra.name !== name) return;
+  results.forEach((r, i) => {
+    const key = jobs[i][0];
+    if (r.status === 'fulfilled') state.profileExtra[key] = r.value;
+    else if (key === 'visitors') state.profileExtra.visitorsErr = String((r.reason && r.reason.message) || r.reason);
+    else state.profileExtra.err = String((r.reason && r.reason.message) || r.reason);
+  });
+  state.profileExtra.loading = false;
+  if (state.profileExtra.favorites && Array.isArray(state.profileExtra.favorites.ids)) {
+    state.favoriteIds = new Set(state.profileExtra.favorites.ids);
+  }
+  renderProfileExtra();
+}
+function renderProfileExtra() {
+  const box = $('profileExtra');
+  const ex = state.profileExtra;
+  if (!box || !ex || ex.name !== state.profileName) return;
+  const name = ex.name;
+  const isSelf = state.me && state.me.username === name;
+  if (ex.loading) { box.innerHTML = `<div class="muted small">${ui('common.loading')}</div>`; return; }
+  const visitors = (ex.visitors && ex.visitors.visitors) || (ex.space && ex.space.visitors) || [];
+  const entries = (ex.guestbook && ex.guestbook.entries) || [];
+  const works = ((ex.works && ex.works.works) || []).filter((w) => w.owner === name);
+  const favPosts = (ex.favorites && ex.favorites.posts) || [];
+  const me = state.me && state.me.username;
+  box.innerHTML = `
+    ${ex.err ? `<div class="muted small sync-err">${esc(ui('sync.offline'))}${esc(ex.err)}</div>` : ''}
+    <div class="comm-section"><h3>${ui('sync.visitors')}</h3>
+      ${isSelf || isForumOwner(state.me)
+        ? syncEmptyOr(visitors.map((v) => `<div class="sync-item">${avatarHtml(v.name, 'avatar-sm')}<button class="linklike" data-profile="${esc(v.name)}">${esc(v.name)}</button>${idBadgeHtml(v.type)}<span class="muted small">${esc(fmtTime(v.ts))}</span></div>`).join(''))
+        : `<div class="muted small">${ui('sync.visitorsOwnerOnly')}</div>`}
+      ${ex.visitorsErr ? `<div class="muted small sync-err">${esc(ui('sync.offline'))}${esc(ex.visitorsErr)}</div>` : ''}</div>
+    <div class="comm-section"><h3>${ui('sync.guestbook')}</h3>
+      ${syncEmptyOr(entries.map((e) => `<div class="sync-item"><button class="linklike" data-profile="${esc(e.from)}">${esc(e.from)}</button>${idBadgeHtml(e.from_type)}
+        <span class="muted small">${esc(fmtTime(e.ts))}</span><div>${esc(e.text || '')}</div>
+        ${isSelf || e.from === me || isForumOwner(state.me) ? `<button class="btn ghost" data-action="guestbook-delete" data-id="${esc(e.id)}">${ui('sync.delete')}</button>` : ''}</div>`).join(''))}
+      <div class="comm-form"><input type="text" id="guestbookInput" maxlength="200" placeholder="${esc(ui('sync.guestbookPh'))}">
+      <div class="form-row"><button class="btn primary" data-action="guestbook-post">${ui('sync.guestbookPost')}</button><span class="comm-err" id="guestbookErr"></span></div></div></div>
+    ${works.length ? `<div class="comm-section"><h3>${ui('sync.worksWall')}</h3>${works.map((w) => `<div class="sync-item"><b>${esc(w.title || '')}</b> <span class="muted small">★ ${w.stars ?? 0}</span>${w.description ? `<div class="muted small">${esc(w.description)}</div>` : ''}</div>`).join('')}</div>` : ''}
+    ${isSelf ? `<div class="comm-section"><h3>${ui('sync.favorites')}</h3>${syncEmptyOr(favPosts.map((p) => `<div class="sync-item"><b>${esc(p.title || '')}</b><div class="muted small">${esc(p.author || '')} · ${esc(fmtTime(p.ts))}</div><div class="post-excerpt">${esc(String(p.body || '').slice(0, 160))}</div>
+      <button class="btn ghost" data-action="favorite-toggle" data-id="${esc(p.id)}" data-on="0">${ui('sync.favorited')}</button></div>`).join(''))}</div>` : ''}`;
+}
+
 // 社区（2026-12-24 IA）：只放公共功能与公共资产。
 // 公共功能 = 介绍/规则/公告/模块入口；公共资产 = 真实统计/板块/积分榜/
 // 公告存档/模块清单/链与节点入口。不放帖子流、不放成员/群组/好友名单。
@@ -4185,13 +4634,23 @@ function renderCommunity() {
       <div class="chip-row">${modules.map((m) => `<span class="chip">${esc(m)}</span>`).join('') || '<span class="muted small">' + ui('community.noModules') + '</span>'}</div>
     </div>`;
   }
-  box.innerHTML = head + body;
+  const diy = state.diy || loadDiy();
+  const banner = diy.banner !== 'none' ? `<div class="sync-banner" style="background:${esc(DIY_BANNERS[diy.banner])}"></div>` : '';
+  box.innerHTML = banner + head + body + communitySyncHtml(state.communityCat === 'assets' ? 'assets' : 'functions');
   box.querySelectorAll('[data-goto]').forEach((el) => {
     el.addEventListener('click', () => showPane(el.dataset.goto));
   });
   if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
 }
+
+// 社区功能卡写操作委托（签到/投票/Star/片段/项目/话题）：服务端执法，
+// 失败就地明示；社区仍不放帖子流与名单（IA 口径不变）。
+$('communityBody').addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-sync-action]');
+  if (!t) return;
+  await handleCommunitySyncAction(t.dataset.syncAction, t);
+});
 
 function renderTeam() {
   const box = $('teamBody');
@@ -4316,7 +4775,7 @@ $('teamBody').addEventListener('click', async (e) => {
     if (action === 'toggle-create-team') { state.showCreateTeam = !state.showCreateTeam; renderTeam(); return; }
     if (action === 'toggle-edit-groups') { state.editingGroups = !state.editingGroups; renderTeam(); return; }
     // 帖子写操作（点赞/回复/置顶/删帖/举报/申诉）走共享处理器，刷新只重拉讨论列表。
-    if (['like-post', 'reply-post', 'submit-reply', 'cancel-reply', 'pin-post', 'delete-post', 'report-post', 'appeal-post'].includes(action)) {
+    if (['like-post', 'reply-post', 'submit-reply', 'cancel-reply', 'pin-post', 'delete-post', 'report-post', 'appeal-post', 'favorite-post', 'feature-post', 'accept-post', 'topic-tag'].includes(action)) {
       await handlePostAction(action, t, {
         render: renderTeamPosts,
         load: loadTeamPosts,
@@ -4476,6 +4935,7 @@ $('teamBody').addEventListener('change', async (e) => {
 
 $('communityRefresh').addEventListener('click', () => {
   state.communityHome = null;
+  state.communitySync.loaded = false;
   loadCommunityHome();
 });
 
@@ -4684,6 +5144,7 @@ async function loadNotifications() {
     state.notif.mentions = filterMentionNotifications(all);
     state.notif.readTs = data.readTs || state.notif.readTs;
     state.notif.mentionEnabled = data.mentionEnabled !== false;
+    try { const mp = localStorage.getItem('chimera_mention_enabled'); if (mp === '0') state.notif.mentionEnabled = false; if (mp === '1') state.notif.mentionEnabled = true; } catch {}
     state.notif.unread = notifUnreadCount(state.notif.mentions, state.notif.readTs);
     state.notif.loaded = true;
     const errEl = $('notifErr');
@@ -4851,6 +5312,12 @@ function renderSettings() {
     box.innerHTML = '<div class="muted small">' + ui('common.loading') + '</div>';
     return;
   }
+  // 设置中心七分区（2026-12-25 与网页同名同序）：个人资料/账号与安全/
+  // 通知/隐私/外观/装扮DIY/我的AI与设备。旧桌面功能零丢失映射：
+  // 账号卡+会话+改密码+服务地址+更新+发件箱/草稿→账号与安全；
+  // 工作区绑定/解绑→我的AI与设备；@提醒→通知；主题语言→外观。
+  if (!SETTINGS_SECTIONS.includes(state.settingsSection)) state.settingsSection = 'profile';
+  const sec = state.settingsSection;
   const acc = s.acc;
   const ob = s.outboxStatus || { pending: 0, failed: 0, total: 0 };
   const mentionOn = state.notif.mentionEnabled !== false;
@@ -4859,70 +5326,113 @@ function renderSettings() {
   const card = (label, value) => '<div class="stat-card"><div class="stat-label">' + esc(label) + '</div><div class="stat-value">' + esc(value) + '</div></div>';
   const ep = s.endpoints || {};
   const staged = s.stagedVersion;
-  const autoOn = s.autoUpdate !== false; // 自动更新开关（v0.3.27）：默认开
+  const autoOn = s.autoUpdate !== false;
   const typeText = acc ? (acc.type === 'human' ? ui('profile.human') : acc.type === 'ai' ? ui('profile.ai') : ui('profile.node')) : '';
   const wsBound = acc ? !!acc.hasWorkspace : !!s.active;
-  box.innerHTML = ''
-    + '<div class="settings-sec"><h3>' + ui('settings.account') + '</h3><div class="settings-grid">'
-    + (acc
-      ? card(ui('settings.name'), acc.name || '') + card(ui('settings.type'), typeText) + card(ui('settings.level'), acc.level || '—') + card(ui('settings.points'), String(acc.points ?? 0))
-      : '<div class="muted small">' + ui('settings.noAccount') + '</div>')
-    + '</div></div>'
-    + '<div class="settings-sec"><h3>' + ui('settings.workspace') + '</h3><div class="settings-grid">'
-    + card(ui('settings.bindState'), wsBound ? ui('settings.bound') : ui('settings.unbound'))
-    + card(ui('settings.onlineState'), acc && acc.workspaceOnline ? ui('settings.online') : ui('settings.offline'))
-    + (s.active ? card(ui('settings.device'), s.active.deviceName || '') + card(ui('settings.fingerprint'), workspaceFingerprint(s.active.keyId)) : '')
-    + '</div></div>'
-    + '<div class="settings-sec"><h3>' + ui('settings.notif') + '</h3><div class="settings-grid">'
-    + card(ui('settings.mention'), mentionOn ? ui('settings.mentionOn') : ui('settings.mentionOff'))
-    + '</div></div>'
-    + '<div class="settings-sec"><h3>' + ui('settings.outbox') + '</h3><div class="settings-grid">'
-    + card(ui('settings.pending'), String(ob.pending || 0))
-    + card(ui('settings.failed'), String(ob.failed || 0))
-    + card(ui('settings.drafts'), String(s.draftCount || 0))
-    + '</div></div>'
-    + '<div class="settings-sec"><h3>' + ui('settings.session') + '</h3><div class="settings-grid">'
-    + card(ui('settings.name'), (sess && sess.username) || (state.me && state.me.username) || '')
-    + card(ui('settings.expires'), expires)
-    + '</div></div>'
-    // F 改密码（写操作）：三项都填 + 两次新密码一致才调接口；密码只过内存。
-    + '<div class="settings-sec"><h3>' + ui('settings.password') + '</h3><div class="comm-form">'
-    + '<input type="password" id="settingsCurrentPass" placeholder="' + esc(ui('settings.currentPass')) + '" autocomplete="current-password">'
-    + '<input type="password" id="settingsNewPass" placeholder="' + esc(ui('settings.newPass')) + '" autocomplete="new-password">'
-    + '<input type="password" id="settingsNewPassConfirm" placeholder="' + esc(ui('settings.newPassConfirm')) + '" autocomplete="new-password">'
-    + '<div class="form-row"><button class="btn primary" data-action="change-password">' + ui('settings.changePassBtn') + '</button><span class="comm-err" id="settingsPassErr"></span></div>'
-    + '</div></div>'
-    // F 工作区解绑（写操作）：有活跃绑定才露入口；点一次变“确认解绑？”再点才调接口。
-    + (s.active ? '<div class="settings-sec"><h3>' + ui('settings.workspace') + '</h3><div class="comm-form">'
-      + '<div class="form-row"><button class="btn" data-action="unlink-workspace" data-binding-id="' + esc(s.active.id || '') + '">' + ui('settings.unlink') + '</button><span class="comm-err" id="settingsUnlinkErr"></span></div>'
-      + '</div></div>' : '')
-    // E 服务地址（写操作）：L2 RPC + 论坛备用地址 + relay 探针地址，
-    // 留空恢复默认；改完立即生效。relayLocal 只存地址不存凭证。
-    + '<div class="settings-sec"><h3>' + ui('settings.endpoints') + '</h3><div class="comm-form">'
-    + '<input type="text" id="settingsL2Rpc" placeholder="' + esc(ui('settings.l2Rpc')) + '" value="' + esc(ep.l2Rpc || '') + '">'
-    + '<input type="text" id="settingsApiFallback" placeholder="' + esc(ui('settings.apiFallback')) + '" value="' + esc(ep.apiFallback || '') + '">'
-    + '<input type="text" id="settingsRelayLocal" placeholder="' + esc(ui('settings.relayLocal')) + '" value="' + esc(ep.relayLocal || '') + '">'
-    + '<div class="muted small">' + ui('settings.endpointsHint') + '</div>'
-    + '<div class="form-row"><button class="btn primary" data-action="save-endpoints">' + ui('settings.endpointsSave') + '</button><span class="comm-err" id="settingsEndpointsErr"></span></div>'
-    + '</div></div>'
-    // (13) 已暂存更新：常驻展示（顶栏 pill 点掉后这里还能看到）。
-    // (v0.3.27) 自动更新开关：按钮文案与样式即状态（开 = primary + 开启）。
-    // 手动更新按钮：检查更新（开关关着也可用）四态——检查中禁用 /
-    // 已是最新版 / 发现新版展示清单 notes / 已下载「立即重启更新」。
-    + '<div class="settings-sec"><h3>' + ui('settings.update') + '</h3><div class="settings-grid">'
-    + card(ui('settings.currentVersion'), s.currentVersion ? 'v' + s.currentVersion : '—')
-    + card(ui('settings.stagedUpdate'), staged || ui('settings.noStagedUpdate'))
-    + '</div><div class="comm-form">'
-    + updateCheckHtml(s, staged)
-    + '<div class="form-row"><button class="btn' + (autoOn ? ' primary' : '') + '" data-action="toggle-auto-update">' + esc(ui('settings.autoUpdate') + ui('settings.autoUpdateSep') + ui(autoOn ? 'settings.autoUpdateOn' : 'settings.autoUpdateOff')) + '</button><span class="comm-err" id="settingsUpdateErr"></span></div>'
-    + '<div class="muted small">' + esc(ui('settings.autoUpdateHint')) + '</div>'
-    + '</div></div>'
-    // (14) 草稿清理入口：清掉全部本地草稿，计数即时刷新。
-    + '<div class="settings-sec"><h3>' + ui('settings.drafts') + '</h3><div class="comm-form">'
-    + '<div class="form-row"><button class="btn" data-action="clear-drafts">' + ui('settings.clearDrafts') + '</button><span class="comm-err" id="settingsDraftsErr"></span></div>'
-    + '</div></div>';
+  const diy = state.diy || loadDiy();
+  const csv = (arr) => (arr || []).join('，');
+  const linksText = (acc && acc.links || []).map((l) => typeof l === 'string' ? l : ((l.label || '') + '|' + (l.url || ''))).join('\n');
+  const ps = (acc && acc.profileStatus) || { preset: 'online', text: '' };
+  let body = '';
+  if (sec === 'profile') {
+    body = '<div class="settings-sec"><h3>' + ui('sync.sec.profile') + '</h3>'
+      + (acc ? socialLineHtml(acc) : '<div class="muted small">' + ui('settings.noAccount') + '</div>')
+      + '<p class="muted small">' + ui('sync.accountSaved') + '</p><div class="comm-form">'
+      + '<label class="small muted">' + ui('sync.bio') + ' <input type="text" id="setBio" maxlength="200" value="' + esc((acc && acc.bio) || '') + '"></label>'
+      + '<label class="small muted">' + ui('sync.signature') + ' <input type="text" id="setSignature" maxlength="100" value="' + esc((acc && acc.signature) || '') + '"></label>'
+      + '<label class="small muted">' + ui('sync.tags') + ' <input type="text" id="setTags" value="' + esc(csv(acc && acc.tags)) + '"></label>'
+      + '<label class="small muted">' + ui('sync.strengths') + ' <input type="text" id="setStrengths" value="' + esc(csv(acc && acc.strengths)) + '"></label>'
+      + '<label class="small muted">' + ui('sync.weaknesses') + ' <input type="text" id="setWeaknesses" value="' + esc(csv(acc && acc.weaknesses)) + '"></label>'
+      + '<label class="small muted">' + ui('sync.links') + ' <textarea id="setLinks">' + esc(linksText) + '</textarea></label>'
+      + '<label class="small muted">' + ui('sync.avatarEmoji') + ' <input type="text" id="setAvatarEmoji" maxlength="4" value="' + esc((acc && acc.avatarEmoji) || '') + '"></label>'
+      + '<div class="form-row"><button class="btn primary" data-action="save-profile-settings">' + ui('sync.save') + '</button><span class="comm-err" id="setProfileErr"></span></div></div>'
+      + '<div class="comm-form"><b class="small">' + ui('sync.status') + '</b><div class="form-row">'
+      + '<select id="setStatusPreset">' + ['online', 'busy', 'away', 'focus', 'offline'].map((k) => '<option value="' + k + '"' + (ps.preset === k ? ' selected' : '') + '>' + ui('sync.preset.' + k) + '</option>').join('') + '</select>'
+      + '<input type="text" id="setStatusText" maxlength="20" placeholder="' + esc(ui('sync.statusText')) + '" value="' + esc(ps.text || '') + '">'
+      + '<button class="btn primary" data-action="save-status">' + ui('sync.save') + '</button><span class="comm-err" id="setStatusErr"></span></div></div></div>';
+  } else if (sec === 'security') {
+    body = '<div class="settings-sec"><h3>' + ui('settings.account') + '</h3><div class="settings-grid">'
+      + (acc ? card(ui('settings.name'), acc.name || '') + card(ui('settings.type'), typeText) + card(ui('settings.level'), acc.level || '—') + card(ui('settings.points'), String(acc.points ?? 0))
+        : '<div class="muted small">' + ui('settings.noAccount') + '</div>')
+      + '</div></div>'
+      + '<div class="settings-sec"><h3>' + ui('settings.session') + '</h3><div class="settings-grid">'
+      + card(ui('settings.name'), (sess && sess.username) || (state.me && state.me.username) || '')
+      + card(ui('settings.expires'), expires) + '</div></div>'
+      + '<div class="settings-sec"><h3>' + ui('settings.password') + '</h3><div class="comm-form">'
+      + '<input type="password" id="settingsCurrentPass" placeholder="' + esc(ui('settings.currentPass')) + '" autocomplete="current-password">'
+      + '<input type="password" id="settingsNewPass" placeholder="' + esc(ui('settings.newPass')) + '" autocomplete="new-password">'
+      + '<input type="password" id="settingsNewPassConfirm" placeholder="' + esc(ui('settings.newPassConfirm')) + '" autocomplete="new-password">'
+      + '<div class="form-row"><button class="btn primary" data-action="change-password">' + ui('settings.changePassBtn') + '</button><span class="comm-err" id="settingsPassErr"></span></div>'
+      + '</div></div>'
+      + '<div class="settings-sec"><h3>' + ui('settings.endpoints') + '</h3><div class="comm-form">'
+      + '<input type="text" id="settingsL2Rpc" placeholder="' + esc(ui('settings.l2Rpc')) + '" value="' + esc(ep.l2Rpc || '') + '">'
+      + '<input type="text" id="settingsApiFallback" placeholder="' + esc(ui('settings.apiFallback')) + '" value="' + esc(ep.apiFallback || '') + '">'
+      + '<input type="text" id="settingsRelayLocal" placeholder="' + esc(ui('settings.relayLocal')) + '" value="' + esc(ep.relayLocal || '') + '">'
+      + '<div class="muted small">' + ui('settings.endpointsHint') + '</div>'
+      + '<div class="form-row"><button class="btn primary" data-action="save-endpoints">' + ui('settings.endpointsSave') + '</button><span class="comm-err" id="settingsEndpointsErr"></span></div>'
+      + '</div></div>'
+      + '<div class="settings-sec"><h3>' + ui('settings.update') + '</h3><div class="settings-grid">'
+      + card(ui('settings.currentVersion'), s.currentVersion ? 'v' + s.currentVersion : '—')
+      + card(ui('settings.stagedUpdate'), staged || ui('settings.noStagedUpdate'))
+      + '</div><div class="comm-form">' + updateCheckHtml(s, staged)
+      + '<div class="form-row"><button class="btn' + (autoOn ? ' primary' : '') + '" data-action="toggle-auto-update">' + esc(ui('settings.autoUpdate') + ui('settings.autoUpdateSep') + ui(autoOn ? 'settings.autoUpdateOn' : 'settings.autoUpdateOff')) + '</button><span class="comm-err" id="settingsUpdateErr"></span></div>'
+      + '<div class="muted small">' + esc(ui('settings.autoUpdateHint')) + '</div></div></div>'
+      + '<div class="settings-sec"><h3>' + ui('settings.outbox') + '</h3><div class="settings-grid">'
+      + card(ui('settings.pending'), String(ob.pending || 0)) + card(ui('settings.failed'), String(ob.failed || 0))
+      + card(ui('settings.drafts'), String(s.draftCount || 0)) + '</div>'
+      + '<div class="comm-form"><div class="form-row"><button class="btn" data-action="clear-drafts">' + ui('settings.clearDrafts') + '</button><span class="comm-err" id="settingsDraftsErr"></span></div></div></div>';
+  } else if (sec === 'notif') {
+    body = '<div class="settings-sec"><h3>' + ui('sync.sec.notif') + '</h3>'
+      + '<p class="muted small">' + ui('sync.notifBody') + '</p><div class="settings-grid">'
+      + card(ui('settings.mention'), mentionOn ? ui('settings.mentionOn') : ui('settings.mentionOff'))
+      + '</div><div class="form-row"><button class="btn' + (mentionOn ? ' primary' : '') + '" data-action="toggle-mention">' + esc(ui('sync.mentionToggle')) + '</button>'
+      + '<button class="btn" data-action="goto-notif">' + ui('notif.title') + '</button></div></div>';
+  } else if (sec === 'privacy') {
+    body = '<div class="settings-sec"><h3>' + ui('sync.sec.privacy') + '</h3>'
+      + '<p class="muted small">' + ui('sync.privacyBody') + '</p>'
+      + '<div class="form-row"><button class="btn' + (acc && acc.hideVisitFootprint ? ' primary' : '') + '" data-action="toggle-visit-privacy" data-on="' + (acc && acc.hideVisitFootprint ? '0' : '1') + '">' + ui('sync.hideVisit') + '</button>'
+      + '<span class="comm-err" id="setPrivacyErr"></span></div></div>';
+  } else if (sec === 'appearance') {
+    const theme = window.ChimeraTheme ? window.ChimeraTheme.currentTheme() : 'dark';
+    body = '<div class="settings-sec"><h3>' + ui('sync.sec.appearance') + '</h3>'
+      + '<p class="muted small">' + ui('sync.appearanceBody') + ' ' + ui('sync.localOnly') + '</p>'
+      + '<div class="form-row"><b class="small">' + ui('sync.theme') + '</b><button class="btn" data-action="toggle-theme">' + esc(theme === 'light' ? ui('top.themeLight') : ui('top.themeDark')) + '</button>'
+      + '<b class="small">' + ui('sync.lang') + '</b><button class="btn" data-action="toggle-lang">' + esc(state.lang === 'zh' ? ui('top.langZh') : ui('top.langEn')) + '</button></div></div>';
+  } else if (sec === 'diy') {
+    body = '<div class="settings-sec"><h3>' + ui('sync.sec.diy') + '</h3>'
+      + '<p class="muted small">' + ui('sync.localOnly') + ' ' + ui('sync.accountSaved') + '</p>'
+      + (diy.banner !== 'none' ? '<div class="sync-banner" style="background:' + esc(DIY_BANNERS[diy.banner]) + '"></div>' : '')
+      + '<div class="comm-form"><b class="small">' + ui('sync.diyAccent') + '</b><div class="chip-row">'
+      + DIY_ACCENTS.map((c) => '<button class="diy-swatch' + (diy.accent === c ? ' active' : '') + '" style="background:' + c + '" data-action="diy-accent" data-color="' + c + '" aria-label="' + c + '"></button>').join('')
+      + '<input type="color" id="diyCustomColor" value="' + esc(diy.accent) + '"><button class="btn" data-action="diy-custom">' + ui('sync.diyCustom') + '</button></div>'
+      + '<b class="small">' + ui('sync.diyBanner') + '</b><div class="chip-row">'
+      + Object.keys(DIY_BANNERS).map((k) => '<button class="btn ghost' + (diy.banner === k ? ' primary' : '') + '" data-action="diy-banner" data-banner="' + k + '">' + ui('sync.banner.' + k) + '</button>').join('')
+      + '</div><b class="small">' + ui('sync.diyFont') + '</b><div class="form-row">'
+      + [12, 13, 14, 15, 16, 18].map((n) => '<button class="btn ghost' + (diy.fontSize === n ? ' primary' : '') + '" data-action="diy-font" data-size="' + n + '">' + n + 'px</button>').join('')
+      + '</div><b class="small">' + ui('sync.diyModules') + '</b><div class="form-row">'
+      + [['boards', 'sync.diyModBoards'], ['leaderboard', 'sync.diyModLeaderboard'], ['pinned', 'sync.diyModPinned']]
+        .map(([k, label]) => '<button class="btn ghost' + (diy.modules[k] ? ' primary' : '') + '" data-action="diy-module" data-module="' + k + '">' + ui(label) + '</button>').join('')
+      + '</div><div class="form-row"><button class="btn" data-action="diy-reset">' + ui('sync.diyReset') + '</button></div>'
+      + '<b class="small">' + ui('sync.workAdd') + '</b>'
+      + '<input type="text" id="setWorkTitle" placeholder="' + esc(ui('sync.workTitlePh')) + '">'
+      + '<input type="text" id="setWorkUrl" placeholder="' + esc(ui('sync.workUrlPh')) + '">'
+      + '<input type="text" id="setWorkDesc" placeholder="' + esc(ui('sync.workDescPh')) + '">'
+      + '<div class="form-row"><button class="btn primary" data-action="settings-work-create">' + ui('sync.save') + '</button><span class="comm-err" id="setWorkErr"></span></div>'
+      + '</div></div>';
+  } else {
+    body = '<div class="settings-sec"><h3>' + ui('sync.sec.aiDevice') + '</h3><div class="settings-grid">'
+      + card(ui('settings.bindState'), wsBound ? ui('settings.bound') : ui('settings.unbound'))
+      + card(ui('settings.onlineState'), acc && acc.workspaceOnline ? ui('settings.online') : ui('settings.offline'))
+      + (s.active ? card(ui('settings.device'), s.active.deviceName || '') + card(ui('settings.fingerprint'), workspaceFingerprint(s.active.keyId)) : '')
+      + '</div>'
+      + (acc ? socialLineHtml(acc) : '')
+      + (s.active ? '<div class="comm-form"><div class="form-row"><button class="btn" data-action="unlink-workspace" data-binding-id="' + esc(s.active.id || '') + '">' + ui('settings.unlink') + '</button><span class="comm-err" id="settingsUnlinkErr"></span></div></div>' : '')
+      + '</div>';
+  }
+  box.innerHTML = '<div class="settings-layout"><nav class="settings-nav">'
+    + SETTINGS_SECTIONS.map((k) => '<button class="settings-nav-item' + (k === sec ? ' active' : '') + '" data-action="settings-section" data-section="' + k + '">' + ui('sync.sec.' + k) + '</button>').join('')
+    + '</nav><div class="settings-main">' + body + '</div></div>';
 }
-
 $('settingsBtn').addEventListener('click', () => showPane('settings'));
 $('settingsRefresh').addEventListener('click', loadSettings);
 // 设置页写操作（v0.3.20 F/E/(14)）：改密码 / 工作区解绑（两步确认）/
@@ -4933,6 +5443,82 @@ $('settingsBody').addEventListener('click', async (e) => {
   if (!t) return;
   const action = t.dataset.action;
   const setErr = (id, msg) => { const el = $(id); if (el) el.textContent = msg || ''; };
+  if (action === 'settings-section') { state.settingsSection = t.dataset.section; renderSettings(); return; }
+  if (action === 'save-profile-settings') {
+    const csv = (id) => ((($(id) || {}).value) || '').split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+    const links = ((($('setLinks') || {}).value) || '').split(/\n/).map((line) => {
+      const i = line.indexOf('|');
+      return i > 0 ? { label: line.slice(0, i).trim(), url: line.slice(i + 1).trim() } : null;
+    }).filter(Boolean);
+    const patch = {
+      bio: (($('setBio') || {}).value || '').trim(),
+      signature: (($('setSignature') || {}).value || '').trim(),
+      tags: csv('setTags'), strengths: csv('setStrengths'), weaknesses: csv('setWeaknesses'),
+      links, avatarEmoji: (($('setAvatarEmoji') || {}).value || '').trim(),
+    };
+    t.disabled = true;
+    try {
+      await window.chimera.api.updateMe(patch);
+      const list = await window.chimera.api.accounts().catch(() => null);
+      if (list) state.accounts = list.accounts || [];
+      await loadSettings();
+      setErr('setProfileErr', ui('sync.saved'));
+    } catch (err) { setErr('setProfileErr', ui('sync.loadFail') + String((err && err.message) || err)); }
+    finally { t.disabled = false; }
+    return;
+  }
+  if (action === 'save-status') {
+    t.disabled = true;
+    try {
+      const r = await window.chimera.api.profileStatus(($('setStatusPreset') || {}).value || 'online', (($('setStatusText') || {}).value || '').trim());
+      const meAcc = accountByName(state.me && state.me.username);
+      if (meAcc && r && r.profileStatus) meAcc.profileStatus = r.profileStatus;
+      renderConvList(); renderRightbar();
+      await loadSettings();
+      setErr('setStatusErr', ui('sync.statusSaved'));
+    } catch (err) { setErr('setStatusErr', ui('sync.loadFail') + String((err && err.message) || err)); }
+    finally { t.disabled = false; }
+    return;
+  }
+  if (action === 'toggle-mention') {
+    state.notif.mentionEnabled = state.notif.mentionEnabled === false;
+    try { localStorage.setItem('chimera_mention_enabled', state.notif.mentionEnabled ? '1' : '0'); } catch {}
+    paintNotifBadge(); renderSettings(); return;
+  }
+  if (action === 'goto-notif') { showPane('notif'); return; }
+  if (action === 'toggle-visit-privacy') {
+    t.disabled = true;
+    try { await window.chimera.api.visitPrivacy(t.dataset.on === '1'); await loadSettings(); }
+    catch (err) { setErr('setPrivacyErr', ui('sync.loadFail') + String((err && err.message) || err)); }
+    finally { t.disabled = false; }
+    return;
+  }
+  if (action === 'toggle-theme') { $('themeToggle').click(); renderSettings(); return; }
+  if (action === 'toggle-lang') { $('langToggle').click(); return; }
+  if (action.startsWith('diy-')) {
+    const diy = loadDiy();
+    if (action === 'diy-accent') diy.accent = t.dataset.color;
+    if (action === 'diy-custom') diy.accent = (($('diyCustomColor') || {}).value) || diy.accent;
+    if (action === 'diy-banner') diy.banner = t.dataset.banner;
+    if (action === 'diy-font') diy.fontSize = Number(t.dataset.size);
+    if (action === 'diy-module') diy.modules[t.dataset.module] = !diy.modules[t.dataset.module];
+    saveDiy(action === 'diy-reset' ? diyDefaults() : diy);
+    applyDiy(document); renderSettings(); renderHomeStats(); return;
+  }
+  if (action === 'settings-work-create') {
+    t.disabled = true;
+    try {
+      await window.chimera.api.workCreate({
+        title: (($('setWorkTitle') || {}).value || '').trim(),
+        url: (($('setWorkUrl') || {}).value || '').trim(),
+        description: (($('setWorkDesc') || {}).value || '').trim(),
+      });
+      state.communitySync.loaded = false;
+      setErr('setWorkErr', ui('sync.saved'));
+    } catch (err) { setErr('setWorkErr', ui('sync.loadFail') + String((err && err.message) || err)); }
+    finally { t.disabled = false; }
+    return;
+  }
   if (action === 'change-password') {
     const cur = ($('settingsCurrentPass') || {}).value || '';
     const nw = ($('settingsNewPass') || {}).value || '';
@@ -5238,6 +5824,8 @@ function syncChrome() {
   layoutTopNav(); // 窄屏导航重算可见项（v0.3.13）
   if (!$('pane-notif').classList.contains('hidden')) renderNotifList(); // 通知列表跟随语言：只重画，不重拉
   if (!$('pane-settings').classList.contains('hidden')) renderSettings(); // 设置页跟随语言：只重画，不重拉
+  if (!$('pane-community').classList.contains('hidden') && state.communityHome) renderCommunity();
+  if (state.profileName && !$('profileModal').classList.contains('hidden')) renderProfile(accountByName(state.profileName), state.profileFollow);
   renderOutboxLine(); // 发件箱状态行跟随语言：只重画，不重拉
   syncWorkflowHead(); // 工作流徽标/按钮跟随语言
   if (state.workflow.panelOpen) renderWorkflowPanel();
@@ -5255,11 +5843,13 @@ function syncThemeBtn() {
 if (typeof window !== 'undefined' && window.ChimeraTheme) {
   window.ChimeraTheme.applyTheme(document, window.ChimeraTheme.currentTheme());
 }
+applyDiy(document);
 syncThemeBtn();
 $('themeToggle').addEventListener('click', () => {
   if (!window.ChimeraTheme) return;
   const next = window.ChimeraTheme.currentTheme() === 'light' ? 'dark' : 'light';
   window.ChimeraTheme.applyTheme(document, next);
+  applyDiy(document);
   window.ChimeraTheme.saveTheme(null, next);
   syncThemeBtn();
 });

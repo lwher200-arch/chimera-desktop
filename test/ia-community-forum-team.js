@@ -53,7 +53,7 @@ ok(team.includes('teamPostsList') && team.includes('team.membersManage') && team
   '团队含讨论/成员管理/账本分区');
 ok(!team.includes('data-gid'), '团队不做群聊打开入口（群聊只在会话）');
 ok(renderer.includes("$('teamBody').addEventListener('click'"), '写操作委托在团队 pane');
-ok(!renderer.includes("$('communityBody').addEventListener('click'"), '社区 pane 无写操作委托');
+ok(renderer.includes("$('communityBody').addEventListener('click'") && renderer.includes('data-sync-action'), '社区 pane 功能卡写操作委托（2026-12-25 签到/投票/Star，仍无帖子流）');
 ok(renderer.includes('function renderTeamSide()') && renderer.includes('data-team-id'),
   '团队侧栏我的团队列表');
 ok(extractFn('loadTeamWorkspace').includes('loadTeamPosts()') && extractFn('loadTeamWorkspace').includes('loadTeamLedger()'),

@@ -924,3 +924,31 @@ html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
 .asset-card b { font-size: 20px; display: block; }
 .asset-card .asset-label { color: var(--muted); font-size: 12px; }
 .comm-entry-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 10px 0; }
+
+/* 社区四批同步（2026-12-25）：设置七分区左导航 + 社区卡 + 资料空间 */
+.settings-layout { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 16px; align-items: start; }
+.settings-nav { display: flex; flex-direction: column; gap: 4px; position: sticky; top: 12px; }
+.settings-nav-item { text-align: left; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: var(--r-sm); padding: 9px 12px; cursor: pointer; font-size: 14px; }
+.settings-nav-item:hover { background: var(--surface-2); }
+.settings-nav-item.active { background: var(--active-bg); color: var(--blue); font-weight: 700; }
+.settings-main { min-width: 0; }
+.sync-banner { height: 72px; border-radius: var(--r-md); margin: 4px 0 12px; }
+.sync-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); padding: 14px 16px; }
+.sync-item { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.sync-item:last-child { border-bottom: none; }
+.sync-err { color: var(--red); }
+.sync-code { background: var(--log-bg); color: var(--log-text); border-radius: var(--r-sm); padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+.ai-cap-card { display: flex; gap: 10px; align-items: flex-start; }
+.badge-earned { background: var(--active-bg); color: var(--blue); border-color: var(--blue); font-weight: 700; }
+.badge-locked { opacity: 0.45; }
+.post-featured { border-color: var(--gold); }
+.post-accepted { border-color: var(--green); }
+.diy-swatch { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--border-strong); cursor: pointer; padding: 0; }
+.diy-swatch.active { border-color: var(--text); outline: 2px solid var(--blue); }
+.sync-social .tag-chip { white-space: nowrap; }
+@media (max-width: 760px) {
+  .settings-layout { grid-template-columns: 1fr; }
+  .settings-nav { flex-direction: row; flex-wrap: wrap; position: static; }
+}
+.btn.ghost.primary { background: var(--blue); color: #fff; border-color: transparent; }
+.sync-card .form-row, .settings-sec .form-row, .sync-item .form-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
