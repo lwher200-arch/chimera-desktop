@@ -885,3 +885,33 @@ select {
 /* 英文 rail：Community/Proposals 9 字符在 52px 宽内断词，字号降至 9px 且不换行（10px 实测仍断）。 */
 html[lang="en"] .nav-btn { font-size: 9px; letter-spacing: -0.3px; white-space: nowrap; overflow-wrap: normal; }
 html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
+
+/* ---------- 分类改造（2026-12-24）：列表栏/在线栏跟模块走 ----------
+   showPane 切 #layout 的 pane-*/layout-* class：
+   conv=会话分类+在线栏，posts=板块（无在线栏），community=成员与群组+在线栏，
+   其余模块 layout-full：列表栏与在线栏都隐藏、主区占满，不占用其他模块。 */
+#layout.layout-list { grid-template-columns: 348px minmax(0, 1fr); }
+#layout.layout-list #rightbar { display: none; }
+#layout.layout-full { grid-template-columns: minmax(0, 1fr); }
+#layout.layout-full #sidebar, #layout.layout-full #rightbar { display: none; }
+#layout:not(.pane-conv) #convSection { display: none; }
+#layout:not(.pane-posts) #boardSection { display: none; }
+#layout:not(.pane-community) #communitySection { display: none; }
+.side-section { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+#boardSection { max-height: none; flex: 1 1 auto; }
+#communitySideList { flex: 1; overflow-y: auto; min-height: 0; }
+.conv-tabs { flex-wrap: wrap; }
+.conv-sec-head { padding: 10px 10px 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.search-pane-input { padding: 4px 16px 10px; max-width: 640px; }
+.search-pane-input .search-wrap input {
+  height: 38px; border-radius: 20px; background: var(--surface-2);
+  border: 1px solid transparent; font-size: 14px; width: 100%;
+}
+@media (max-width: 1100px) {
+  #layout.layout-list-right, #layout.layout-list { grid-template-columns: 320px minmax(0, 1fr); }
+  #layout.layout-full { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 960px) {
+  #layout.layout-list-right, #layout.layout-list { grid-template-columns: 240px minmax(0, 1fr); }
+  #layout.layout-full { grid-template-columns: minmax(0, 1fr); }
+}

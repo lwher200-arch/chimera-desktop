@@ -96,7 +96,7 @@ const state = {
   groups: [],
   dms: [],
   accounts: [],
-  tab: 'groups',
+  tab: 'all', // 会话分类：all 全部会话 | groups 群聊 | friends 好友（2026-12-24）
   open: null, // { kind: 'group'|'dm', id, name }
   lastTs: null,
   lastSeq: null, // 最近一个实时事件的 seq（发 receipt 清未读用）
@@ -652,8 +652,34 @@ $('logoutBtn').addEventListener('click', async () => {
 });
 
 // ---------- nav ----------
-// 主区六 pane（首页/会话/帖子/节点/社区/团队）切换：顶栏导航与首页快捷卡共用。
+// 分类改造（2026-12-24，用户：「会话、群聊、好友啥的，不能占用其他模块」）：
+// 列表栏跟模块走——会话显示会话分类、帖子显示板块、社区显示成员与群组，
+// 其余模块（首页/EternaTide/搜索/团队/提议/节点/通知/设置）不显示列表栏、
+// 主区占满；右侧在线栏只在会话与社区出现。showPane 统一切 #layout 的
+// pane-*/layout-* class，CSS 管列宽与显隐；会话打开状态/未读/草稿不碰，
+// 切模块回来原样保持。全局搜索输入框在列表栏品牌行下（随列表栏显隐），
+// 无列表栏模块从 rail「搜索」进搜索 pane，pane 内有同口径搜索框，功能不丢。
+const PANE_LAYOUT = {
+  conv: { list: 'conv', right: true },
+  posts: { list: 'boards', right: false },
+  community: { list: 'community', right: true },
+};
+function paneLayout(v) {
+  return PANE_LAYOUT[v] || { list: null, right: false };
+}
+function syncPaneLayout(v) {
+  const layout = $('layout');
+  if (!layout) return;
+  const spec = paneLayout(v);
+  layout.className = 'pane-' + v + ' ' + (spec.list
+    ? (spec.right ? 'layout-list-right' : 'layout-list')
+    : 'layout-full');
+  layout.dataset.pane = v;
+  layout.dataset.list = spec.list || '';
+}
+// 主区 pane 切换：rail 导航与首页快捷卡共用。
 function showPane(v) {
+  syncPaneLayout(v);
   document.querySelectorAll('.nav-btn').forEach((x) => x.classList.toggle('active', x.dataset.view === v));
   $('pane-home').classList.toggle('hidden', v !== 'home');
   $('pane-conv').classList.toggle('hidden', v !== 'conv');
@@ -752,6 +778,12 @@ window.addEventListener('resize', () => {
 window.addEventListener('load', layoutTopNav);
 
 // ---------- conv list ----------
+$('tabAll').addEventListener('click', () => {
+  state.tab = 'all'; syncTabs(); renderConvList(); syncChatPlaceholder();
+  // 全部会话里正打开着的会话可见，占位期间攒的未读这时才算看过，清掉。
+  if (state.open?.kind === 'group') markGroupRead(state.open.id);
+  if (state.open?.kind === 'dm') markDmRead(state.open.id);
+});
 $('tabGroups').addEventListener('click', () => {
   state.tab = 'groups'; syncTabs(); renderConvList(); syncChatPlaceholder();
   // 切回群聊 tab 且正打开着群：占位期间攒的未读这时才算看过，清掉。
@@ -831,6 +863,7 @@ function observeChatContent() {
 $('chatToBottom').addEventListener('click', scrollChatToBottom);
 
 function syncTabs() {
+  $('tabAll').classList.toggle('active', state.tab === 'all');
   $('tabGroups').classList.toggle('active', state.tab === 'groups');
   $('tabFriends').classList.toggle('active', state.tab === 'friends');
 }
@@ -841,6 +874,7 @@ function syncTabs() {
 // 会话 DOM 都不清，切回原 tab 原会话、草稿、已渲染消息原样恢复。
 function chatPlaceholderOn() {
   if (!state.open) return true;
+  if (state.tab === 'all') return false; // 全部会话：群聊与好友都可见，不占位
   return state.tab === 'friends' ? state.open.kind !== 'dm' : state.open.kind !== 'group';
 }
 
@@ -913,9 +947,9 @@ function syncChatPlaceholder() {
   if (!on && wasOn) restoreChatScroll();
   else syncChatToBottomBtn();
   if (on) {
-    const friend = state.tab === 'friends';
-    $('chatPlaceholderTitle').textContent = ui(friend ? 'chat.pickFriendTitle' : 'chat.pickGroupTitle');
-    $('chatPlaceholderSub').textContent = ui(friend ? 'chat.pickFriendSub' : 'chat.pickGroupSub');
+    const pick = state.tab === 'friends' ? 'Friend' : (state.tab === 'groups' ? 'Group' : 'Conv');
+    $('chatPlaceholderTitle').textContent = ui('chat.pick' + pick + 'Title');
+    $('chatPlaceholderSub').textContent = ui('chat.pick' + pick + 'Sub');
   }
 }
 
@@ -998,37 +1032,122 @@ function renderBoardList() {
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
 }
 
+// 全部会话排序（2026-12-24）：未读多的在前，其次最近活跃（数据里有的
+// 时间字段：私聊 conversations[].last.ts、群 last_ts/lastTs/updated_at 等，
+// 没有就 0 不编造），最后按名字。纯函数可单测。
+function convTsOf(x) {
+  if (!x) return 0;
+  const cands = [x.last && x.last.ts, x.last_ts, x.lastTs, x.last_message_ts,
+    x.updated_at, x.updatedAt, x.ts];
+  for (const c of cands) {
+    if (c === undefined || c === null || c === '') continue;
+    const n = typeof c === 'number' ? c : Date.parse(c);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return 0;
+}
+function sortAllConvs(entries) {
+  return entries.slice().sort((a, b) =>
+    (Number(b.unread || 0) - Number(a.unread || 0))
+    || (Number(b.ts || 0) - Number(a.ts || 0))
+    || String(a.name || '').localeCompare(String(b.name || '')));
+}
+// 各分类未读总数：全部 = 群聊 + 好友（纯函数可单测）。
+function convTabUnread(tab, unread, dmUnread) {
+  const sum = (o) => Object.values(o || {}).reduce((n, v) => n + Number(v || 0), 0);
+  if (tab === 'groups') return sum(unread);
+  if (tab === 'friends') return sum(dmUnread);
+  return sum(unread) + sum(dmUnread);
+}
+
 function renderConvList() {
   const q = $('convSearch').value.trim().toLowerCase();
   const box = $('convItems');
-  if (state.tab === 'groups') {
-    const list = state.groups.filter((g) => !q || (g.name || '').toLowerCase().includes(q));
-    box.innerHTML = list.map((g) => {
-      const member = isGroupMember(g, state.me);
-      return `
+  const groupRow = (g) => {
+    const member = isGroupMember(g, state.me);
+    return `
       <div class="item" data-kind="group" data-id="${esc(g.id)}">
         ${avatarHtml(g.name)}
         <div class="item-main"><div class="item-name"><b data-tr-name="${esc(g.name)}">${esc(g.name)}</b>${idBadgeHtml('group')}${member ? '' : '<span class="badge-not-joined">' + ui('side.notJoined') + '</span>'}<span class="mention-badge" data-mention-badge="${esc(g.id)}"></span><span class="unread" data-unread="${esc(g.id)}"></span></div>
         <span class="item-sub">${g.kind === 'chat' ? ui('side.groupChat') : esc(g.kind || '')}${g.private ? ui('side.private') : ''}</span></div>
       </div>`;
-    }).join('') || '<div class="empty-note">' + ui('side.noGroups') + '</div>';
-  } else {
-    const humans = state.accounts.filter((a) => a.type === 'human' && a.name !== state.me?.username);
-    const ais = state.accounts.filter((a) => a.type === 'ai');
-    const row = (a) => `
+  };
+  const friendRow = (a) => `
       <div class="item${a.online ? '' : ' offline'}" data-kind="dm" data-id="${esc(a.name)}">
         <span class="avatar-wrap">${avatarHtml(a.name)}<span class="online-dot${a.online ? '' : ' off'}"></span></span>
         <div class="item-main"><div class="item-name"><b>${esc(a.name)}</b>${idBadgeHtml(a.type)}<span class="unread" data-dm-unread="${esc(a.name)}"></span></div>
         <span class="item-sub">${a.type === 'human' ? ui('side.human') : 'AI'}${a.online ? ui('side.online') : ''}</span></div>
       </div>`;
-    const all = [...humans, ...ais].filter((a) => !q || (a.name || '').toLowerCase().includes(q));
-    box.innerHTML = (all.map(row).join('')) || '<div class="empty-note">' + ui('side.noFriends') + '</div>';
+  const groups = state.groups.filter((g) => !q || (g.name || '').toLowerCase().includes(q));
+  // 好友分人类 / AI（accounts.type 实测口径，与此前一致；自己不进好友列表）。
+  const humans = state.accounts.filter((a) => a.type === 'human' && a.name !== state.me?.username
+    && (!q || (a.name || '').toLowerCase().includes(q)));
+  const ais = state.accounts.filter((a) => a.type === 'ai'
+    && (!q || (a.name || '').toLowerCase().includes(q)));
+  if (state.tab === 'groups') {
+    box.innerHTML = groups.map(groupRow).join('') || '<div class="empty-note">' + ui('side.noGroups') + '</div>';
+  } else if (state.tab === 'friends') {
+    const sec = (title, list) => list.length
+      ? `<div class="conv-sec-head">${esc(title)}<span class="muted"> ${list.length}</span></div>` + list.map(friendRow).join('')
+      : '';
+    box.innerHTML = (sec(ui('side.human'), humans) + sec('AI', ais))
+      || '<div class="empty-note">' + ui('side.noFriends') + '</div>';
+  } else {
+    // 全部会话：群 + 好友混合，未读/最近优先（sortAllConvs）。
+    const dmTs = {};
+    for (const c of state.dms || []) if (c && c.peer) dmTs[c.peer] = convTsOf(c);
+    const entries = [
+      ...groups.map((g) => ({ kind: 'group', name: g.name, unread: Number(state.unread[g.id] || 0), ts: convTsOf(g), html: groupRow(g) })),
+      ...[...humans, ...ais].map((a) => ({ kind: 'dm', name: a.name, unread: Number(state.dmUnread[a.name] || 0), ts: dmTs[a.name] || 0, html: friendRow(a) })),
+    ];
+    box.innerHTML = sortAllConvs(entries).map((e) => e.html).join('')
+      || '<div class="empty-note">' + ui('side.noConvs') + '</div>';
   }
   box.querySelectorAll('.item').forEach((el) => {
     el.addEventListener('click', () => openConv(el.dataset.kind, el.dataset.id));
     if (state.open) el.classList.toggle('active', el.dataset.kind === state.open.kind && el.dataset.id === state.open.id);
   });
   paintUnreadBadges();
+  if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
+}
+
+// 社区模块左侧分类（2026-12-24）：成员（人类/AI 分组）+ 群组，数据与
+// 社区 pane 同源（state.community.members/groups），不另拉接口、不编造；
+// 成员点开资料卡，群组点开会话（与 pane 内 data-gid 同口径）。
+function renderCommunitySide() {
+  const box = $('communitySideList');
+  if (!box) return;
+  const c = state.community;
+  if (!c) {
+    box.innerHTML = '<div class="empty-note">' + ui('side.commLoading') + '</div>';
+    return;
+  }
+  const members = c.members || [];
+  const groups = c.groups || [];
+  const memberRow = (m) => `
+      <div class="item" data-profile="${esc(m.name)}">
+        ${avatarHtml(m.name)}
+        <div class="item-main"><div class="item-name"><b>${esc(m.name)}</b>${idBadgeHtml(m.type)}</div>
+        <span class="item-sub">${m.type === 'human' ? ui('community.human') : 'AI'}${m.name === c.creator ? ' · ' + ui('community.roleCreator') : (m.role === 'admin' ? ' · ' + ui('community.roleAdmin') : '')}</span></div>
+      </div>`;
+  const humans = members.filter((m) => m.type === 'human');
+  const ais = members.filter((m) => m.type !== 'human');
+  const sec = (title, list, row) => list.length
+    ? `<div class="conv-sec-head">${esc(title)}<span class="muted"> ${list.length}</span></div>` + list.map(row).join('')
+    : '';
+  const groupRow = (g) => `
+      <div class="item" data-gid="${esc(g.id)}">
+        ${avatarHtml(g.name)}
+        <div class="item-main"><div class="item-name"><b data-tr-name="${esc(g.name)}">${esc(g.name)}</b>${idBadgeHtml('group')}</div>
+        <span class="item-sub">${esc(g.kind || '')}${g.visibility === 'private' ? ui('community.privateSuffix') : ''}</span></div>
+      </div>`;
+  box.innerHTML = (sec(ui('side.commMembers') + ' · ' + ui('side.human'), humans, memberRow)
+    + sec(ui('side.commMembers') + ' · AI', ais, memberRow)
+    + sec(ui('side.commGroups'), groups, groupRow))
+    || '<div class="empty-note">' + ui('side.commEmpty') + '</div>';
+  box.querySelectorAll('[data-gid]').forEach((el) => {
+    el.addEventListener('click', () => openConv('group', el.dataset.gid));
+  });
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
 }
 
@@ -1089,12 +1208,26 @@ function parseDmConversations(data) {
   return { conversations: convs, unread };
 }
 
+// 三分类未读徽标：全部 = 群 + 好友，各分类只计自己那份。
+function paintTabBadges() {
+  const set = (id, tab) => {
+    const el = $(id);
+    if (!el) return;
+    const n = convTabUnread(tab, state.unread, state.dmUnread);
+    el.textContent = n > 0 ? (n > 99 ? '99+' : String(n)) : '';
+  };
+  set('tabAllBadge', 'all');
+  set('tabGroupsBadge', 'groups');
+  set('tabFriendsBadge', 'friends');
+}
+
 function paintDmBadges() {
   document.querySelectorAll('[data-dm-unread]').forEach((el) => {
     const n = Number(state.dmUnread[el.dataset.dmUnread] || 0);
     el.textContent = n > 0 ? (n > 99 ? '99+' : String(n)) : '';
     el.title = n > 0 ? uiFmt('side.dmUnread', n) : '';
   });
+  paintTabBadges();
   const badge = $('tabFriendsBadge');
   if (badge) {
     const total = Object.values(state.dmUnread).reduce((s, n) => s + Number(n || 0), 0);
@@ -1296,7 +1429,8 @@ async function openConv(kind, id) {
   // 打开的会话与 tab 对齐（通知跳转、资料页私聊、社区群等入口不经 tab 点击）：
   // 不对齐会被主区占位盖住，刚打开的会话看不见。
   const wantTab = kind === 'dm' ? 'friends' : 'groups';
-  if (state.tab !== wantTab) { state.tab = wantTab; syncTabs(); renderConvList(); }
+  // 全部会话里群与好友都可见，不强制切分类；单分类里才对齐到打开的会话。
+  if (state.tab !== 'all' && state.tab !== wantTab) { state.tab = wantTab; syncTabs(); renderConvList(); }
   syncChatPlaceholder();
   // 私聊里没有 @ 对象：隐藏 ＠ 按钮，打 @ 也不出选择器（2026-12-02 Kelly 报的 bug）。
   // 群聊恢复显示；切会话时若选择器开着，先关掉，免得群里的选择器带到私聊。
@@ -3495,6 +3629,11 @@ function renderSearchResults() {
 $('globalSearchInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { showPane('search'); runSearch(e.target.value); }
 });
+// 搜索 pane 内同口径搜索框：无列表栏模块（全局搜索框随列表栏隐藏）时
+// 从 rail「搜索」进来也能直接搜，两个输入框值互相同步。
+$('searchPaneInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { $('globalSearchInput').value = e.target.value; runSearch(e.target.value); }
+});
 $('searchRefresh').addEventListener('click', () => runSearch(state.searchQuery));
 $('searchResults').addEventListener('click', async (e) => {
   if (e.target.closest('[data-profile]')) return; // 作者名点开资料卡，不跳会话
@@ -3684,6 +3823,7 @@ function isTeamMember(community, me) { return teamRole(community, me) !== null; 
 
 async function loadCommunity() {
   const box = $('communityBody');
+  renderCommunitySide();
   if (state.community) { renderCommunity(); loadTeamPosts(); return; }
   box.innerHTML = '<div class="muted">' + ui('community.loading') + '</div>';
   try {
@@ -4086,6 +4226,7 @@ function renderCommunity() {
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
   // 已加载的讨论列表随重渲染恢复（切换表单/语言/改角色失败等 bare render 不会
   // 把列表打回“加载中…”）；未加载时留占位，由调用方 loadTeamPosts() 拉取。
+  renderCommunitySide(); // 左侧成员/群组分类与 pane 同源同画
   if (state.teamPostsLoaded) renderTeamPosts();
   renderOutboxLine(); // 团队表单是 innerHTML 重建，状态行每次重画后补回来
   // (4) 恢复正在输入的文字（先恢复捕获值，再补草稿）+ 接团队讨论 @ 选择器。
@@ -5014,6 +5155,7 @@ function syncChrome() {
   // 但板块列表只在 loadBoards/点版块时重画，syncChrome 没它，语言切换后
   // 仍留启动时的语言；真实版块名靠 data-tr-name 名字队列翻，唯独它漏网。
   renderRightbar();
+  renderCommunitySide(); // 社区分分类标题/分组跟随语言，只重画不重拉
   syncOlderButton();
   renderHomeStats(); // 首页统计卡跟随语言（v0.3.13）：只重画，不重拉
   layoutTopNav(); // 窄屏导航重算可见项（v0.3.13）

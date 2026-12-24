@@ -6271,7 +6271,7 @@ async function main() {
   console.log('== 31. 好友 tab 主区占位（未选好友不残留茶水间）==');
   {
     const tr = require('../renderer/translate.js');
-    for (const k of ['chat.pickFriendTitle', 'chat.pickFriendSub', 'chat.pickGroupTitle', 'chat.pickGroupSub']) {
+    for (const k of ['chat.pickFriendTitle', 'chat.pickFriendSub', 'chat.pickGroupTitle', 'chat.pickGroupSub', 'chat.pickConvTitle', 'chat.pickConvSub']) {
       assert.strictEqual(typeof tr._uiStrings.zh[k], 'string', `字典应含中文 ${k}`);
       assert.ok(tr._uiStrings.zh[k].length > 0, `中文 ${k} 不应为空串`);
       assert.strictEqual(typeof tr._uiStrings.en[k], 'string', `字典应含英文 ${k}`);
@@ -6292,12 +6292,14 @@ async function main() {
     assert.ok(css31.includes('#chatPane.placeholder-on > :not(.chat-placeholder)'), '占位开启时应藏会话标题/消息/输入框');
     const renderer31 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
     assert.ok(renderer31.includes('function chatPlaceholderOn()'), '应有占位判定函数');
-    assert.ok(renderer31.includes("state.tab === 'friends' ? state.open.kind !== 'dm' : state.open.kind !== 'group'"), '占位判定应按 tab 与打开会话 kind 对齐');
+    assert.ok(renderer31.includes("if (state.tab === 'all') return false;"), '全部会话分类下打开的会话可见、不占位（2026-12-24 三分类）');
+    assert.ok(renderer31.includes("state.tab === 'friends' ? state.open.kind !== 'dm' : state.open.kind !== 'group'"), '单分类占位判定应按 tab 与打开会话 kind 对齐');
     assert.ok(renderer31.includes("$('tabFriends').addEventListener('click', () => {"), '切好友 tab 应有处理器');
     assert.ok(renderer31.includes("if (state.open?.kind === 'dm') markDmRead(state.open.id);"), '切回好友 tab 正看着私聊应清未读');
     assert.ok(renderer31.includes("const wantTab = kind === 'dm' ? 'friends' : 'groups';"), 'openConv 应把 tab 对齐到打开的会话');
+    assert.ok(renderer31.includes("if (state.tab !== 'all' && state.tab !== wantTab)"), '全部会话分类下 openConv 不强制切分类');
     assert.ok(renderer31.includes('if (!chatPlaceholderOn()) markGroupRead(state.open.id);'), '占位时实时消息不清未读');
-    assert.ok(renderer31.includes("ui(friend ? 'chat.pickFriendTitle' : 'chat.pickGroupTitle')"), '占位标题应按 tab 取文案');
+    assert.ok(renderer31.includes("ui('chat.pick' + pick + 'Title')"), '占位标题应按三分类取文案');
     ok('占位接线：DOM/CSS/tab 切换/openConv 对齐/未读守卫');
   }
 

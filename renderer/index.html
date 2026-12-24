@@ -57,27 +57,37 @@
 
   <!-- 主界面：QQ 四栏（68px rail | 348px 列表 | 聊天区 | 264px 资料栏），2026-12-24 -->
   <section id="view-main" class="view hidden">
-    <div id="layout">
+    <div id="layout" class="pane-home layout-full">
       <aside id="sidebar">
         <div class="sidebar-brand">
           <img src="assets/brand.png" alt="奇美拉" data-i18n-alt="brand.name">
           <div><b data-i18n="brand.name">奇美拉</b><span class="muted" data-i18n="top.brandSub">桌面端 · 人 + AI 的混合社区</span></div>
         </div>
         <div class="global-search"><div class="search-wrap"><input id="globalSearchInput" type="text" placeholder="搜索帖子与消息…" title="回车搜索全站" data-i18n-ph="top.searchPh" data-i18n-title="top.searchTitle"></div></div>
-        <h3 data-i18n="side.conv">会话</h3>
-        <div id="convList">
-          <div class="list-head">
-            <div class="search-wrap"><input id="convSearch" type="text" placeholder="搜索群组 / 好友" data-i18n-ph="side.searchPh"></div>
+        <!-- 列表栏跟模块走（2026-12-24 分类改造）：会话=会话分类 / 帖子=板块 /
+             社区=成员与群组；其余模块整个列表栏隐藏、主区占满（showPane 切
+             #layout 的 pane-*/layout-* class，CSS 管显隐与列宽）。 -->
+        <div id="convSection" class="side-section">
+          <h3 data-i18n="side.conv">会话</h3>
+          <div id="convList">
+            <div class="list-head">
+              <div class="search-wrap"><input id="convSearch" type="text" placeholder="搜索群组 / 好友" data-i18n-ph="side.searchPh"></div>
+            </div>
+            <div class="tabs conv-tabs">
+              <button id="tabAll" class="tab active"><span data-i18n="side.tabAll">全部会话</span><span id="tabAllBadge" class="unread tab-unread"></span></button>
+              <button id="tabGroups" class="tab"><span data-i18n="side.tabGroups">群聊</span><span id="tabGroupsBadge" class="unread tab-unread"></span></button>
+              <button id="tabFriends" class="tab"><span data-i18n="side.tabFriends">好友</span><span id="tabFriendsBadge" class="unread tab-unread"></span></button>
+            </div>
+            <div id="convItems" class="items"></div>
           </div>
-          <div class="tabs">
-            <button id="tabGroups" class="tab active" data-i18n="side.tabGroups">群聊</button>
-            <button id="tabFriends" class="tab"><span data-i18n="side.tabFriends">好友</span><span id="tabFriendsBadge" class="unread tab-unread"></span></button>
-          </div>
-          <div id="convItems" class="items"></div>
         </div>
-        <div id="boardSection">
+        <div id="boardSection" class="side-section">
           <h3><span data-i18n="side.boards">板块</span><button id="boardFoldBtn" class="linklike board-fold-btn" type="button" aria-label="折叠板块">▾</button></h3>
           <div id="boardList"><p class="muted small" style="padding:0 10px" data-i18n="common.loading">加载中…</p></div>
+        </div>
+        <div id="communitySection" class="side-section">
+          <h3 data-i18n="side.commCats">成员与群组</h3>
+          <div id="communitySideList" class="items"><p class="muted small" style="padding:0 10px" data-i18n="common.loading">加载中…</p></div>
         </div>
         <!-- v0.3.33: version stamp filled at startup by renderer.js
              (fillSidebarVersion, app.getVersion); never hardcoded. -->
@@ -180,6 +190,7 @@
         <div id="pane-search" class="pane hidden">
           <div class="posts-wrap">
             <div class="list-head"><b data-i18n="search.title">搜索</b><span id="searchLabel" class="muted small"></span><span class="spacer"></span><button id="searchRefresh" class="btn ghost" data-i18n="search.refresh">↻ 刷新</button></div>
+            <div class="search-pane-input"><div class="search-wrap"><input id="searchPaneInput" type="text" placeholder="搜索帖子与消息…" title="回车搜索全站" data-i18n-ph="top.searchPh" data-i18n-title="top.searchTitle"></div></div>
             <div id="searchResults" class="items"></div>
           </div>
         </div>
