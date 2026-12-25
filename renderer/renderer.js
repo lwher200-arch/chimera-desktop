@@ -4061,7 +4061,7 @@ async function devLoadWorkOrders() {
     }
     const actions = {
       draft: ['approve', 'revoke'], active: ['pause', 'done', 'revoke'],
-      paused: ['resume', 'done', 'revoke'],
+      paused: ['resume', 'done', 'revoke'], review: ['confirmAudit', 'revoke'],
     };
     box.innerHTML = list.map((wo) => '<div class="prop-card"><div><b>'
       + esc(ui('dev.woStatus.' + wo.status)) + '</b> '
@@ -4070,9 +4070,17 @@ async function devLoadWorkOrders() {
       + ' · ' + esc(ui('dev.opsExpires')) + ' ' + esc(fmtTime(wo.expiresAt))
       + ' · ' + esc(ui('dev.woCreatedBy.' + wo.createdBy)) + '</span></div>'
       + '<div class="muted small">' + esc(wo.goal) + '</div>'
+      + '<div class="muted small">' + esc(wo.level || 'L1')
+        + (wo.pausedReason ? ' · ' + esc(wo.pausedReason) : '')
+        + (wo.auditSummary ? ' · ' + esc(ui('dev.woAudit')) + ' '
+          + esc((wo.auditSummary.files || []).length) + '/' + esc((wo.auditSummary.commands || []).length) : '')
+        + '</div>'
       + (wo.scope && wo.scope.paths && wo.scope.paths.length
         ? '<div class="muted small">' + esc(ui('dev.woScope')) + ' '
           + esc(wo.scope.paths.join('、')) + '</div>' : '')
+      + (wo.level === 'L2' && wo.snapshot && ['active','paused','review'].includes(wo.status)
+        ? '<button type="button" class="btn" data-wo-rollback="' + esc(wo.id) + '">'
+          + esc(ui('dev.woRollback')) + '</button> ' : '')
       + (actions[wo.status] || []).map((a) =>
         '<button type="button" class="btn' + (a === 'approve' ? ' primary' : '')
         + '" data-wo-action="' + a + '" data-wo-id="' + esc(wo.id) + '">'
@@ -4545,7 +4553,11 @@ function renderLocalNodeCard(local) {
       const wid = woBtn.dataset.woId;
       const msg = $('devWoMsg-' + wid);
       try {
-        await window.chimera.dev.aiWorkOrderTransition(wid, woBtn.dataset.woAction);
+        const act = woBtn.dataset.woAction;
+        let opts = {};
+        if (act === 'approve' && !await confirmDeleteModal({ titleKey: 'dev.woApproveConfirm', bodyKey: 'dev.woApproveConfirm', submitKey: 'common.confirm' })) return;
+        if (act === 'approve') opts = { executeApproved: true };
+        await window.chimera.dev.aiWorkOrderTransition(wid, act, opts);
         devLoadWorkOrders(); devLog();
       } catch (err) { if (msg) msg.textContent = devErr(err); }
       return;
@@ -4556,10 +4568,38 @@ function renderLocalNodeCard(local) {
         await window.chimera.dev.aiWorkOrderPropose({
           ai: $('devWoAi').value.trim(), goal: $('devWoGoal').value.trim(),
           stepBudget: Number($('devWoBudget').value) || 50,
+          level: $('devWoLevel') ? $('devWoLevel').value : 'L1',
+          scope: {
+            paths: $('devWoPaths') ? $('devWoPaths').value.split(',').map((x) => x.trim()).filter(Boolean) : [],
+            commands: $('devWoCommands') ? $('devWoCommands').value.split(',').map((x) => x.trim()).filter(Boolean) : [],
+          },
         });
         if (msg) msg.textContent = ui('dev.woProposed');
         $('devWoGoal').value = '';
         devLoadWorkOrders(); devLog();
+      } catch (err) { if (msg) msg.textContent = devErr(err); }
+      return;
+    }
+    const woRollbackBtn = e.target.closest('[data-wo-rollback]');
+    if (woRollbackBtn) {
+      if (!await confirmDeleteModal({ titleKey: 'dev.woRollbackConfirm', bodyKey: 'dev.woRollbackConfirm', submitKey: 'common.confirm' })) return;
+      await window.chimera.dev.aiWorkOrderRollback(woRollbackBtn.dataset.woRollback);
+      devLoadWorkOrders(); devLog(); return;
+    }
+    if (id === 'devAiKill') {
+      const cur = await window.chimera.dev.aiKillSwitch();
+      if (!await confirmDeleteModal({ titleKey: cur.stopped ? 'dev.killResumeConfirm' : 'dev.killStopConfirm', bodyKey: cur.stopped ? 'dev.killResumeConfirm' : 'dev.killStopConfirm', submitKey: 'common.confirm' })) return;
+      await window.chimera.dev.aiKillSwitchSet(!cur.stopped);
+      devLoadWorkOrders(); devLog(); return;
+    }
+    if (id === 'devTokenIssueExecute') {
+      const msg = $('devTokenMsg');
+      if (!await confirmDeleteModal({ titleKey: 'dev.tokenExecuteConfirm', bodyKey: 'dev.tokenExecuteConfirm', submitKey: 'common.confirm' })) return;
+      try {
+        const r = await window.chimera.dev.aiTokenIssue($('devTokenAi').value.trim(),
+          { scopes: ['read', 'propose', 'execute'], executeApproved: true });
+        if (msg) msg.textContent = uiFmt('dev.tokenIssued', r.fingerprint) + ' ' + r.token;
+        devLoadAiTokens(); devLog();
       } catch (err) { if (msg) msg.textContent = devErr(err); }
       return;
     }
