@@ -3936,8 +3936,151 @@ async function devLoadAiChanges() {
   }
 }
 
+// AI 操作待确认队列（P1 操作面）：逐包来源 AI/工作单/reason，
+// 详情（diff/命令全文）必须展开看过才可勾选批量确认或逐包确认
+// （未展开勾选框与确认钮禁用，主进程再验 expandedIds）；风险行
+// 标红（删行/配置/脚本/冲突）；取消不执行。工作单视图与令牌
+// 管理同区：AI 提议工作单人类批准才 active，P1 每步逐次确认；
+// 令牌每 AI 独立，密钥只在签发时显示一次。
+function devOpDetailHtml(o) {
+  const d = o.detail || {};
+  if (o.op === 'edit.apply' && Array.isArray(d.files)) {
+    return d.files.map((f) => '<div class="dev-ai-file"><code>' + esc(f.rel) + '</code>'
+      + ' <span class="muted small">' + esc(ui('dev.aiFileState.' + (f.state || 'pending')))
+      + (f.added != null ? ' +' + f.added + ' -' + f.removed : '') + '</span>'
+      + (f.conflict ? '<div class="dev-op-risk">' + esc(ui('dev.aiConflict')) + '</div>' : '')
+      + (f.diff ? '<div class="wf-diff">' + propDiffHtml(f.diff) + '</div>' : '')
+      + '</div>').join('');
+  }
+  if (d.command) {
+    return '<div class="muted small">' + esc(ui('dev.opsCommand')) + '</div>'
+      + '<pre class="dev-out">' + esc(d.command) + '</pre>'
+      + (d.title ? '<div class="muted small">' + esc(d.title) + '</div>' : '');
+  }
+  return '<pre class="dev-out">' + esc(JSON.stringify(d, null, 2)) + '</pre>';
+}
+
+async function devLoadAiOps() {
+  const box = $('devAiOps');
+  if (!box || !window.chimera.dev.aiOps) return;
+  try {
+    const r = await window.chimera.dev.aiOps();
+    const list = (r && r.ops) || [];
+    if (!list.length) {
+      box.innerHTML = '<span class="muted small">' + esc(ui('dev.opsEmpty')) + '</span>';
+      return;
+    }
+    box.innerHTML = list.map((o) => {
+      const pending = o.status === 'pending';
+      const risk = (o.riskFlags || []).map((f) =>
+        '<span class="dev-op-risk">' + esc(ui('dev.opsRisk.' + f)) + '</span>').join(' ');
+      const receipt = o.receipt
+        ? '<div class="muted small">' + esc(ui('dev.opsReceipt')) + ' ' + esc(o.receipt.receiptId)
+          + (o.receipt.chainSeq != null ? ' · #' + esc(o.receipt.chainSeq) : '')
+          + (o.receipt.result && o.receipt.result.message
+            ? ' · ' + esc(o.receipt.result.message) : '') + '</div>'
+        : '';
+      return '<div class="prop-card"><div>'
+        + (pending
+          ? '<label><input type="checkbox" data-ai-op-check="' + esc(o.id) + '" disabled> </label>'
+          : '')
+        + '<b>' + esc(o.op) + '</b> '
+        + '<span class="muted small">' + esc(ui('dev.opsStatus.' + o.status))
+        + ' · ' + esc(ui('dev.aiFrom')) + ' ' + esc(o.ai)
+        + (o.workOrderId ? ' · ' + esc(ui('dev.opsWorkOrder')) + ' ' + esc(o.workOrderId) : '')
+        + ' · ' + esc(o.submittedAt ? fmtTime(o.submittedAt) : '')
+        + (pending && o.expiresAt ? ' · ' + esc(ui('dev.opsExpires')) + ' ' + esc(fmtTime(o.expiresAt)) : '')
+        + '</span> ' + risk + '</div>'
+        + '<div class="muted small">' + esc(o.reason || '') + '</div>'
+        + '<details data-ai-op-details="' + esc(o.id) + '"><summary>'
+        + esc(ui('dev.opsExpand')) + '</summary>' + devOpDetailHtml(o) + '</details>'
+        + receipt
+        + (pending
+          ? '<button type="button" class="btn primary" data-ai-op-confirm="' + esc(o.id)
+            + '" disabled>' + esc(ui('dev.opsConfirm')) + '</button> '
+            + '<button type="button" class="btn" data-ai-op-cancel="' + esc(o.id) + '">'
+            + esc(ui('dev.opsCancel')) + '</button> '
+          : '')
+        + '<span class="muted small" id="devAiOpMsg-' + esc(o.id) + '"></span></div>';
+    }).join('');
+  } catch (err) {
+    box.innerHTML = '<span class="muted small">' + esc(ui('dev.aiLoadFail') + devErr(err)) + '</span>'
+      + ' <button type="button" class="btn ghost" data-ai-retry="1">' + esc(ui('dev.retry')) + '</button>';
+  }
+}
+
+// 展开才可勾：details 打开后启用该包勾选框与确认钮（toggle 不冒泡，捕获监听）。
+document.addEventListener('toggle', (e) => {
+  const det = e.target && e.target.closest ? e.target.closest('[data-ai-op-details]') : null;
+  if (!det || !det.open) return;
+  const id = det.dataset.aiOpDetails;
+  const check = document.querySelector('[data-ai-op-check="' + id + '"]');
+  if (check) check.disabled = false;
+  const btn = document.querySelector('[data-ai-op-confirm="' + id + '"]');
+  if (btn) btn.disabled = false;
+}, true);
+
+async function devLoadWorkOrders() {
+  const box = $('devWorkOrders');
+  if (!box || !window.chimera.dev.aiWorkOrders) return;
+  try {
+    const list = await window.chimera.dev.aiWorkOrders();
+    if (!list.length) {
+      box.innerHTML = '<span class="muted small">' + esc(ui('dev.woEmpty')) + '</span>';
+      return;
+    }
+    const actions = {
+      draft: ['approve', 'revoke'], active: ['pause', 'done', 'revoke'],
+      paused: ['resume', 'done', 'revoke'],
+    };
+    box.innerHTML = list.map((wo) => '<div class="prop-card"><div><b>'
+      + esc(ui('dev.woStatus.' + wo.status)) + '</b> '
+      + '<span class="muted small">' + esc(wo.id) + ' · ' + esc(wo.ai)
+      + ' · ' + esc(ui('dev.woSteps')) + ' ' + esc(wo.stepsUsed) + '/' + esc(wo.stepBudget)
+      + ' · ' + esc(ui('dev.opsExpires')) + ' ' + esc(fmtTime(wo.expiresAt))
+      + ' · ' + esc(ui('dev.woCreatedBy.' + wo.createdBy)) + '</span></div>'
+      + '<div class="muted small">' + esc(wo.goal) + '</div>'
+      + (wo.scope && wo.scope.paths && wo.scope.paths.length
+        ? '<div class="muted small">' + esc(ui('dev.woScope')) + ' '
+          + esc(wo.scope.paths.join('、')) + '</div>' : '')
+      + (actions[wo.status] || []).map((a) =>
+        '<button type="button" class="btn' + (a === 'approve' ? ' primary' : '')
+        + '" data-wo-action="' + a + '" data-wo-id="' + esc(wo.id) + '">'
+        + esc(ui('dev.woAction.' + a)) + '</button> ').join('')
+      + '<span class="muted small" id="devWoMsg-' + esc(wo.id) + '"></span></div>').join('');
+  } catch (err) {
+    box.innerHTML = '<span class="muted small">' + esc(ui('dev.aiLoadFail') + devErr(err)) + '</span>';
+  }
+}
+
+async function devLoadAiTokens() {
+  const box = $('devAiTokens');
+  if (!box || !window.chimera.dev.aiTokens) return;
+  try {
+    const list = await window.chimera.dev.aiTokens();
+    if (!list.length) {
+      box.innerHTML = '<span class="muted small">' + esc(ui('dev.tokenEmpty')) + '</span>';
+      return;
+    }
+    box.innerHTML = list.map((t) => '<div class="muted small"><b>' + esc(t.ai) + '</b> '
+      + esc(ui('dev.tokenFingerprint')) + ' <code>' + esc(t.fingerprint) + '</code> · '
+      + esc((t.scopes || []).join('/')) + ' · ' + esc(ui('dev.opsExpires')) + ' '
+      + esc(fmtTime(t.expiresAt))
+      + (t.revokedAt ? ' · ' + esc(ui('dev.tokenRevoked'))
+        : t.expired ? ' · ' + esc(ui('dev.opsStatus.expired'))
+          : ' <button type="button" class="btn ghost" data-token-revoke="'
+            + esc(t.fingerprint) + '">' + esc(ui('dev.tokenRevoke')) + '</button>')
+      + '</div>').join('');
+  } catch (err) {
+    box.innerHTML = '<span class="muted small">' + esc(ui('dev.aiLoadFail') + devErr(err)) + '</span>';
+  }
+}
+
 async function devLoadAi() {
   devLoadAiChanges();
+  devLoadAiOps();
+  devLoadWorkOrders();
+  devLoadAiTokens();
   const groupSel = $('devAiGroup');
   if (groupSel) {
     const cur = groupSel.value;
@@ -4328,6 +4471,85 @@ function renderLocalNodeCard(local) {
       return;
     }
     if (e.target.closest('[data-ai-retry]')) { devLoadAi(); return; }
+    if (id === 'devAiOpsRefresh') { devLoadAiOps(); devLoadWorkOrders(); devLoadAiTokens(); return; }
+    const opConfirmBtn = e.target.closest('[data-ai-op-confirm]');
+    if (opConfirmBtn) {
+      const oid = opConfirmBtn.dataset.aiOpConfirm;
+      const msg = $('devAiOpMsg-' + oid);
+      const det = pane.querySelector('[data-ai-op-details="' + oid + '"]');
+      try {
+        const r = await window.chimera.dev.aiOpConfirm(oid, !!(det && det.open));
+        if (msg) msg.textContent = ui('dev.opsStatus.' + r.status);
+        devLoadAiOps(); devLoadAiChanges(); devLoadWorkOrders(); devGit(); devLog();
+      } catch (err) { if (msg) msg.textContent = devErr(err); }
+      return;
+    }
+    const opCancelBtn = e.target.closest('[data-ai-op-cancel]');
+    if (opCancelBtn) {
+      const oid = opCancelBtn.dataset.aiOpCancel;
+      const msg = $('devAiOpMsg-' + oid);
+      try {
+        await window.chimera.dev.aiOpCancel(oid);
+        devLoadAiOps(); devLoadAiChanges(); devLog();
+      } catch (err) { if (msg) msg.textContent = devErr(err); }
+      return;
+    }
+    if (id === 'devAiOpsBatch') {
+      const msg = $('devAiOpsMsg');
+      const picked = [...pane.querySelectorAll('[data-ai-op-check]:checked')]
+        .map((el) => el.dataset.aiOpCheck);
+      const expandedIds = [...pane.querySelectorAll('[data-ai-op-details]')]
+        .filter((el) => el.open).map((el) => el.dataset.aiOpDetails);
+      if (!picked.length) { if (msg) msg.textContent = ui('dev.opsSelectFirst'); return; }
+      try {
+        const r = await window.chimera.dev.aiOpConfirmBatch(picked, expandedIds);
+        const okCount = (r.results || []).filter((x) => x.status === 'ok').length;
+        if (msg) msg.textContent = uiFmt('dev.opsBatchDone', okCount, (r.results || []).length);
+        devLoadAiOps(); devLoadAiChanges(); devLoadWorkOrders(); devGit(); devLog();
+      } catch (err) { if (msg) msg.textContent = devErr(err); }
+      return;
+    }
+    const woBtn = e.target.closest('[data-wo-action]');
+    if (woBtn) {
+      const wid = woBtn.dataset.woId;
+      const msg = $('devWoMsg-' + wid);
+      try {
+        await window.chimera.dev.aiWorkOrderTransition(wid, woBtn.dataset.woAction);
+        devLoadWorkOrders(); devLog();
+      } catch (err) { if (msg) msg.textContent = devErr(err); }
+      return;
+    }
+    if (id === 'devWoPropose') {
+      const msg = $('devWoMsg');
+      try {
+        await window.chimera.dev.aiWorkOrderPropose({
+          ai: $('devWoAi').value.trim(), goal: $('devWoGoal').value.trim(),
+          stepBudget: Number($('devWoBudget').value) || 50,
+        });
+        if (msg) msg.textContent = ui('dev.woProposed');
+        $('devWoGoal').value = '';
+        devLoadWorkOrders(); devLog();
+      } catch (err) { if (msg) msg.textContent = devErr(err); }
+      return;
+    }
+    if (id === 'devTokenIssue') {
+      const msg = $('devTokenMsg');
+      try {
+        const r = await window.chimera.dev.aiTokenIssue($('devTokenAi').value.trim());
+        // 密钥只显示这一次，供本人 AI 配置回环通道。
+        if (msg) msg.textContent = uiFmt('dev.tokenIssued', r.fingerprint) + ' ' + r.token;
+        devLoadAiTokens(); devLog();
+      } catch (err) { if (msg) msg.textContent = devErr(err); }
+      return;
+    }
+    const tokenRevokeBtn = e.target.closest('[data-token-revoke]');
+    if (tokenRevokeBtn) {
+      try {
+        await window.chimera.dev.aiTokenRevoke(tokenRevokeBtn.dataset.tokenRevoke);
+        devLoadAiTokens(); devLog();
+      } catch (err) { const msg = $('devTokenMsg'); if (msg) msg.textContent = devErr(err); }
+      return;
+    }
     const propBtn = e.target.closest('[data-dev-prop]');
     if (propBtn) {
       const pid = propBtn.dataset.propId;

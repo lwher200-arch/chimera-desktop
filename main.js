@@ -29,6 +29,7 @@ const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
 const { DevTools, CallLog, validateRoot } = require('./lib/devTools');
 const { AiChanges, startAiChangeServer } = require('./lib/aiChanges');
+const { AiOps, startAiOpsServer } = require('./lib/aiOps');
 const { DataChain, sha256: chainSha256 } = require('./lib/dataChain');
 const etLive = require('./lib/etLive');
 const { PtySession } = require('./lib/ptyBridge');
@@ -1182,11 +1183,7 @@ function registerIpc() {
   // owner 绑定为准（60 秒缓存）；成员 AI 拒绝（P0 隔离）。回环
   // 服务只绑 127.0.0.1 + token 文件，不开公网端口。
   let aiIdentityCache = { at: 0, value: null };
-  const aiChanges = new AiChanges({
-    dev: devTools,
-    chain: getDataChain(),
-    storeDir: userDataFile('ai-changes'),
-    getIdentity: async () => {
+  const getAiIdentity = async () => {
       const ev = currentSession();
       const token = sessionToken();
       if (!ev.authenticated || !ev.username || !token) return null;
@@ -1206,7 +1203,12 @@ function registerIpc() {
       };
       aiIdentityCache = { at: Date.now(), value };
       return value;
-    },
+  };
+  const aiChanges = new AiChanges({
+    dev: devTools,
+    chain: getDataChain(),
+    storeDir: userDataFile('ai-changes'),
+    getIdentity: getAiIdentity,
     onEvent: (evt) => sendToRenderer('dev:ai-change-event', evt),
   });
   aiChanges.ensureDirs();
@@ -1223,6 +1225,54 @@ function registerIpc() {
     fs.watch(aiChanges.dirs().inbox, () => {
       clearTimeout(inboxTimer);
       inboxTimer = setTimeout(() => { aiChanges.importInbox().catch(() => {}); }, 300);
+    });
+  } catch { /* 监听不可用时靠列表刷新导入 */ }
+  // 统一 AI 操作面（P1，2026-12-25）：类型化操作包 L0 只读/L1 提案
+  // 确认，硬门不设 op；每 AI 独立令牌，成员 AI 无令牌拒绝（P0 隔离）；
+  // 工作单只记账聚合、每步逐次确认；收据与数据链 wo.*/op.* 互引。
+  // 回环只绑 127.0.0.1 + 每 AI 令牌密钥，不开公网端口；异地中继 P2 另批。
+  const aiOps = new AiOps({
+    dev: devTools,
+    changes: aiChanges,
+    chain: getDataChain(),
+    storeDir: userDataFile('ai-ops'),
+    getIdentity: getAiIdentity,
+    executors: {
+      dispatchReply: (params) => client.decideDispatch(
+        params.dispatchId, sessionToken(), params.verb,
+        params.resultMsgId ? { resultMsgId: params.resultMsgId } : {}),
+      proposalDispose: (params) => client.decideProposal(
+        params.proposalId, sessionToken(), params.verb, params.confirmText),
+      dataSubmit: (params) => client.createSubmission(sessionToken(), {
+        type: params.type, title: params.title, scope: params.scope,
+        description: params.description, source: params.source,
+      }),
+    },
+    getNodeStatus: () => {
+      if (!nodeManager) return { available: false, note: '节点未初始化' };
+      const st = nodeManager.status();
+      // 只回状态摘要，不回 RPC 地址/端口/对等细节。
+      return {
+        available: true, state: st.state, enabled: st.enabled,
+        headers: st.headers, lastSyncAt: st.lastSyncAt, lastSyncOk: st.lastSyncOk,
+        uploadPending: st.upload ? st.upload.pending : null,
+        chainOk: st.upload ? st.upload.chainOk : null,
+      };
+    },
+    onEvent: (evt) => sendToRenderer('dev:ai-ops-event', evt),
+  });
+  aiOps.ensureDirs();
+  startAiOpsServer({
+    ops: aiOps,
+    endpointFile: path.join(userDataFile('ai-ops'), 'endpoint.json'),
+  }).catch((err) => {
+    devTools.log.append({ kind: 'ai-ops-server', result: 'error', error: err.message });
+  });
+  try {
+    let opsInboxTimer = null;
+    fs.watch(aiOps.dirs().inbox, () => {
+      clearTimeout(opsInboxTimer);
+      opsInboxTimer = setTimeout(() => { aiOps.importInbox().catch(() => {}); }, 300);
     });
   } catch { /* 监听不可用时靠列表刷新导入 */ }
   let devBusy = false;
@@ -1290,6 +1340,26 @@ function registerIpc() {
     aiChanges.reject(id, files, currentSession().username)));
   ipcMain.handle('dev:ai-change-rollback', withProject((_e, { id, files } = {}) =>
     aiChanges.rollback(id, files, currentSession().username)));
+  // AI 操作面（P1）：待确认队列扩类型 + 工作单视图 + 令牌管理。
+  // 确认/批量/取消/工作单流转/签发撤销走串行锁，确认人记登录人类；
+  // 批量每包展开看过才可勾（渲染器禁用 + 本层验 expandedIds）。
+  ipcMain.handle('dev:ai-ops', () => aiOps.list());
+  ipcMain.handle('dev:ai-op-confirm', withProject((_e, { id, expanded } = {}) =>
+    aiOps.confirmOp(id, currentSession().username, { expanded: !!expanded })));
+  ipcMain.handle('dev:ai-op-confirm-batch', withProject((_e, { ids, expandedIds } = {}) =>
+    aiOps.confirmBatch(ids, currentSession().username, expandedIds)));
+  ipcMain.handle('dev:ai-op-cancel', withProject((_e, { id } = {}) =>
+    aiOps.cancelOp(id, currentSession().username)));
+  ipcMain.handle('dev:ai-workorders', () => aiOps.listWorkOrders());
+  ipcMain.handle('dev:ai-workorder-propose', withProject((_e, input = {}) =>
+    aiOps.proposeWorkOrder(input, { kind: 'human' })));
+  ipcMain.handle('dev:ai-workorder-transition', withProject((_e, { id, action } = {}) =>
+    aiOps.transitionWorkOrder(id, action, currentSession().username)));
+  ipcMain.handle('dev:ai-tokens', () => aiOps.listTokens());
+  ipcMain.handle('dev:ai-token-issue', withProject((_e, { ai, scopes } = {}) =>
+    aiOps.issueToken(ai, { scopes }, currentSession().username)));
+  ipcMain.handle('dev:ai-token-revoke', withProject((_e, { fingerprint } = {}) =>
+    aiOps.revokeToken(fingerprint, currentSession().username)));
   // 个人数据链视图（P0）：列表筛选/整链校验/回放/锚定导出，全只读。
   ipcMain.handle('dev:data-chain-list', (_e, filter = {}) => getDataChain().list(filter || {}));
   ipcMain.handle('dev:data-chain-verify', () => getDataChain().verify());
