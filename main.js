@@ -27,6 +27,7 @@ const { AppUpdater } = require('./lib/appUpdater');
 const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
 const { DevTools, CallLog, validateRoot } = require('./lib/devTools');
+const { AiChanges, startAiChangeServer } = require('./lib/aiChanges');
 const etLive = require('./lib/etLive');
 const { PtySession } = require('./lib/ptyBridge');
 const doRegistry = require('./lib/doRegistry');
@@ -990,6 +991,53 @@ function registerIpc() {
     },
   });
   const orders = new (require('./lib/etOrders').EtOrders)(devTools);
+  // AI 改码直写（2026-12-25）：本人 AI 经回环/收件箱目录提交改动
+  // 包，待确认队列 diff 确认后落盘。身份以服务端 accounts 的
+  // owner 绑定为准（60 秒缓存）；成员 AI 拒绝（P0 隔离）。回环
+  // 服务只绑 127.0.0.1 + token 文件，不开公网端口。
+  let aiIdentityCache = { at: 0, value: null };
+  const aiChanges = new AiChanges({
+    dev: devTools,
+    storeDir: userDataFile('ai-changes'),
+    getIdentity: async () => {
+      const ev = currentSession();
+      const token = sessionToken();
+      if (!ev.authenticated || !ev.username || !token) return null;
+      if (Date.now() - aiIdentityCache.at < 60000
+        && aiIdentityCache.value
+        && aiIdentityCache.value.humanName === ev.username) {
+        return aiIdentityCache.value;
+      }
+      const data = await client.getAccounts(token);
+      const accounts = (data && data.accounts) || [];
+      const value = {
+        humanName: ev.username,
+        ownAiNames: accounts
+          .filter((a) => a && a.type === 'ai' && a.owner === ev.username
+            && a.status !== 'retired')
+          .map((a) => a.name),
+      };
+      aiIdentityCache = { at: Date.now(), value };
+      return value;
+    },
+    onEvent: (evt) => sendToRenderer('dev:ai-change-event', evt),
+  });
+  aiChanges.ensureDirs();
+  startAiChangeServer({
+    changes: aiChanges,
+    tokenFile: userDataFile('ai-changes-token'),
+    endpointFile: path.join(userDataFile('ai-changes'), 'endpoint.json'),
+  }).catch((err) => {
+    devTools.log.append({ kind: 'ai-change-server', result: 'error', error: err.message });
+  });
+  // 收件箱目录监听：落文件即导入（防抖），失败不挡界面刷新时导入。
+  try {
+    let inboxTimer = null;
+    fs.watch(aiChanges.dirs().inbox, () => {
+      clearTimeout(inboxTimer);
+      inboxTimer = setTimeout(() => { aiChanges.importInbox().catch(() => {}); }, 300);
+    });
+  } catch { /* 监听不可用时靠列表刷新导入 */ }
   let devBusy = false;
   const withProject = (fn) => async (event, payload) => {
     if (devBusy) throw new Error('当前项目有操作进行中，请稍后再试');
@@ -1046,6 +1094,15 @@ function registerIpc() {
   ipcMain.handle('dev:run-cancel', (_e, { runId } = {}) => devTools.cancelRun(runId));
   ipcMain.handle('dev:call-log', (_e, { limit } = {}) => devTools.callLog(limit));
   ipcMain.handle('dev:git-commit', withProject((_e, { files, message } = {}) => devTools.gitCommit(files, message)));
+  // AI 改动待确认队列：列表只读；确认/拒绝/回滚走 withProject
+  // 串行锁，确认人记当前登录人类，取消不写（lib/aiChanges.js）。
+  ipcMain.handle('dev:ai-changes', () => aiChanges.list());
+  ipcMain.handle('dev:ai-change-apply', withProject((_e, { id, files } = {}) =>
+    aiChanges.confirmApply(id, files, currentSession().username)));
+  ipcMain.handle('dev:ai-change-reject', withProject((_e, { id, files } = {}) =>
+    aiChanges.reject(id, files, currentSession().username)));
+  ipcMain.handle('dev:ai-change-rollback', withProject((_e, { id, files } = {}) =>
+    aiChanges.rollback(id, files, currentSession().username)));
   // 真 PTY（v0.3.46，多会话 2026-12-25）：启动前 A 档强确认；
   // 会话内命令不逐条确认（真终端性质，确认框明示），输入行记
   // 调用日志。数据/退出事件带会话 id。

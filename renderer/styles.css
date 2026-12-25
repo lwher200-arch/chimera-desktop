@@ -978,6 +978,10 @@ html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
 .dev-locations { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .dev-locations button { font: inherit; font-size: 12px; font-family: monospace; border: 1px solid var(--border-strong); border-radius: 6px; background: transparent; color: var(--cyan); cursor: pointer; padding: 2px 8px; }
 .dev-ai-box { border: 1px solid var(--border-strong); border-radius: 8px; padding: 8px; margin: 6px 0; max-height: 320px; overflow: auto; }
+.dev-ai-box .prop-card { margin: 6px 0; }
+.dev-ai-file { margin: 6px 0; overflow-wrap: anywhere; }
+.dev-ai-file code { word-break: break-all; }
+.dev-ai-file .wf-diff { max-height: 200px; overflow: auto; }
 .dev-palette-card { width: min(560px, 92vw); }
 .dev-palette-list { margin-top: 8px; max-height: 320px; overflow: auto; }
 .dev-palette-list button { display: flex; justify-content: space-between; gap: 12px; width: 100%; text-align: left; font: inherit; font-size: 14px; padding: 8px 10px; border: none; border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }

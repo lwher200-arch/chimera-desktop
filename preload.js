@@ -182,6 +182,13 @@ contextBridge.exposeInMainWorld('chimera', {
     onRunData: (fn) => ipcRenderer.on('dev:run-data', (_e, chunk) => fn(chunk)),
     callLog: (limit) => ipcRenderer.invoke('dev:call-log', { limit }),
     gitCommit: (files, message) => ipcRenderer.invoke('dev:git-commit', { files, message }),
+    // AI 改码直写（2026-12-25）：待确认队列 + 确认/拒绝/回滚，
+    // 确认弹窗在主进程（路径+diff），取消不写。
+    aiChanges: () => ipcRenderer.invoke('dev:ai-changes'),
+    aiChangeApply: (id, files) => ipcRenderer.invoke('dev:ai-change-apply', { id, files }),
+    aiChangeReject: (id, files) => ipcRenderer.invoke('dev:ai-change-reject', { id, files }),
+    aiChangeRollback: (id, files) => ipcRenderer.invoke('dev:ai-change-rollback', { id, files }),
+    onAiChangeEvent: (fn) => ipcRenderer.on('dev:ai-change-event', (_e, evt) => fn(evt)),
     ptyStart: (rows, cols) => ipcRenderer.invoke('dev:pty-start', { rows, cols }),
     ptyInput: (id, data) => ipcRenderer.invoke('dev:pty-input', { id, data }),
     ptyResize: (id, rows, cols) => ipcRenderer.invoke('dev:pty-resize', { id, rows, cols }),
