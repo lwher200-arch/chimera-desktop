@@ -228,6 +228,12 @@ contextBridge.exposeInMainWorld('chimera', {
     // 统一 AI 操作面（P1）：待确认队列扩类型 + 工作单 + 每 AI 令牌。
     // 批量确认每包展开看过才可勾；取消不执行；硬门不设 op。
     aiOps: () => ipcRenderer.invoke('dev:ai-ops'),
+    // 永汐个人服务只读三面（日程/文件/设备）：旧主进程缺桥时
+    // renderer 判空降级，不崩。写操作无桥，L1 另批。
+    personalSchedule: (limit) => ipcRenderer.invoke('dev:personal-schedule', { limit }),
+    personalFiles: (root, rel, limit) => ipcRenderer.invoke('dev:personal-files', { root, rel, limit }),
+    personalFilesSearch: (query, limit) => ipcRenderer.invoke('dev:personal-files-search', { query, limit }),
+    personalDevices: () => ipcRenderer.invoke('dev:personal-devices'),
     aiOpConfirm: (id, expanded) => ipcRenderer.invoke('dev:ai-op-confirm', { id, expanded: !!expanded }),
     aiOpConfirmBatch: (ids, expandedIds) => ipcRenderer.invoke('dev:ai-op-confirm-batch', { ids, expandedIds }),
     aiOpCancel: (id) => ipcRenderer.invoke('dev:ai-op-cancel', { id }),
