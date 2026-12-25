@@ -32,6 +32,10 @@ const EXPLICIT_API_BASE = process.env.CHIMERA_API_BASE
   ? process.env.CHIMERA_API_BASE.replace(/\/$/, '') : null;
 const LIVE_FALLBACK_BASE = (process.env.CHIMERA_API_FALLBACK || FALLBACK_BASE).replace(/\/$/, '');
 let API_BASE = EXPLICIT_API_BASE || PRIMARY_BASE;
+// 测试默认语言固定中文：viewerLang 未保存时跟 navigator 走（2026-12-25），
+// Node 环境 navigator 为 en-US 会让中文文案断言漂移；跟随逻辑由
+// test/translate-default-lang.js 单独覆盖。
+Object.defineProperty(globalThis, 'navigator', { value: { language: 'zh-CN' }, configurable: true });
 let passed = 0;
 
 function ok(name) { passed += 1; console.log(`  ok - ${name}`); }
@@ -4132,7 +4136,8 @@ async function main() {
     assert.strictEqual(netTries, 1, '网络错不应自动重试');
     assert.ok(boxNet._html.includes('data-tr-retry'), '网络错应留重试按钮');
     ok('翻译网络错：不自动重试，留重试按钮');
-    // 名字失败：trJobId 保留，重复 observe 不建新 job。
+    // 名字失败（2026-12-25 改）：明示失败标记、清 trJobId 不卡死，
+    // 同目标重复 observe 不建新 job 不刷接口，切语言/重画才重试。
     tr._resetForTest();
     let nameTries = 0;
     tr.setBatchFn(async (items) => { nameTries += 1; return items.map(() => ({ error: 'translation failed' })); });
@@ -4149,14 +4154,16 @@ async function main() {
     tr.flushNow();
     await sleep18(400);
     assert.strictEqual(nameTries, 1, '名字应调一次接口');
-    assert.strictEqual(nameEl.dataset.trJobId, jobId, '名字失败后 trJobId 应保留');
+    assert.strictEqual(nameEl.dataset.trJobId, undefined, '名字失败后 trJobId 应清掉不卡死');
+    assert.strictEqual(nameEl.dataset.trFailed, tr.viewerLang(), '名字失败应打当前目标的失败标记');
+    assert.ok(String(nameEl.title || '').length > 0, '名字失败应有 tooltip 明示');
     assert.strictEqual(nameEl.textContent, 'English group name for failure test', '名字失败应留原文');
     tr.observeNameTranslations(nameRoot);
     tr.flushNow();
     await sleep18(400);
     assert.strictEqual(nameTries, 1, '重复 observe 不应建新 job、不应再调接口');
-    assert.strictEqual(nameEl.dataset.trJobId, jobId, '重复 observe 后 trJobId 应不变');
-    ok('名字翻译失败：不清 trJobId、不重复建 job，留原文');
+    assert.strictEqual(nameEl.dataset.trJobId, undefined, '重复 observe 后仍无残留 job');
+    ok('名字翻译失败：明示标记、清 job 不卡死、同目标不重复刷接口，留原文');
   }
 
   // 18i. 翻译缓存 LRU 上限 500：超了淘汰最旧，命中刷新新近度。

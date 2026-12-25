@@ -39,6 +39,7 @@
   var inFlight = 0;
   var batchFn = null; // (items, target) => Promise<results[]>
   var chunkGroups = {}; // id -> 超长分块组（可译段 >20 的 job：按段切块逐批送、拼回一次渲染）
+  var retryJobs = {}; // id -> {box, kind, timer} 节流延迟重试登记：切语言时立即按新目标重入队，不等 65 秒
   var clickBound = false;
 
   // ---------- 视口内翻译入队（v0.3.14，已于 v0.3.26 移除） ----------
@@ -68,12 +69,31 @@
       var saved = (typeof localStorage !== 'undefined') ? localStorage.getItem('chimera_lang') : null;
       if (isUiLang(saved)) return saved;
     } catch (e) { /* localStorage 不可用时回默认 */ }
+    // 未手动切换过时跟系统默认语言走（账号偏好启动后由 setUiLang 同步进来覆盖），
+    // 不再写死中文；界面语言与翻译目标共用本函数，恒一致。
+    try {
+      var nav = (typeof navigator !== 'undefined' && navigator.language) || '';
+      if (/^ja/i.test(nav)) return 'ja';
+      if (nav && !/^zh/i.test(nav)) return 'en';
+    } catch (e) { /* navigator 不可用时回中文 */ }
     return 'zh';
   }
 
   function setViewerLang(lang) {
     if (!isUiLang(lang)) return;
+    var before = viewerLang();
     try { localStorage.setItem('chimera_lang', lang); } catch (e) { /* 存不上就只当次生效 */ }
+    // 切语言：还在等节流重试的 job 立即按新目标重入队（在途 job 由完成时
+    // 的 stale 检查重入队，队列中 job 由 flush 按新目标送），不留旧语言结果。
+    if (lang !== before) {
+      Object.keys(retryJobs).forEach(function (id) {
+        var rj = retryJobs[id];
+        delete retryJobs[id];
+        if (rj.timer) clearTimeout(rj.timer);
+        delete retries[id];
+        enqueue(rj.box, id, true, rj.kind);
+      });
+    }
   }
 
   var STRINGS = {
@@ -3199,10 +3219,25 @@
     var hangul = (s.match(/[\uac00-\ud7a3]/g) || []).length;
     var cjk = (s.match(/[\u4e00-\u9fa5]/g) || []).length;
     var latin = (s.match(/[A-Za-z]/g) || []).length;
-    var total = kana + hangul + cjk + latin;
+    // 其他文字系统（2026-12-25）：西里尔/阿拉伯/希伯来/泰文/希腊/天城文
+    // 以前一律 unknown 被建框门静默拦截，群聊里这类消息永不跟随界面语言；
+    // 现在认出源语言送译，服务端译不出时走失败明示，不再装没看见。
+    var cyrillic = (s.match(/[\u0400-\u04ff]/g) || []).length;
+    var arabic = (s.match(/[\u0600-\u06ff]/g) || []).length;
+    var hebrew = (s.match(/[\u0590-\u05ff]/g) || []).length;
+    var thai = (s.match(/[\u0e00-\u0e7f]/g) || []).length;
+    var greek = (s.match(/[\u0370-\u03ff]/g) || []).length;
+    var devanagari = (s.match(/[\u0900-\u097f]/g) || []).length;
+    var total = kana + hangul + cjk + latin + cyrillic + arabic + hebrew + thai + greek + devanagari;
     if (total === 0) return 'unknown';
     if (kana > 0) return 'ja';
     if (hangul > 0) return 'ko';
+    if (cyrillic > 0) return 'ru';
+    if (arabic > 0) return 'ar';
+    if (hebrew > 0) return 'he';
+    if (thai > 0) return 'th';
+    if (greek > 0) return 'el';
+    if (devanagari > 0) return 'hi';
     if (cjk * 2 >= total) return 'zh';
     if (latin * 10 >= total * 7) return 'en';
     return 'unknown';
@@ -3231,7 +3266,20 @@
   // v0.3.26 改为准绳：旧条件是“段语言等于整段源语言”，混合消息整段常被误
   // 判为一侧（如分叉告警整段判 en），目标语言一侧整段短路，另一侧散文永远
   // 不翻；现在逐段看段自己的语言，混合消息两方向都只翻对方语言的段。
-  function splitMixedSegments(text, target) {
+  // 整段散文已是异语言时的短句判定：短英文群聊/帖子标题（Hello! / Bug fix /
+  // Announcement）以前被“至少两词且一词≥5字母”门静默拦截，永不跟随界面
+  // 语言。整段异语言且形似散文（字母起头、无标识符符号）即整段可译；混合
+  // 消息里夹的目标语言侧标识（中文句里的 het geth）整段语言=目标，不走此门，
+  // 仍受保守门保护。技术标识（deriv_widening sequencer:8547）含下划线/冒号
+  // 数字，不形似散文，仍不译。
+  function isProseLike(run) {
+    var t = String(run || '').trim();
+    if (t.length < 2) return false;
+    if ((t.match(/\p{L}/gu) || []).length < 2) return false;
+    if (/:\d/.test(t)) return false;
+    return /^[\p{L}][\p{L}\d\s'’\-.,:;!?()"]*$/u.test(t);
+  }
+  function splitMixedSegments(text, target, wholeForeign) {
     var s = String(text || '');
     if (!s) return [{ text: s, translate: false }];
     var segs = [];
@@ -3253,6 +3301,7 @@
             return t.replace(/[.,:;!?]$/, '').length >= 5;
           });
           if (words.length >= 2 && hasLongWord) translatable = true;
+          else if (wholeForeign && isProseLike(run)) translatable = true;
         }
       }
       if (translatable) {
@@ -3274,20 +3323,28 @@
   var PROTECTED_RE = /(```[^\n`]*\n[\s\S]*?(?:```|$)|`[^`\n]+`|https?:\/\/[^\s<>"']+|@[A-Za-z0-9_.\-]+)/g;
   function splitProtectedSegments(text, target) {
     var s = String(text || '');
+    var wholeLang = detectLang(proseOf(s));
+    // 整段异语言短句门只在没有目标语言散文时开：混合消息（中文句夹英文
+    // 标识、奇美拉 Chimera）里目标语言侧在场，短标识仍走保守门不送译，
+    // 免得 batcher/Chimera 这类名字被硬译（Kelly 混合保护口径不变）。
+    var hasTargetProse = target === 'zh' ? /[\u4e00-\u9fa5]/.test(s)
+      : target === 'ja' ? /[\u3040-\u309f\u30a0-\u30ff]/.test(s)
+      : /[A-Za-z]{2,}/.test(s);
+    var wholeForeign = wholeLang !== 'unknown' && wholeLang !== target && !hasTargetProse;
     var segs = [];
     var last = 0;
     var m;
     PROTECTED_RE.lastIndex = 0;
     while ((m = PROTECTED_RE.exec(s)) !== null) {
       if (m.index > last) {
-        splitMixedSegments(s.slice(last, m.index), target).forEach(function (sg) { segs.push(sg); });
+        splitMixedSegments(s.slice(last, m.index), target, wholeForeign).forEach(function (sg) { segs.push(sg); });
       }
       segs.push({ text: m[0], translate: false, protected: true });
       last = m.index + m[0].length;
       if (m[0].length === 0) PROTECTED_RE.lastIndex++;
     }
     if (last < s.length) {
-      splitMixedSegments(s.slice(last), target).forEach(function (sg) { segs.push(sg); });
+      splitMixedSegments(s.slice(last), target, wholeForeign).forEach(function (sg) { segs.push(sg); });
     }
     if (!segs.length) segs.push({ text: s, translate: false });
     return segs;
@@ -3365,7 +3422,14 @@
       '<span class="mention-chip mention-other">@$1</span>');
   }
 
-  function renderTranslated(box, text, out) {
+  function renderTranslated(box, text, out, partialId) {
+    // 部分段失败（2026-12-25）：译出的部分照常显示，失败段留原文且明示 +
+    // 留重试按钮（文本保留在 texts 里），不再静默拼成“已译完”并缓存。
+    var partialHtml = partialId
+      ? ' <span class="tr-note muted">' + escHtml(tr('failed')) + '</span>' +
+        ' <button class="tr-toggle" type="button" data-tr-retry="' + escHtml(partialId) + '">' +
+        escHtml(tr('showTranslation')) + '</button>'
+      : '';
     var body = linkedBody(box);
     if (body && isSwappableBody(body, text)) {
       // 显示原文必须还原正文原样（含换行）：text 是 proseOf 压平空白后的散文，
@@ -3378,14 +3442,14 @@
       box.innerHTML = '<span class="tr-label">' + escHtml(tr('label')) + '</span>' +
         ' <button class="tr-toggle" type="button" data-tr-orig="' + escHtml(encodeURIComponent(rawOrig)) +
         '" data-tr-orig-html="' + escHtml(encodeURIComponent(rawHtml)) +
-        '" data-tr-text="' + escHtml(encodeURIComponent(out)) + '">' + escHtml(tr('showOriginal')) + '</button>';
+        '" data-tr-text="' + escHtml(encodeURIComponent(out)) + '">' + escHtml(tr('showOriginal')) + '</button>' + partialHtml;
       if (box.dataset) box.dataset.trSwap = '1';
       return;
     }
     box.innerHTML = '<span class="tr-label">' + escHtml(tr('label')) + '</span> <span class="tr-text">' +
       escHtml(out) + '</span>' +
       ' <button class="tr-toggle" type="button" data-tr-orig="' + escHtml(encodeURIComponent(text)) +
-      '" data-tr-text="' + escHtml(encodeURIComponent(out)) + '">' + escHtml(tr('showOriginal')) + '</button>';
+      '" data-tr-text="' + escHtml(encodeURIComponent(out)) + '">' + escHtml(tr('showOriginal')) + '</button>' + partialHtml;
   }
 
   // 429 / 上游失败：保留原文，留一个重试按钮（文本保留在 texts 里供重试用）。
@@ -3404,6 +3468,16 @@
     if (retryId) {
       var box = btn.closest('.trbox');
       if (!box || !texts[retryId]) return;
+      // 部分失败重试前先把换显过的正文还原成原文，否则重译结果与正文
+      // 现有部分译文对不上、换显判定失败，原文切换口子也会丢。
+      if (box.dataset && box.dataset.trSwap === '1' && box.querySelector) {
+        var toggle = box.querySelector('[data-tr-orig-html]');
+        var swapBody = linkedBody(box);
+        if (toggle && swapBody) {
+          swapBody.innerHTML = decodeURIComponent(toggle.getAttribute('data-tr-orig-html') || '');
+          delete box.dataset.trSwap;
+        }
+      }
       btn.disabled = true;
       btn.textContent = tr('loading');
       enqueue(box, retryId, true);
@@ -3460,20 +3534,38 @@
     var el = job.box;
     if (el && el.dataset) { el.dataset.trTarget = target; delete el.dataset.trJobId; }
   }
-  function applyName(job, text, out, target) {
+  // 名字类失败明示（2026-12-25）：以前失败只留原文且 trJobId 永不清，
+  // 同一元素（聊天头群名、帖子标题）此后永不重试、界面上也看不出失败，
+  // auth 失败恢复后仍永久静默。现在清 job、打 trFailed 标记 + 失败文案
+  // tooltip + tr-failed 样式；同目标不重复入队防刷接口，切语言或元素
+  // 重画（新元素无标记）时重试。
+  function markNameFailed(el, target) {
+    if (!el) return;
+    if (el.dataset) { el.dataset.trFailed = target; delete el.dataset.trJobId; }
+    el.title = tr('failed');
+    if (el.classList && el.classList.add) el.classList.add('tr-failed');
+  }
+  function clearNameFailed(el) {
+    if (!el) return;
+    if (el.dataset) delete el.dataset.trFailed;
+    if (el.title === tr('failed')) el.title = '';
+    if (el.classList && el.classList.remove) el.classList.remove('tr-failed');
+  }
+  function applyName(job, text, out, target, partialFailed) {
     var el = job.box;
     if (el) el.textContent = out;
     markNameDone(job, target);
+    if (partialFailed) markNameFailed(el, target);
+    else clearNameFailed(el);
   }
-  function renderJob(job, text, out, target) {
-    if (job.kind === 'name') applyName(job, text, out, target);
-    else renderTranslated(job.box, text, out);
+  function renderJob(job, text, out, target, partialFailed) {
+    if (job.kind === 'name') applyName(job, text, out, target, partialFailed);
+    else renderTranslated(job.box, text, out, partialFailed ? job.id : null);
   }
   function renderFail(job, target) {
     if (job.kind === 'name') {
-      // 名字失败不清 trJobId（v0.3.13）：job 还在 texts 里、节流重试定时器
-      // 还能按 id 找到它重入队；observeNameTranslations 也不会给同一元素
-      // 重复建 job。成功时 markNameDone 才清。
+      markNameFailed(job.box, target);
+      delete texts[job.id];
       return;
     }
     renderRetry(job.box, job.id);
@@ -3498,11 +3590,13 @@
     retries[job.id] = n;
     if (n <= MAX_AUTO_RETRY) {
       (function (box, id, kind) {
-        setTimeout(function () {
+        var timer = setTimeout(function () {
+          delete retryJobs[id];
           if (!texts[id]) return; // 已渲染/已删框：不用再试
           if (typeof document !== 'undefined' && document.contains && !document.contains(box)) return;
           enqueue(box, id, true, kind);
         }, RETRY_DELAY_MS);
+        retryJobs[id] = { box: box, kind: kind, timer: timer };
       })(job.box, job.id, job.kind);
     } else {
       delete retries[job.id];
@@ -3520,7 +3614,7 @@
     for (var c = 0; c < idxs.length; c += SEG_BATCH_MAX) chunks.push(idxs.slice(c, c + SEG_BATCH_MAX));
     return {
       job: job, target: target, segs: segs, text: text, chunks: chunks,
-      sent: 0, done: 0, rateLimited: false, failed: false, allSame: true,
+      sent: 0, done: 0, rateLimited: false, failed: false, failedSegments: 0, allSame: true,
       outParts: segs.map(function (sg) { return sg.text; })
     };
   }
@@ -3542,6 +3636,7 @@
   // outParts；回显/失败的段留原文；节流只记旗、不当场重试。
   function applyChunkResults(sj, results, outParts) {
     var rateLimited = false;
+    var failed = 0;
     var allSame = sj.trans.length > 0;
     sj.trans.forEach(function (t) {
       var r = results[t.flat] || { error: 'translation failed' };
@@ -3550,10 +3645,10 @@
         outParts[t.seg] = r.translated;
         allSame = false;
       } else if (r.error === 'rate_limited') rateLimited = true;
-      else if (!r.same) allSame = false;
+      else if (!r.same) { allSame = false; if (r.error) failed++; }
       // 段失败/回显/不明：该段留原文，不拖垮整段（整段回显才走重试）
     });
-    return { rateLimited: rateLimited, allSame: allSame };
+    return { rateLimited: rateLimited, allSame: allSame, failed: failed };
   }
   // 一块终态：记 done；节流时未发块不再发，等在途块回来后整 job 重试；
   // 未完且有块未发时重新入队续发；发完收完后一次终判。
@@ -3592,9 +3687,20 @@
     }
     var out = joinTranslatedParts(group.outParts, target);
     delete retries[job.id];
-    cacheSet(text + '\n' + target, out);
-    renderJob(job, text, out, target);
-    delete texts[job.id];
+    var partial = group.failedSegments > 0;
+    if (!partial) cacheSet(text + '\n' + target, out); // 部分失败不缓存，防把残译当终稿
+    renderJob(job, text, out, target, partial);
+    if (!(partial && job.kind !== 'name')) delete texts[job.id]; // 框类部分失败保留文本供重试
+  }
+
+  // 在途 job 完成时界面语言已变（2026-12-25）：旧目标结果不渲染（以前
+  // 直接把旧语言译文写上屏且无人重译，聊天头/未重画表面永久停在旧语言），
+  // 整 job 按当前语言重入队；texts 保留、重试计数清零。
+  function requeueStale(job) {
+    delete chunkGroups[job.id];
+    delete queuedIds[job.id];
+    delete retries[job.id];
+    enqueue(job.box, job.id, true, job.kind);
   }
 
   function flush() {
@@ -3685,6 +3791,11 @@
     }
     Promise.resolve(promise).then(function (res) {
       inFlight--;
+      if (target !== viewerLang()) {
+        segJobs.forEach(function (sj) { requeueStale(sj.job); });
+        if (queue.length) flush();
+        return;
+      }
       var results = Array.isArray(res) ? res : [];
       segJobs.forEach(function (sj) {
         var job = sj.job;
@@ -3693,6 +3804,7 @@
         if (sj.group) {
           var m = applyChunkResults(sj, results, sj.group.outParts);
           if (m.rateLimited) sj.group.rateLimited = true;
+          sj.group.failedSegments += m.failed || 0;
           sj.group.allSame = sj.group.allSame && m.allSame;
           noteChunkDone(sj.group);
           return;
@@ -3721,13 +3833,19 @@
         }
         var out = joinTranslatedParts(outParts, target);
         delete retries[job.id];
-        cacheSet(text + '\n' + target, out);
-        renderJob(job, text, out, target);
-        delete texts[job.id];
+        var partial = single.failed > 0;
+        if (!partial) cacheSet(text + '\n' + target, out);
+        renderJob(job, text, out, target, partial);
+        if (!(partial && job.kind !== 'name')) delete texts[job.id];
       });
       if (queue.length) flush();
     }).catch(function (err) {
       inFlight--;
+      if (target !== viewerLang()) {
+        segJobs.forEach(function (sj) { requeueStale(sj.job); });
+        if (queue.length) flush();
+        return;
+      }
       segJobs.forEach(function (sj) {
         var job = sj.job;
         // 分块组的一块整批抛错：记旗、等整组收完再终判（节流整 job 重试、
@@ -3773,12 +3891,17 @@
     scope.querySelectorAll('[data-tr-name]').forEach(function (el) {
       var orig = el.getAttribute ? el.getAttribute('data-tr-name') : null;
       if (!orig) return;
-      if (el.dataset && el.dataset.trJobId) return;
+      if (el.dataset && el.dataset.trJobId) {
+        if (texts[el.dataset.trJobId]) return; // job 还活着，不重复建
+        delete el.dataset.trJobId; // job 已死（旧版失败残留）：清掉重判，不永久卡死
+      }
+      if (el.dataset && el.dataset.trTarget === target) return;
+      if (el.dataset && el.dataset.trFailed === target) return; // 同目标已明示失败，不刷接口
       if (el.dataset && el.dataset.trTarget) {
-        if (el.dataset.trTarget === target) return;
         el.textContent = orig;
         delete el.dataset.trTarget;
       }
+      clearNameFailed(el);
       var prose = proseOf(orig);
       if (!prose || prose.length < 2) return;
       // 入队门与 placeholder 同口径（v0.3.26）：混合名（如“奇美拉 Chimera”）
@@ -3822,6 +3945,8 @@
     _setRetryDelayMs: function (ms) { if (typeof ms === 'number' && ms > 0) RETRY_DELAY_MS = ms; },
     _resetForTest: function () {
       cache.clear(); texts = {}; retries = {}; queue = []; queuedIds = {};
+      Object.keys(retryJobs).forEach(function (id) { clearTimeout(retryJobs[id].timer); });
+      retryJobs = {};
       chunkGroups = {};
       seq = 0; inFlight = 0; batchFn = null;
       if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
