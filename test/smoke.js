@@ -32,6 +32,10 @@ const EXPLICIT_API_BASE = process.env.CHIMERA_API_BASE
   ? process.env.CHIMERA_API_BASE.replace(/\/$/, '') : null;
 const LIVE_FALLBACK_BASE = (process.env.CHIMERA_API_FALLBACK || FALLBACK_BASE).replace(/\/$/, '');
 let API_BASE = EXPLICIT_API_BASE || PRIMARY_BASE;
+// 测试默认语言固定中文：viewerLang 未保存时跟 navigator 走（2026-12-25），
+// Node 环境 navigator 为 en-US 会让中文文案断言漂移；跟随逻辑由
+// test/translate-default-lang.js 单独覆盖。
+Object.defineProperty(globalThis, 'navigator', { value: { language: 'zh-CN' }, configurable: true });
 let passed = 0;
 
 function ok(name) { passed += 1; console.log(`  ok - ${name}`); }

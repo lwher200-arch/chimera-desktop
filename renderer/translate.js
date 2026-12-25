@@ -68,6 +68,13 @@
       var saved = (typeof localStorage !== 'undefined') ? localStorage.getItem('chimera_lang') : null;
       if (isUiLang(saved)) return saved;
     } catch (e) { /* localStorage 不可用时回默认 */ }
+    // 未手动切换过时跟系统默认语言走（账号偏好启动后由 setUiLang 同步进来覆盖），
+    // 不再写死中文；界面语言与翻译目标共用本函数，恒一致。
+    try {
+      var nav = (typeof navigator !== 'undefined' && navigator.language) || '';
+      if (/^ja/i.test(nav)) return 'ja';
+      if (nav && !/^zh/i.test(nav)) return 'en';
+    } catch (e) { /* navigator 不可用时回中文 */ }
     return 'zh';
   }
 
