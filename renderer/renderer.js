@@ -1547,6 +1547,9 @@ async function openConv(kind, id) {
     el.classList.toggle('active', el.dataset.kind === kind && el.dataset.id === id);
   });
   $('chatTitle').textContent = name;
+  // 聊天头是常驻元素：清掉上个会话的翻译状态（目标/失败/job），否则
+  // observeNameTranslations 会按旧标记跳过，新群名永不跟随语言。
+  { const ct = $('chatTitle'); if (ct.dataset) { delete ct.dataset.trTarget; delete ct.dataset.trFailed; delete ct.dataset.trJobId; } ct.title = ''; if (ct.classList) ct.classList.remove('tr-failed'); }
   // 群名跟随语言（v0.3.8），私信人名不动。
   if (kind === 'group') $('chatTitle').setAttribute('data-tr-name', name);
   else $('chatTitle').removeAttribute('data-tr-name');
@@ -2130,7 +2133,7 @@ function messageHtml(m, ctx) {
   const mine = !!state.me && author === state.me.username;
   const quote = parseQuote(m.body || '');
   const bodyText = quote ? quote.rest : (m.body || '');
-  const quoteHtml = quote ? `<div class="msg-quote"${quote.id ? ` data-action="quote-jump" data-id="${esc(quote.id)}" title="引用 @${esc(quote.author)}${quote.ts ? ' · ' + esc(fmtTime(quote.ts)) : ''}，点击跳回原文" style="cursor:pointer"` : ''}>引用 @${esc(quote.author)}${quote.ts ? ' · ' + esc(fmtTime(quote.ts)) : ''}: ${esc(quote.excerpt)}</div>` : '';
+  const quoteHtml = quote ? `<div class="msg-quote"${quote.id ? ` data-action="quote-jump" data-id="${esc(quote.id)}" title="引用 @${esc(quote.author)}${quote.ts ? ' · ' + esc(fmtTime(quote.ts)) : ''}，点击跳回原文" style="cursor:pointer"` : ''}>引用 @${esc(quote.author)}${quote.ts ? ' · ' + esc(fmtTime(quote.ts)) : ''}: <span data-tr-name="${esc(quote.excerpt)}">${esc(quote.excerpt)}</span></div>` : '';
   const trFn = (typeof window !== 'undefined' && window.ChimeraTranslate) ? window.ChimeraTranslate.placeholder : null;
   const tr = trFn ? trFn(bodyText, { status: true }) : '';
   // 自动标注（v0.3.42）：强=@我/回复我/点名处理，次=派活/审批/告警/
@@ -2231,7 +2234,10 @@ function renderMessages(msgs) {
   if (typeof syncChatToBottomBtn === 'function') syncChatToBottomBtn();
   if (typeof observeChatContent === 'function') observeChatContent();
   if (typeof calibrateChatBottom === 'function') calibrateChatBottom();
-  if (typeof window !== 'undefined' && window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
+  if (typeof window !== 'undefined' && window.ChimeraTranslate) {
+    window.ChimeraTranslate.observeTranslations(box);
+    if (window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(box);
+  }
 }
 
 // 增量追加：按 id 去重（自己发的消息回声事件与发送后拉取可能撞上同一条）。
@@ -2275,7 +2281,11 @@ function appendMessages(msgs) {
     // 翻译观察只扫新节点，不全盒重扫。
     if (typeof window !== 'undefined' && window.ChimeraTranslate) {
       let node = prevLast ? prevLast.nextElementSibling : box.firstElementChild;
-      while (node) { window.ChimeraTranslate.observeTranslations(node); node = node.nextElementSibling; }
+      while (node) {
+        window.ChimeraTranslate.observeTranslations(node);
+        if (window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(node);
+        node = node.nextElementSibling;
+      }
     }
     if (!state.chatScroll) state.chatScroll = { top: 0, atBottom: true, pending: 0, awayNew: false };
     if (typeof applyChatFilter === 'function' && (state.hlFilter || 'all') !== 'all') {
@@ -2306,13 +2316,19 @@ function prependMessages(msgs) {
   const ctx = (typeof buildMessageCtx === 'function') ? buildMessageCtx() : null;
   box.insertAdjacentHTML('afterbegin', msgs.map((m) => messageHtml(m, ctx)).join(''));
   for (const m of msgs) if (m.id) state.renderedIds.add(m.id);
+  // 更早消息也进 openMessages：切语言本地重渲染时不丢已翻页的历史。
+  { const seen = new Set((state.openMessages || []).map((m) => m.id).filter(Boolean));
+    state.openMessages = [...msgs.filter((m) => !m.id || !seen.has(m.id)), ...(state.openMessages || [])]; }
   box.scrollTop += box.scrollHeight - beforeHeight;
   if (typeof applyChatFilter === 'function') applyChatFilter();
   if (typeof observeChatContent === 'function') observeChatContent();
   if (typeof window !== 'undefined' && window.ChimeraTranslate) {
     // 只扫新插入的头部节点（前 msgs.length 个 .msg）。
     Array.from(box.querySelectorAll('.msg')).slice(0, msgs.length)
-      .forEach((el) => window.ChimeraTranslate.observeTranslations(el));
+      .forEach((el) => {
+        window.ChimeraTranslate.observeTranslations(el);
+        if (window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(el);
+      });
   }
 }
 
@@ -2667,6 +2683,7 @@ function renderFeedPosts() {
   if (label) label.innerHTML = boardName ? esc(ui('posts.boardLabel')) + `<span data-tr-name="${esc(boardName)}">${esc(boardName)}</span>` : '';
   if (!posts.length) {
     box.innerHTML = `<div class="empty-note">${state.boardQuery ? ui('search.boardEmpty') : (state.postsFeed === 'following' ? ui('posts.emptyFollowing') : (boardName ? ui('posts.emptyBoard') : ui('posts.empty')))}</div>`;
+    if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
     return;
   }
   const me = state.me;
@@ -5159,7 +5176,7 @@ function renderSearchResults() {
   const localHtml = searchLocalGroups(state.searchQuery, searchSources()).map((g) =>
     `<h3 class="search-sec">${ui('search.group.' + g.id)}（${g.items.length}）</h3>`
     + (g.items.length
-      ? g.items.map((it) => `<div class="search-msg" data-search-jump="${g.id}" data-search-id="${esc(it.id)}"><div class="post-excerpt">${esc(it.label)}</div></div>`).join('')
+      ? g.items.map((it) => `<div class="search-msg" data-search-jump="${g.id}" data-search-id="${esc(it.id)}"><div class="post-excerpt">${esc(it.label)}</div>${trPlaceholder(it.label || '')}</div>`).join('')
       : '<div class="empty-note">' + ui('search.emptyGroup') + '</div>')).join('');
   box.innerHTML = `<p class="muted small">${ui('search.localNote')}</p>` + postHtml + msgHtml + localHtml;
   if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
@@ -6429,9 +6446,12 @@ function renderProfileExtra() {
       <div class="comm-form"><input type="text" id="guestbookInput" maxlength="200" placeholder="${esc(ui('sync.guestbookPh'))}">
       <div class="form-row"><button class="btn primary" data-action="guestbook-post">${ui('sync.guestbookPost')}</button><span class="comm-err" id="guestbookErr"></span></div></div></div>
     ${works.length ? `<div class="comm-section"><h3>${ui('sync.worksWall')}</h3>${works.map((w) => `<div class="sync-item"><b>${esc(w.title || '')}</b> <span class="muted small">★ ${w.stars ?? 0}</span>${w.description ? `<div class="muted small">${esc(w.description)}</div>` : ''}</div>`).join('')}</div>` : ''}
-    ${isSelf ? `<div class="comm-section"><h3>${ui('sync.favorites')}</h3>${syncEmptyOr(favPosts.map((p) => `<div class="sync-item"><b>${esc(p.title || '')}</b><div class="muted small">${esc(p.author || '')} · ${esc(fmtTime(p.ts))}</div><div class="post-excerpt">${esc(String(p.body || '').slice(0, 160))}</div>
+    ${isSelf ? `<div class="comm-section"><h3>${ui('sync.favorites')}</h3>${syncEmptyOr(favPosts.map((p) => `<div class="sync-item"><b><span data-tr-name="${esc(p.title || '')}">${esc(p.title || '')}</span></b>${trPlaceholder(p.title || '')}<div class="muted small">${esc(p.author || '')} · ${esc(fmtTime(p.ts))}</div><div class="post-excerpt">${esc(String(p.body || '').slice(0, 160))}</div>${trPlaceholder(String(p.body || '').slice(0, 160))}
       <button class="btn ghost" data-action="favorite-toggle" data-id="${esc(p.id)}" data-on="0">${ui('sync.favorited')}</button></div>`).join(''))}</div>` : ''}`;
-  if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
+  if (window.ChimeraTranslate) {
+    window.ChimeraTranslate.observeTranslations(box);
+    if (window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(box);
+  }
 }
 
 // 社区（2026-12-24 IA）：只放公共功能与公共资产。
@@ -7122,7 +7142,7 @@ function renderPersonal() {
     + `<div class="comm-section"><h3>${ui('sync.badges')}</h3><div class="profile-row">${badgeWallModel(acc).map((b) => `<span class="tag-chip${b.earned ? ' badge-earned' : ' badge-locked'}">${esc(b.id)}</span>`).join('')}</div></div>`;
   else if (cat === 'favorites') {
     const favPosts = (ex.favorites && ex.favorites.posts) || [];
-    body = `<div class="comm-section"><h3>${ui('sync.favorites')}</h3>${profileSectionError(ex, 'favorites')}${syncEmptyOr(favPosts.map((p) => `<div class="sync-item"><b>${esc(p.title || '')}</b><div class="muted small">${esc(p.author || '')} · ${esc(fmtTime(p.ts))}</div><div class="post-excerpt">${esc(String(p.body || '').slice(0, 160))}</div>
+    body = `<div class="comm-section"><h3>${ui('sync.favorites')}</h3>${profileSectionError(ex, 'favorites')}${syncEmptyOr(favPosts.map((p) => `<div class="sync-item"><b><span data-tr-name="${esc(p.title || '')}">${esc(p.title || '')}</span></b>${trPlaceholder(p.title || '')}<div class="muted small">${esc(p.author || '')} · ${esc(fmtTime(p.ts))}</div><div class="post-excerpt">${esc(String(p.body || '').slice(0, 160))}</div>${trPlaceholder(String(p.body || '').slice(0, 160))}
       <button class="btn ghost" data-action="favorite-toggle" data-id="${esc(p.id)}" data-on="0">${ui('sync.favorited')}</button></div>`).join(''))}</div>`;
   } else if (cat === 'guestbook') {
     const visitors = (ex.visitors && ex.visitors.visitors) || (ex.space && ex.space.visitors) || [];
@@ -7146,7 +7166,10 @@ function renderPersonal() {
   const banner = diy.banner !== 'none' ? `<div class="sync-banner" style="background:${esc(bannerCss(diy))}"></div>` : '';
   box.innerHTML = banner + zoneHead('personal') + body;
   bindGoto(box);
-  if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
+  if (window.ChimeraTranslate) {
+    window.ChimeraTranslate.observeTranslations(box);
+    if (window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(box);
+  }
 }
 // 个人专区写操作：说说/相册/留言/收藏与资料卡同接口，失败就地明示。
 $('personalBody').addEventListener('click', async (e) => {
@@ -8202,6 +8225,8 @@ function trPlaceholder(text) {
 // 只在语言切换处理器末尾调；各渲染函数只入队（250ms 合并定时器刷）。
 function refreshDataTranslations() {
   if (typeof window === 'undefined' || !window.ChimeraTranslate) return;
+  // 动态插入时漏观察的占位也在切语言时一并接管，不留未译孤儿框。
+  if (window.ChimeraTranslate.observeTranslations) window.ChimeraTranslate.observeTranslations(document);
   if (window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
   if (window.ChimeraTranslate.flushNow) window.ChimeraTranslate.flushNow();
 }
@@ -8214,21 +8239,34 @@ function syncLangBtn() {
 }
 // 语言切换（中/英/日）：本机立即生效 + 偏好存账号两端同步（失败明示）。
 async function setUiLang(next, opts) {
-  if (!['zh', 'en', 'ja'].includes(next) || next === state.lang && !(opts && opts.force)) {
-    if (next === state.lang) return;
-  }
+  if (!['zh', 'en', 'ja'].includes(next)) return;
+  if (next === state.lang && !(opts && opts.force)) return;
   if (window.ChimeraTranslate) window.ChimeraTranslate.setViewerLang(next);
   state.lang = next;
   if (window.chimera.app) window.chimera.app.setLang(next);
   syncChrome();
-  if (state.open) await loadMessages();
-  if (!$('pane-posts').classList.contains('hidden')) await loadPosts();
+  // 群聊+帖子切语言本地重渲染重译（2026-12-25）：以前靠 loadMessages/
+  // loadPosts 网络重拉，拉取失败（auth/断网）时整屏被错误文案替换、帖子
+  // pane 隐藏时根本不重译。本地已有数据直接重画，占位按新语言生成；
+  // 新消息/新帖仍走各自增量路径。聊天保留阅读位置（不在底部时）。
+  if (state.open && state.openMessages && state.openMessages.length) {
+    const box = $('chatBox');
+    const wasBottom = !state.chatScroll || state.chatScroll.atBottom;
+    const prevTop = box ? box.scrollTop : 0;
+    renderMessages(state.openMessages);
+    if (box && !wasBottom) {
+      box.scrollTop = prevTop;
+      if (state.chatScroll) state.chatScroll.atBottom = false;
+    }
+  }
+  if (state.feedPosts && state.feedPosts.length) renderFeedPosts();
+  if (state.teamPostsLoaded && $('pane-team').classList.contains('hidden')) renderTeamPosts(); // 可见时下面 renderTeam 内含重画，避免重复建框
   if (!$('pane-community').classList.contains('hidden')) renderCommunity();
   if (!$('pane-team').classList.contains('hidden')) renderTeam();
   if (!$('pane-personal').classList.contains('hidden')) renderPersonal();
   if (!$('pane-ai').classList.contains('hidden')) renderAi();
   if (!$('pane-tide').classList.contains('hidden')) renderTide();
-  if (!$('pane-search').classList.contains('hidden') && state.searchResults) renderSearchResults();
+  if (state.searchResults) renderSearchResults();
   if (!$('pane-home').classList.contains('hidden')) renderHomeStats();
   refreshDataTranslations();
   if (!(opts && opts.fromAccount) && state.me && window.chimera.api.profileLangPut) {

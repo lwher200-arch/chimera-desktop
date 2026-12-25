@@ -517,6 +517,8 @@ select {
 .tr-toggle { background: transparent; border: 1px solid var(--border-strong); color: var(--text-2); border-radius: 999px; padding: 1px 9px; font-size: 11px; cursor: pointer; margin-left: 6px; }
 .tr-toggle:hover { border-color: var(--gold); color: var(--text); }
 .tr-toggle:disabled { opacity: 0.55; cursor: default; }
+/* 名字类翻译失败明示：原文保留 + 虚线下划线，悬停看失败文案 */
+.tr-failed { text-decoration: underline dotted var(--gold); text-underline-offset: 3px; cursor: help; }
 
 /* 未加入徽标 + 加入横幅（v0.3.1） */
 .badge-not-joined { flex-shrink: 0; font-size: 10px; font-weight: 700; color: var(--gold); background: rgba(234, 181, 67, 0.16); border: 1px solid rgba(234, 181, 67, 0.45); border-radius: 999px; padding: 1px 7px; }
