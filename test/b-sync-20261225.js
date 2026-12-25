@@ -55,7 +55,7 @@ for (const [method, route, channel, exposed] of apiPairs) {
   ok(main.includes("apiHandle('" + channel + "'"), 'main IPC guardApi ' + channel);
   ok(preload.includes(exposed), 'preload 暴露 ' + exposed);
 }
-ok((main.match(/apiHandle\('api:/g) || []).length === 136, 'apiHandle 总数 129+7=136（v0.3.63 语言同步2+数据中心5）');
+ok((main.match(/apiHandle\('api:/g) || []).length === 138, 'apiHandle 总数 136+2=138（v0.3.64 五链 zone-chains/drift-nodes）');
 
 // 2. 放置口径（2026-12-25 五专区）：活动进公共专区、黑客松归团队专区、
 // 提示词归公共专区；说说/相册/成就只进个人专区；公共专区无帖子流无名单

@@ -4016,7 +4016,8 @@ async function devLoadAiOps() {
 }
 
 // 展开才可勾：details 打开后启用该包勾选框与确认钮（toggle 不冒泡，捕获监听）。
-document.addEventListener('toggle', (e) => {
+// typeof 守卫：et-orders 侧测抽取本段在无 DOM 的 vm 里跑（真机 document 必在）。
+if (typeof document !== 'undefined') document.addEventListener('toggle', (e) => {
   const det = e.target && e.target.closest ? e.target.closest('[data-ai-op-details]') : null;
   if (!det || !det.open) return;
   const id = det.dataset.aiOpDetails;
