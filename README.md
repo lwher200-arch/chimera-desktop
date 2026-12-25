@@ -110,6 +110,12 @@ Release 当附件（`npm run dist:linux` 后从 `dist/linux-unpacked/resources/a
 ② 把论坛 `public` 目录下的 `desktop-update.json` 更新为新版的
 `{version, asarUrl（指到该 Release 的 app.asar 附件）, sha256}`。
 桌面端只认清单，不直接猜 Release——清单没更新，桌面端就不知道。
+③ 清单切到新版、新版包放进论坛 `public/desktop/` 并核 sha 后，跑旧版归档
+（防旧版包留在 public 被匿名下载，2026-12-25 脱敏处置后接线）：
+`ssh root@<CX43尾网> python3 - --public-dir /opt/muse-forum/public < scripts/archive-old-desktop-packages.py`
+脚本断言清单版本与当前包 sha 一致才动手，只留当前版 app/renderer，
+其余移入非公开归档目录并写移动清单；幂等，可先加 `--dry-run` 预览。
+归档失败不阻断发版，但必须当场报告旧版残留并事后补移。
 
 ## 打包
 
