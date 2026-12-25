@@ -3958,8 +3958,10 @@ async function main() {
     // + 30（2026-12-25 社区四批同步：checkin/polls/hot/topics/activity/
     // favorites/status/visits/guestbook/feature/accept/works/snippets/projects）
     // + 24（2026-12-25 社区 B 档同步：moments/albums/tasks/community-events/
-    // profile-diy/prompts/hackathons）。
-    assert.strictEqual(n, 136, `需 token 的 api 处理器应有 136 个（v0.3.63 +7）包进 guardApi，实际 ${n} 个`);
+    // profile-diy/prompts/hackathons）
+    // + 7（v0.3.63：profile-lang/submissions 数据处理中心等）
+    // + 2（v0.3.64：zone-chains/drift-nodes 五链桌面同步只读）。
+    assert.strictEqual(n, 138, `需 token 的 api 处理器应有 138 个（v0.3.64 +2）包进 guardApi，实际 ${n} 个`);
     for (const ch of ['api:leaderboard', 'api:accounts', 'api:boards']) {
       assert.ok(mainSrc18.includes(`apiHandle('${ch}'`), `${ch} 须包 guardApi、带 session token`);
       assert.ok(!mainSrc18.includes(`ipcMain.handle('${ch}'`), `${ch} 不应再是 plain ipcMain.handle`);
@@ -3968,7 +3970,7 @@ async function main() {
     assert.ok(!mainSrc18.includes(`apiHandle('api:health'`), 'api:health 不应包 guardApi');
     assert.ok(mainSrc18.includes("realtime.on('session-expired'"), 'realtime session-expired 应有订阅');
     assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\('expired'\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
-    ok('main.js 401 接线：guardApi + onSessionExpired + 136 个处理器 + 仅 health 除外');
+    ok('main.js 401 接线：guardApi + onSessionExpired + 138 个处理器 + 仅 health 除外');
   }
   // 18f. resetToLogin：抽函数在假 DOM 上跑；setTransport 遇 session-expired 调它。
   {
