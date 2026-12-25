@@ -24,6 +24,7 @@ const { NodeManager } = require('./lib/nodeManager');
 const { ServerResolver, PRIMARY_BASE, FALLBACK_BASE } = require('./lib/serverResolver');
 const { isAllowedBaseUrl } = require('./lib/urlPolicy');
 const { AppUpdater } = require('./lib/appUpdater');
+const { RendererPackStore, IPC_PROTOCOL, CAPABILITIES, negotiate } = require('./lib/rendererPack');
 const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
 const { DevTools, CallLog, validateRoot } = require('./lib/devTools');
@@ -56,6 +57,9 @@ let nodeManager = null;
 let updater = null;
 let outbox = null; // 离线发件箱（v0.3.15）：lib/outbox.js，主进程持有
 let bugLog = null; // 独立 bug 日志（v0.3.29）：lib/bugLog.js，落 userData/bug.log
+let rendererPacks = null; // 真无重启：renderer 包缓存/原子切换/回滚（v0.3.63）
+let hotHealthTimer = null; // 热换后等 renderer ready，超时回滚
+let hotPending = null; // 待 renderer 保存状态后 ack 的热换 {renderer, negotiate}
 let outboxFlushTimer = null; // 有待发条目时的 60 秒重试定时器
 let lastTransport = null; // 最近一次 realtime:transport，供窗口加载完后补发
 // 工作区绑定（融合 P0）：活跃绑定 id + 每 5 分钟 seen 心跳定时器。
@@ -262,6 +266,62 @@ function apiHandle(channel, fn, opts) {
   ipcMain.handle(channel, guardApi(fn, opts));
 }
 
+// ---- 真无重启更新（v0.3.63）----
+function logUpdate(type, version, notes) {
+  try {
+    store.update((st) => {
+      if (!st.updater) st.updater = {};
+      if (!Array.isArray(st.updater.log)) st.updater.log = [];
+      st.updater.log.unshift({ type, version: version || '', notes: notes || '', ts: new Date().toISOString() });
+      st.updater.log = st.updater.log.slice(0, 50);
+    });
+  } catch { /* 日志存不上不挡更新 */ }
+}
+function currentRendererPack() {
+  if (!rendererPacks) return null;
+  const cur = rendererPacks.current();
+  if (!cur) return null;
+  if (!negotiate(cur).ok) return null; // 协议高于主进程：不用，走内置等主进程更新
+  return cur;
+}
+function rendererIndexPath() {
+  const cur = currentRendererPack();
+  if (cur) return path.join(cur.file, 'renderer', 'index.html');
+  return path.join(__dirname, 'renderer', 'index.html');
+}
+function loadRenderer() {
+  if (win && !win.isDestroyed()) win.loadFile(rendererIndexPath());
+}
+function armHotHealth(version) {
+  if (hotHealthTimer) clearTimeout(hotHealthTimer);
+  hotHealthTimer = setTimeout(() => {
+    hotHealthTimer = null;
+    const rb = rendererPacks ? rendererPacks.rollback() : { rolledBackTo: null };
+    logUpdate('rollback', version, '热换后界面未就绪，已回滚' + (rb.rolledBackTo ? '到 v' + rb.rolledBackTo : '到内置界面'));
+    if (bugLog) bugLog.error('updater', 'renderer 热换未就绪，已回滚', { version });
+    loadRenderer();
+    setTimeout(() => sendToRenderer('update:status', { kind: 'rollback', version, rolledBackTo: rb.rolledBackTo }), 800);
+  }, 15000);
+  if (hotHealthTimer.unref) hotHealthTimer.unref();
+}
+function applyHotRenderer(renderer, neg) {
+  const r = rendererPacks.activate(renderer);
+  if (!r.ok) {
+    logUpdate('renderer-failed', renderer.version, r.error);
+    sendToRenderer('update:status', { kind: 'failed', version: renderer.version, error: r.error });
+    return false;
+  }
+  if (updater) updater.rendererVersion = renderer.version;
+  logUpdate('hot', renderer.version, renderer.notes || '');
+  loadRenderer(); // 热重载界面：进程不重启，登录态在主进程原样保留
+  armHotHealth(renderer.version);
+  setTimeout(() => sendToRenderer('update:status', {
+    kind: 'hot', version: renderer.version,
+    degraded: !!(neg && neg.degraded), missing: (neg && neg.missing) || [],
+  }), 800);
+  return true;
+}
+
 function createWindow() {
   const w = store.state.prefs.window || { width: 1180, height: 760 };
   win = new BrowserWindow({
@@ -276,7 +336,7 @@ function createWindow() {
       nodeIntegration: false,
     },
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.loadFile(rendererIndexPath()); // 内置或已热换的 renderer 包
   // 渲染进程订阅 realtime:transport 可能晚于 startRealtime 的第一次
   // 'connecting'：加载完后把最近的状态补发一次，指示器不留“未连接”。
   win.webContents.on('did-finish-load', () => {
@@ -459,9 +519,33 @@ function registerIpc() {
   // 后通知主进程重建菜单；非 darwin 上 applyAppMenu 直接返回 false。
   // 不走 guardApi：与登录态无关，匿名也应生效。
   ipcMain.handle('app:set-lang', (_e, lang) => {
-    const l = (lang === 'en') ? 'en' : 'zh';
-    return applyAppMenu(l, _uiStrings[l]);
+    const l = ['zh', 'en', 'ja'].includes(lang) ? lang : 'zh';
+    const strings = l === 'ja' ? { ..._uiStrings.zh, ...(_uiStrings.ja || {}) } : _uiStrings[l];
+    return applyAppMenu(l, strings);
   });
+  // 真无重启：协议协商能力表 / 热换就绪 / 状态保存 ack / 更新日志。
+  ipcMain.handle('app:capabilities', () => ({
+    ipcProtocol: IPC_PROTOCOL, capabilities: CAPABILITIES,
+    appVersion: app.getVersion(),
+    rendererVersion: (currentRendererPack() || {}).version || app.getVersion(),
+  }));
+  ipcMain.handle('app:renderer-ready', (_e, { version } = {}) => {
+    if (hotHealthTimer) { clearTimeout(hotHealthTimer); hotHealthTimer = null; }
+    return { ok: true, version: version || null };
+  });
+  ipcMain.handle('app:hot-reload-ack', (_e, { version } = {}) => {
+    if (hotPending && hotPending.renderer.version === version) {
+      const p = hotPending; hotPending = null;
+      return { ok: applyHotRenderer(p.renderer, p.negotiate) };
+    }
+    return { ok: false, error: 'no-hot-pending' };
+  });
+  ipcMain.handle('app:update-log', () => ({
+    log: (store.state.updater && store.state.updater.log) || [],
+    currentVersion: app.getVersion(),
+    rendererVersion: (currentRendererPack() || {}).version || app.getVersion(),
+    stagedVersion: updater?.pendingUpdateInfo()?.version || null,
+  }));
   // v0.3.33: sidebar version stamp reads the runtime version;
   // app.getVersion() follows package.json, no more hand edits per release.
   ipcMain.handle('app:get-version', () => app.getVersion());
@@ -740,6 +824,15 @@ function registerIpc() {
   apiHandle('api:community-event-delete', (_e, { id } = {}) => client.deleteCommunityEvent(sessionToken(), id));
   apiHandle('api:profile-diy', () => client.getProfileDiy(sessionToken()));
   apiHandle('api:profile-diy-put', (_e, { diy } = {}) => client.putProfileDiy(sessionToken(), diy || {}));
+  // 语言偏好账号同步 + 数据处理中心（2026-12-25）。
+  apiHandle('api:profile-lang', () => client.getProfileLang(sessionToken()));
+  apiHandle('api:profile-lang-put', (_e, { lang } = {}) => client.putProfileLang(sessionToken(), lang));
+  apiHandle('api:submissions', () => client.getSubmissions(sessionToken()));
+  apiHandle('api:submission-create', (_e, payload = {}) => client.createSubmission(sessionToken(), payload));
+  apiHandle('api:submission-vote', (_e, { id } = {}) => client.voteSubmission(sessionToken(), id));
+  apiHandle('api:submission-process', (_e, { id, status, reason, featured } = {}) =>
+    client.processSubmission(sessionToken(), id, { status, reason, featured }));
+  apiHandle('api:submission-delete', (_e, { id } = {}) => client.deleteSubmission(sessionToken(), id));
   apiHandle('api:prompts', (_e, { author } = {}) => client.getPrompts(sessionToken(), author || null));
   apiHandle('api:prompt-create', (_e, payload = {}) => client.createPrompt(sessionToken(), payload));
   apiHandle('api:prompt-star', (_e, { id, on } = {}) => client.starPrompt(sessionToken(), id, !!on));
@@ -1324,8 +1417,11 @@ if (!gotSingleInstanceLock) {
   }
   // 轻量 asar 自动更新：先看有没有上次暂存的新版，有就换上并 relaunch
   // 一次（上次是被杀掉、退出时没来得及换的情况）；换不上就继续跑旧版。
+  rendererPacks = new RendererPackStore(app.getPath('userData'));
   updater = new AppUpdater({
     currentVersion: app.getVersion(),
+    rendererVersion: (currentRendererPack() || {}).version || app.getVersion(),
+    rendererPackStore: rendererPacks,
     userDataDir: app.getPath('userData'),
     appAsarPath: app.getAppPath(),
     bugLog,
@@ -1358,7 +1454,31 @@ if (!gotSingleInstanceLock) {
   // 常驻版——用户在设置页随时能看到有新版暂存着，不用靠顶栏 pill）。
   updater.on('update-staged', ({ version }) => {
     try { store.update((s) => { s.updater.stagedVersion = version; }); } catch { /* 存失败不挡提示 */ }
-    sendToRenderer('update:staged', { version });
+    // 主进程变更排队下次自然启动生效，不强制重启，只状态栏轻提示。
+    logUpdate('queued', version, '主进程变更已暂存，下次自然启动生效');
+    sendToRenderer('update:staged', { version, queued: true });
+  });
+  // renderer 包静默下载校验通过：协议协商后热换（不重启）；
+  // 协议高于主进程则排队等主进程更新，缺能力降级明示不崩。
+  updater.on('renderer-staged', ({ renderer, negotiate: neg, mainChanged }) => {
+    if (!neg.ok) {
+      logUpdate('queued', renderer.version, '界面包需更新的主进程协议，已排队');
+      sendToRenderer('update:status', { kind: 'queued', version: renderer.version, reason: 'protocol' });
+      return;
+    }
+    hotPending = { renderer, negotiate: neg, mainChanged };
+    const sent = sendToRenderer('update:hot-reload', { version: renderer.version });
+    if (!sent) { hotPending = null; applyHotRenderer(renderer, neg); return; }
+    // renderer 保存草稿/滚动/视图后 ack；3 秒未 ack 也热换（快照另有 beforeunload 兜底）。
+    setTimeout(() => {
+      if (hotPending && hotPending.renderer.version === renderer.version) {
+        const p = hotPending; hotPending = null; applyHotRenderer(p.renderer, p.negotiate);
+      }
+    }, 3000).unref?.();
+  });
+  updater.on('renderer-failed', ({ version, error }) => {
+    logUpdate('renderer-failed', version, error);
+    sendToRenderer('update:status', { kind: 'failed', version, error });
   });
   await initNode();
   app.on('activate', () => {

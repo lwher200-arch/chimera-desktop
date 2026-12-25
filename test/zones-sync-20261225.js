@@ -42,7 +42,7 @@ const zones = new Function(
 assert.deepStrictEqual(zones.map((z) => z.id), ['personal', 'public', 'team', 'ai', 'tide']);
 ok(true, '五专区顺序 个人/公共/团队/AI/潮汐链');
 const expectCats = {
-  personal: ['space', 'moments', 'albums', 'favorites', 'guestbook', 'achievements', 'checkin', 'myworks', 'settings'],
+  personal: ['space', 'data', 'moments', 'albums', 'favorites', 'guestbook', 'achievements', 'checkin', 'myworks', 'settings'],
   public: ['functions', 'assets', 'forum', 'hot', 'events', 'announcements', 'leaderboard', 'prompts', 'snippets', 'works'],
   team: ['teams', 'discussion', 'announcements', 'members', 'ledger', 'teamEvents', 'hackathon'],
   ai: ['cards', 'aiworks', 'dispatch', 'qa', 'models'],

@@ -162,6 +162,7 @@ const state = {
   settingsSection: 'profile', // 设置中心七分区当前项（与网页同名同序）
   diy: null, // 装扮DIY（本机 forum_diy，applyDiy 填）
   profileExtra: null, // 个人空间访客/留言/收藏/作品
+  submissions: { data: null, error: null, loading: false }, // 数据处理中心（2026-12-25）
 };
 
 function esc(s) {
@@ -613,8 +614,13 @@ async function boot() {
     $('logoutBtn').classList.remove('hidden');
     show('main');
     await loadAll();
+    syncLangFromAccount();
+    restoreHotSnapshot();
   } else {
     show('login');
+  }
+  if (window.chimera.app && window.chimera.app.rendererReady) {
+    window.chimera.app.rendererReady('').catch(() => {});
   }
 }
 
@@ -632,6 +638,7 @@ $('loginBtn').addEventListener('click', async () => {
     $('logoutBtn').classList.remove('hidden');
     show('main');
     await loadAll();
+    syncLangFromAccount();
   } catch (err) {
     $('loginErr').textContent = ui('login.failErr') + errText(err);
   }
@@ -688,7 +695,7 @@ const PANE_LAYOUT = {
 // 每功能一处入口：分类键 zone.cat 全表唯一；旧视图 posts/search/proposals/
 // node/settings 保留为专区子视图（跳转兼容），rail 只剩八项。
 const ZONES = [
-  { id: 'personal', view: 'personal', cats: ['space', 'moments', 'albums', 'favorites', 'guestbook', 'achievements', 'checkin', 'myworks', 'settings'] },
+  { id: 'personal', view: 'personal', cats: ['space', 'data', 'moments', 'albums', 'favorites', 'guestbook', 'achievements', 'checkin', 'myworks', 'settings'] },
   { id: 'public', view: 'community', cats: ['functions', 'assets', 'forum', 'hot', 'events', 'announcements', 'leaderboard', 'prompts', 'snippets', 'works'] },
   { id: 'team', view: 'team', cats: ['teams', 'discussion', 'announcements', 'members', 'ledger', 'teamEvents', 'hackathon'] },
   { id: 'ai', view: 'ai', cats: ['cards', 'aiworks', 'dispatch', 'qa', 'models'] },
@@ -6445,9 +6452,81 @@ function bindGoto(box) {
   });
 }
 
+// ---------- 数据处理中心（2026-12-25，个人专区入口）----------
+// 提交/上传/我的队列/可见/公开摘要/站长处理台，/api/submissions；失败明示。
+async function loadSubmissions(force) {
+  if (state.submissions.loading) return;
+  if (state.submissions.data && !force) return;
+  state.submissions.loading = true;
+  try {
+    state.submissions.data = await window.chimera.api.submissions();
+    state.submissions.error = null;
+  } catch (err) {
+    state.submissions.error = String((err && err.message) || err);
+  } finally {
+    state.submissions.loading = false;
+    if (state.currentView === 'personal' && state.zoneCat.personal === 'data') renderPersonal();
+  }
+}
+function dcItemHtml(sub, opts) {
+  const o = opts || {};
+  const type = ui('dc.type.' + sub.type) || sub.type;
+  const status = ui('dc.status.' + sub.status) || sub.status;
+  const scope = ui('dc.scope.' + sub.scope) || sub.scope;
+  let html = `<div class="sync-item"><b>${esc(sub.title || '')}</b> <span class="tag-chip">${esc(type)}</span>`
+    + ` <span class="tag-chip">${esc(status)}</span> <span class="muted small">${esc(scope)} · ${esc(uiFmt('dc.score', sub.score ?? 0))} · ${esc(uiFmt('dc.votes', sub.votes ?? 0))}${sub.featured ? ' · ★' : ''} · ${esc(fmtTime(sub.ts))}</span>`;
+  if (sub.author) html += `<div class="muted small">${esc(sub.author)}</div>`;
+  if (sub.description) html += `<div class="post-excerpt">${esc(sub.description)}</div>${trPlaceholder(sub.description)}`;
+  if (sub.source) html += `<div class="muted small">${esc(sub.source)}</div>`;
+  if (Array.isArray(sub.tags) && sub.tags.length) html += `<div>${sub.tags.map((t) => `<span class="tag-chip">${esc(t)}</span>`).join('')}</div>`;
+  if (Array.isArray(sub.files) && sub.files.length) html += `<div class="muted small">${sub.files.map((x) => esc(x.name || x.id)).join(' · ')}</div>`;
+  if (sub.rejectReason) html += `<div class="muted small sync-err">${esc(sub.rejectReason)}</div>`;
+  html += '<div class="form-row">';
+  if (o.vote) html += `<button class="btn ghost" data-action="dc-vote" data-id="${esc(sub.id)}">${ui('dc.vote')} (${sub.votes ?? 0})</button>`;
+  if (o.del) html += `<button class="btn ghost" data-action="dc-delete" data-id="${esc(sub.id)}">${ui('dc.delete')}</button>`;
+  if (o.process) {
+    html += `<select id="dcStatus-${esc(sub.id)}">${['processing', 'accepted', 'rejected'].map((st) => `<option value="${st}">${ui('dc.status.' + st)}</option>`).join('')}</select>`
+      + `<input type="text" id="dcReason-${esc(sub.id)}" maxlength="500" placeholder="${esc(ui('dc.reasonPh'))}">`
+      + `<button class="btn" data-action="dc-process" data-id="${esc(sub.id)}">${ui('dc.process')}</button>`
+      + `<button class="btn ghost" data-action="dc-feature" data-id="${esc(sub.id)}" data-on="${sub.featured ? '0' : '1'}">${ui(sub.featured ? 'dc.unfeature' : 'dc.feature')}</button>`;
+  }
+  return html + '</div></div>';
+}
+function dataCenterHtml() {
+  const st = state.submissions;
+  const d = st.data || {};
+  const types = ['quality-data', 'dataset', 'bug', 'opinion', 'suggestion'];
+  const scopes = ['self', 'team', 'public', 'training'];
+  let html = `<div class="comm-section"><h3>${ui('dc.title')}</h3><p class="muted small">${ui('dc.intro')}</p>`;
+  if (st.error) html += `<div class="muted small sync-err">${esc(ui('dc.loadFail'))}${esc(st.error)}</div>`;
+  html += `<div class="comm-form">
+    <div class="form-row"><label class="small muted">${ui('dc.type')} <select id="dcType">${types.map((t) => `<option value="${t}">${ui('dc.type.' + t)}</option>`).join('')}</select></label>
+    <label class="small muted">${ui('dc.scope')} <select id="dcScope">${scopes.map((t) => `<option value="${t}">${ui('dc.scope.' + t)}</option>`).join('')}</select></label></div>
+    <input type="text" id="dcTitle" maxlength="120" placeholder="${esc(ui('dc.titlePh'))}">
+    <textarea id="dcDesc" maxlength="4000" placeholder="${esc(ui('dc.descPh'))}"></textarea>
+    <input type="text" id="dcSource" maxlength="500" placeholder="${esc(ui('dc.sourcePh'))}">
+    <input type="text" id="dcTags" placeholder="${esc(ui('dc.tagsPh'))}">
+    <input type="text" id="dcTeam" placeholder="${esc(ui('dc.teamPh'))}">
+    <textarea id="dcBugRepro" maxlength="2000" placeholder="${esc(ui('dc.bugReproPh'))}"></textarea>
+    <input type="text" id="dcBugExpected" maxlength="2000" placeholder="${esc(ui('dc.bugExpectedPh'))}">
+    <input type="text" id="dcBugActual" maxlength="2000" placeholder="${esc(ui('dc.bugActualPh'))}">
+    <input type="text" id="dcBugEnv" maxlength="500" placeholder="${esc(ui('dc.bugEnvPh'))}">
+    <label class="small muted">${ui('dc.files')} <input type="file" id="dcFiles" multiple></label>
+    <div class="form-row"><button class="btn primary" data-action="dc-submit">${ui('dc.submit')}</button><span class="comm-err" id="dcErr"></span><span class="muted small" id="dcOk"></span></div></div></div>`;
+  const sec = (title, rows, note) => `<div class="comm-section"><h3>${title}</h3>${note ? `<p class="muted small">${note}</p>` : ''}${rows || `<div class="muted small">${ui('dc.empty')}</div>`}</div>`;
+  if (st.loading && !st.data) html += `<div class="muted small">${ui('common.loading')}</div>`;
+  html += sec(ui('dc.mine'), (d.mine || []).map((x) => dcItemHtml(x, { del: true })).join(''));
+  html += sec(ui('dc.visible'), (d.visible || []).map((x) => dcItemHtml(x, { vote: true })).join(''));
+  if (Array.isArray(d.queue)) html += sec(ui('dc.queue'), d.queue.map((x) => dcItemHtml(x, { process: true, del: true })).join(''));
+  html += sec(ui('dc.publicSummary'), (d.publicSummary || []).map((x) =>
+    `<div class="sync-item"><b>${esc(x.title || '')}</b> <span class="tag-chip">${esc(ui('dc.type.' + x.type) || x.type)}</span> <span class="tag-chip">${esc(ui('dc.status.' + x.status) || x.status)}</span> <span class="muted small">${esc(uiFmt('dc.votes', x.votes ?? 0))}${x.featured ? ' · ★' : ''} · ${esc(fmtTime(x.ts))}</span></div>`).join(''), ui('dc.publicNote'));
+  return html;
+}
+
 async function loadPersonalZone() {
   renderZoneSide('personal');
   renderPersonal();
+  if (state.zoneCat.personal === 'data') loadSubmissions(false);
   loadCommunitySync(false); // 签到卡数据
   const me = state.me && state.me.username;
   if (me && (!state.profileExtra || state.profileExtra.name !== me)) await loadProfileExtra(me);
@@ -6473,7 +6552,8 @@ function renderPersonal() {
       ${acc.signature ? `<p class="muted small">“${esc(acc.signature)}”</p>` : ''}
       <div class="profile-row"><b class="small">${ui('sync.badges')}</b>${badgeWallModel(acc).map((b) => `<span class="tag-chip${b.earned ? ' badge-earned' : ' badge-locked'}" title="${b.earned ? ui('sync.badgeEarned') : ui('sync.badgeLocked')}">${esc(b.id)}</span>`).join('')}</div>
       ${ex && ex.err ? `<div class="muted small sync-err">${esc(ui('sync.offline'))}${esc(ex.err)}</div>` : ''}</div>`;
-  } else if (cat === 'settings') {
+  } else if (cat === 'data') body = dataCenterHtml();
+  else if (cat === 'settings') {
     body = `<div class="comm-section"><h3>${ui('zone.cat.settings')}</h3>
       <p class="muted small">${ui('zone.settingsNote')}</p>
       <div class="form-row">${gotoBtn('settings', null, 'zone.goSettings')}</div></div>`;
@@ -6526,7 +6606,40 @@ $('personalBody').addEventListener('click', async (e) => {
   const reload = async () => { await loadProfileExtra(me); renderPersonal(); };
   t.disabled = true;
   try {
-    if (action === 'moment-post') {
+    if (action.startsWith('dc-')) {
+      const dcErr = (msg) => setErr('dcErr', msg);
+      try {
+        if (action === 'dc-submit') {
+          const val = (id) => ((($(id) || {}).value) || '').trim();
+          const fileIds = [];
+          const files = (($('dcFiles') || {}).files) || [];
+          for (const f of Array.from(files).slice(0, 5)) {
+            const up = await window.chimera.api.uploadBlob(f.name, await fileToBase64(f));
+            if (!up || !up.upload || !up.upload.id) throw new Error('upload');
+            fileIds.push(up.upload.id);
+          }
+          await window.chimera.api.submissionCreate({
+            type: val('dcType'), scope: val('dcScope'), title: val('dcTitle'),
+            description: val('dcDesc'), source: val('dcSource'),
+            tags: val('dcTags'), team_id: val('dcTeam') || undefined, fileIds,
+            bug: { repro: val('dcBugRepro'), expected: val('dcBugExpected'), actual: val('dcBugActual'), env: val('dcBugEnv') },
+          });
+          await loadSubmissions(true); renderPersonal();
+          const okEl = $('dcOk'); if (okEl) okEl.textContent = ui('dc.submitted');
+        } else if (action === 'dc-vote') { await window.chimera.api.submissionVote(t.dataset.id); await loadSubmissions(true); renderPersonal(); }
+        else if (action === 'dc-delete') { await window.chimera.api.submissionDelete(t.dataset.id); await loadSubmissions(true); renderPersonal(); }
+        else if (action === 'dc-process') {
+          await window.chimera.api.submissionProcess(t.dataset.id, {
+            status: (($('dcStatus-' + t.dataset.id) || {}).value || ''),
+            reason: (($('dcReason-' + t.dataset.id) || {}).value || ''),
+          });
+          await loadSubmissions(true); renderPersonal();
+        } else if (action === 'dc-feature') {
+          await window.chimera.api.submissionProcess(t.dataset.id, { featured: t.dataset.on === '1' });
+          await loadSubmissions(true); renderPersonal();
+        }
+      } catch (err) { dcErr(ui('dc.submitFail') + String((err && err.message) || err)); }
+    } else if (action === 'moment-post') {
       const text = (($('momentInput') || {}).value || '').trim();
       if (!text) { setErr('momentErr', ui('sync.empty')); return; }
       await window.chimera.api.momentCreate(text); await reload();
@@ -6952,7 +7065,7 @@ async function loadSettings() {
   const box = $('settingsBody');
   if (!box) return;
   try {
-    const [sess, accounts, bindings, outboxStatus, endpoints, staged, upd, appVersion] = await Promise.all([
+    const [sess, accounts, bindings, outboxStatus, endpoints, staged, upd, appVersion, updLog] = await Promise.all([
       window.chimera.session.get().catch(() => null),
       window.chimera.api.accounts().catch(() => ({ accounts: [] })),
       window.chimera.api.workspaceBindings().catch(() => ({ bindings: [] })),
@@ -6961,13 +7074,14 @@ async function loadSettings() {
       window.chimera.api.updateStaged().catch(() => ({ stagedVersion: null })),
       window.chimera.api.updateAuto().catch(() => ({ autoUpdate: true, stagedVersion: null })),
       window.chimera.app.getVersion().catch(() => ''),
+      (window.chimera.app.updateLog ? window.chimera.app.updateLog().catch(() => null) : Promise.resolve(null)),
     ]);
     if (accounts && accounts.accounts) state.accounts = accounts.accounts;
     const me = state.me && state.me.username;
     const acc = me ? accountByName(me) : null;
     const rows = (bindings && bindings.bindings) || [];
     const active = rows.find((b) => !b.unlinkedTs) || null;
-    state.settings = { sess, acc, active, outboxStatus, draftCount: countDrafts(), endpoints: endpoints || {}, stagedVersion: (staged && staged.stagedVersion) || null, stagedNotes: (staged && staged.stagedNotes) || '', currentVersion: appVersion || (staged && staged.currentVersion) || '', autoUpdate: (upd && upd.autoUpdate) !== false, updateCheck: (state.settings && state.settings.updateCheck) || null };
+    state.settings = { sess, acc, active, outboxStatus, draftCount: countDrafts(), endpoints: endpoints || {}, stagedVersion: (staged && staged.stagedVersion) || null, stagedNotes: (staged && staged.stagedNotes) || '', currentVersion: appVersion || (staged && staged.currentVersion) || '', autoUpdate: (upd && upd.autoUpdate) !== false, updateLog: (updLog && updLog.log) || [], rendererVersion: (updLog && updLog.rendererVersion) || '', updateCheck: (state.settings && state.settings.updateCheck) || null };
     renderSettings();
   } catch (err) {
     box.innerHTML = '<div class="muted" style="padding:12px">' + ui('settings.loadFail') + esc(err.message || err) + '</div>';
@@ -7068,6 +7182,12 @@ function renderSettings() {
       + '<div class="settings-sec"><h3>' + ui('settings.update') + '</h3><div class="settings-grid">'
       + card(ui('settings.currentVersion'), s.currentVersion ? 'v' + s.currentVersion : '—')
       + card(ui('settings.stagedUpdate'), staged || ui('settings.noStagedUpdate'))
+      + card(ui('settings.rendererVersion'), s.rendererVersion ? 'v' + s.rendererVersion : '—')
+      + '</div><div class="muted small">' + esc(ui('settings.hotNote')) + '</div>'
+      + '<div class="comm-form"><b class="small">' + ui('settings.updateLog') + '</b>'
+      + ((s.updateLog && s.updateLog.length)
+        ? s.updateLog.slice(0, 20).map((x) => '<div class="muted small">' + esc(fmtTime(x.ts)) + ' · ' + esc(x.type) + ' · v' + esc(x.version || '') + (x.notes ? ' · ' + esc(x.notes) : '') + '</div>').join('')
+        : '<div class="muted small">' + ui('settings.updateLogEmpty') + '</div>')
       + '</div><div class="comm-form">' + updateCheckHtml(s, staged)
       + '<div class="form-row"><button class="btn' + (autoOn ? ' primary' : '') + '" data-action="toggle-auto-update">' + esc(ui('settings.autoUpdate') + ui('settings.autoUpdateSep') + ui(autoOn ? 'settings.autoUpdateOn' : 'settings.autoUpdateOff')) + '</button><span class="comm-err" id="settingsUpdateErr"></span></div>'
       + '<div class="muted small">' + esc(ui('settings.autoUpdateHint')) + '</div></div></div>'
@@ -7091,7 +7211,9 @@ function renderSettings() {
     body = '<div class="settings-sec"><h3>' + ui('sync.sec.appearance') + '</h3>'
       + '<p class="muted small">' + ui('sync.appearanceBody') + ' ' + ui('sync.localOnly') + '</p>'
       + '<div class="form-row"><b class="small">' + ui('sync.theme') + '</b><button class="btn" data-action="toggle-theme">' + esc(theme === 'light' ? ui('top.themeLight') : ui('top.themeDark')) + '</button>'
-      + '<b class="small">' + ui('sync.lang') + '</b><button class="btn" data-action="toggle-lang">' + esc(state.lang === 'zh' ? ui('top.langZh') : ui('top.langEn')) + '</button></div></div>';
+      + '<b class="small">' + ui('sync.lang') + '</b>'
+      + [['zh', '中文'], ['en', 'English'], ['ja', '日本語']].map(([code, label]) => '<button class="btn' + (state.lang === code ? ' primary' : '') + '" data-action="set-lang" data-lang="' + code + '">' + label + '</button>').join('')
+      + '</div><p class="muted small">' + esc(ui('sync.langNote')) + '</p><div class="comm-err" id="langSyncErr"></div></div>';
   } else if (sec === 'diy') {
     body = '<div class="settings-sec"><h3>' + ui('sync.sec.diy') + '</h3>'
       + '<p class="muted small">' + ui('sync.diySyncNote') + ' ' + ui('sync.accountSaved') + '</p>'
@@ -7191,6 +7313,7 @@ $('settingsBody').addEventListener('click', async (e) => {
   }
   if (action === 'toggle-theme') { $('themeToggle').click(); renderSettings(); return; }
   if (action === 'toggle-lang') { $('langToggle').click(); return; }
+  if (action === 'set-lang') { await setUiLang(t.dataset.lang); return; }
   if (action.startsWith('diy-')) {
     const diy = loadDiy();
     if (action === 'diy-accent') diy.accent = t.dataset.color;
@@ -7372,12 +7495,75 @@ window.chimera.onRealtimeTransport(({ state, detail }) => setTransport(state, de
 // 会话过期（v0.3.13）：主进程 401 判定后推 session:expired，渲染进程回登录页。
 window.chimera.onSessionExpired((payload) => resetToLogin(payload && payload.reason));
 // 更新已暂存（v0.3.13）：顶栏非打断提示，点一下隐藏，不弹窗、不打断。
-window.chimera.onUpdateStaged(({ version }) => {
+// ---- 真无重启热换（v0.3.63）：状态快照保存/恢复 + 状态栏轻提示 ----
+function showUpdatePill(text) {
   const pill = $('updatePill');
   if (!pill) return;
-  pill.textContent = uiFmt('top.updateReady', version);
-  pill.title = ui('top.updateReadyTitle');
+  pill.textContent = text;
+  pill.title = ui('settings.hotNote');
   pill.classList.remove('hidden');
+}
+function saveHotSnapshot() {
+  try {
+    saveOpenDrafts();
+    const drafts = {};
+    document.querySelectorAll('textarea[id], input[type="text"][id]').forEach((el) => {
+      if (el.value) drafts[el.id] = String(el.value).slice(0, 8000);
+    });
+    const scroll = {};
+    document.querySelectorAll('[id]').forEach((el) => {
+      if (el.scrollTop > 0) scroll[el.id] = el.scrollTop;
+    });
+    localStorage.setItem('chimera_hot_state', JSON.stringify({
+      view: state.currentView, zoneCat: state.zoneCat, lang: state.lang,
+      open: state.open ? { kind: state.open.kind, id: state.open.id } : null,
+      drafts, scroll, ts: Date.now(),
+    }));
+  } catch { /* 快照存不上不挡热换 */ }
+}
+async function restoreHotSnapshot() {
+  let snap = null;
+  try { snap = JSON.parse(localStorage.getItem('chimera_hot_state') || 'null'); } catch { snap = null; }
+  if (!snap || !snap.ts || Date.now() - snap.ts > 10 * 60 * 1000) return;
+  try { localStorage.removeItem('chimera_hot_state'); } catch { /* ignore */ }
+  if (snap.zoneCat) Object.assign(state.zoneCat, snap.zoneCat);
+  if (snap.view && snap.view !== 'home') showPane(snap.view);
+  if (snap.open && snap.open.id) { try { await openConv(snap.open.kind, snap.open.id); } catch { /* 会话恢复失败留列表 */ } }
+  if (snap.drafts) {
+    for (const [id, v] of Object.entries(snap.drafts)) {
+      const el = $(id); if (el && 'value' in el && !el.value) el.value = v;
+    }
+  }
+  if (snap.scroll) {
+    requestAnimationFrame(() => {
+      for (const [id, top] of Object.entries(snap.scroll)) {
+        const el = $(id); if (el) el.scrollTop = top;
+      }
+    });
+  }
+}
+window.addEventListener('beforeunload', saveHotSnapshot);
+if (window.chimera.onHotReload) {
+  window.chimera.onHotReload(({ version }) => {
+    saveHotSnapshot(); // 草稿/滚动/视图/当前会话先落 localStorage
+    showUpdatePill(uiFmt('update.hotDone', version));
+    if (window.chimera.app.hotReloadAck) window.chimera.app.hotReloadAck(version).catch(() => {});
+  });
+}
+if (window.chimera.onUpdateStatus) {
+  window.chimera.onUpdateStatus((p) => {
+    if (!p) return;
+    if (p.kind === 'hot') {
+      showUpdatePill(p.degraded
+        ? uiFmt('update.degraded', p.version, (p.missing || []).join(','))
+        : uiFmt('update.hotDone', p.version));
+    } else if (p.kind === 'queued') showUpdatePill(uiFmt('update.queued', p.version));
+    else if (p.kind === 'rollback') showUpdatePill(ui('update.rollback'));
+    else if (p.kind === 'failed') showUpdatePill(uiFmt('update.failed', p.error || ''));
+  });
+}
+window.chimera.onUpdateStaged(({ version }) => {
+  showUpdatePill(uiFmt('update.queued', version));
 });
 $('updatePill').addEventListener('click', () => $('updatePill').classList.add('hidden'));
 window.chimera.onSseTruncated(() => { if (state.open) loadMessages(); });
@@ -7462,8 +7648,43 @@ function refreshDataTranslations() {
 function syncLangBtn() {
   const b = $('langToggle');
   if (!b) return;
-  b.textContent = state.lang === 'zh' ? ui('top.langZh') : ui('top.langEn');
-  b.title = state.lang === 'zh' ? ui('top.langTitleZh') : ui('top.langTitleEn');
+  b.textContent = state.lang === 'ja' ? ui('top.langJa') : state.lang === 'en' ? ui('top.langEn') : ui('top.langZh');
+  b.title = state.lang === 'ja' ? ui('top.langTitleJa') : state.lang === 'en' ? ui('top.langTitleEn') : ui('top.langTitleZh');
+}
+// 语言切换（中/英/日）：本机立即生效 + 偏好存账号两端同步（失败明示）。
+async function setUiLang(next, opts) {
+  if (!['zh', 'en', 'ja'].includes(next) || next === state.lang && !(opts && opts.force)) {
+    if (next === state.lang) return;
+  }
+  if (window.ChimeraTranslate) window.ChimeraTranslate.setViewerLang(next);
+  state.lang = next;
+  if (window.chimera.app) window.chimera.app.setLang(next);
+  syncChrome();
+  if (state.open) await loadMessages();
+  if (!$('pane-posts').classList.contains('hidden')) await loadPosts();
+  if (!$('pane-community').classList.contains('hidden')) renderCommunity();
+  if (!$('pane-team').classList.contains('hidden')) renderTeam();
+  if (!$('pane-personal').classList.contains('hidden')) renderPersonal();
+  if (!$('pane-ai').classList.contains('hidden')) renderAi();
+  if (!$('pane-tide').classList.contains('hidden')) renderTide();
+  if (!$('pane-search').classList.contains('hidden') && state.searchResults) renderSearchResults();
+  if (!$('pane-home').classList.contains('hidden')) renderHomeStats();
+  refreshDataTranslations();
+  if (!(opts && opts.fromAccount) && state.me && window.chimera.api.profileLangPut) {
+    try { await window.chimera.api.profileLangPut(next); }
+    catch (err) {
+      const el = $('langSyncErr');
+      if (el) el.textContent = ui('sync.langSyncFail') + String((err && err.message) || err);
+    }
+  }
+}
+async function syncLangFromAccount() {
+  try {
+    const d = await window.chimera.api.profileLang();
+    if (d && d.ok && ['zh', 'en', 'ja'].includes(d.lang) && d.lang !== state.lang) {
+      await setUiLang(d.lang, { fromAccount: true });
+    }
+  } catch { /* 账号语言拉不到就用本机，不打扰 */ }
 }
 
 if (typeof window !== 'undefined' && window.ChimeraTranslate) {
@@ -7557,23 +7778,8 @@ $('themeToggle').addEventListener('click', () => {
 });
 
 $('langToggle').addEventListener('click', async () => {
-  const next = state.lang === 'zh' ? 'en' : 'zh';
-  if (window.ChimeraTranslate) window.ChimeraTranslate.setViewerLang(next);
-  state.lang = next;
-  // macOS 原生菜单跟语言（v0.3.17 修复轮）：通知主进程重建菜单。
-  if (window.chimera.app) window.chimera.app.setLang(next);
-  syncChrome();
-  // 目标语言变了：已渲染的译文框按新目标重译（重拉当前视图即可）。
-  if (state.open) await loadMessages();
-  if (!$('pane-posts').classList.contains('hidden')) await loadPosts();
-  if (!$('pane-community').classList.contains('hidden')) renderCommunity();
-  if (!$('pane-team').classList.contains('hidden')) renderTeam();
-  if (!$('pane-personal').classList.contains('hidden')) renderPersonal();
-  if (!$('pane-ai').classList.contains('hidden')) renderAi();
-  if (!$('pane-tide').classList.contains('hidden')) renderTide();
-  if (!$('pane-search').classList.contains('hidden') && state.searchResults) renderSearchResults();
-  if (!$('pane-home').classList.contains('hidden')) renderHomeStats();
-  refreshDataTranslations();
+  const next = state.lang === 'zh' ? 'en' : state.lang === 'en' ? 'ja' : 'zh';
+  await setUiLang(next);
 });
 
 syncChrome();

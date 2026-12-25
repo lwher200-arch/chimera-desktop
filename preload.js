@@ -136,6 +136,13 @@ contextBridge.exposeInMainWorld('chimera', {
     communityEventDelete: (id) => ipcRenderer.invoke('api:community-event-delete', { id }),
     profileDiy: () => ipcRenderer.invoke('api:profile-diy'),
     profileDiyPut: (diy) => ipcRenderer.invoke('api:profile-diy-put', { diy: diy || {} }),
+    profileLang: () => ipcRenderer.invoke('api:profile-lang'),
+    profileLangPut: (lang) => ipcRenderer.invoke('api:profile-lang-put', { lang }),
+    submissions: () => ipcRenderer.invoke('api:submissions'),
+    submissionCreate: (payload) => ipcRenderer.invoke('api:submission-create', payload || {}),
+    submissionVote: (id) => ipcRenderer.invoke('api:submission-vote', { id }),
+    submissionProcess: (id, payload) => ipcRenderer.invoke('api:submission-process', { id, ...(payload || {}) }),
+    submissionDelete: (id) => ipcRenderer.invoke('api:submission-delete', { id }),
     prompts: (author) => ipcRenderer.invoke('api:prompts', { author: author || null }),
     promptCreate: (payload) => ipcRenderer.invoke('api:prompt-create', payload || {}),
     promptStar: (id, on) => ipcRenderer.invoke('api:prompt-star', { id, on: !!on }),
@@ -234,6 +241,10 @@ contextBridge.exposeInMainWorld('chimera', {
     // v0.3.33: sidebar version stamp reads the runtime version
     // (app.getVersion), no longer hardcoded in index.html.
     getVersion: () => ipcRenderer.invoke('app:get-version'),
+    capabilities: () => ipcRenderer.invoke('app:capabilities'),
+    rendererReady: (version) => ipcRenderer.invoke('app:renderer-ready', { version }),
+    hotReloadAck: (version) => ipcRenderer.invoke('app:hot-reload-ack', { version }),
+    updateLog: () => ipcRenderer.invoke('app:update-log'),
   },
   // v0.3.29：bug 上报（主进程 bug.log）与手动回传。
   bug: {
@@ -260,6 +271,8 @@ contextBridge.exposeInMainWorld('chimera', {
   onSessionExpired: (fn) => ipcRenderer.on('session:expired', (_e, payload) => fn(payload)),
   // 更新已暂存（v0.3.13）：{version}，渲染进程顶栏提示。
   onUpdateStaged: (fn) => ipcRenderer.on('update:staged', (_e, payload) => fn(payload)),
+  onHotReload: (fn) => ipcRenderer.on('update:hot-reload', (_e, payload) => fn(payload)),
+  onUpdateStatus: (fn) => ipcRenderer.on('update:status', (_e, payload) => fn(payload)),
   // 发件箱状态推送（v0.3.15）：{pending, failed, total, entries}，每次变动都推。
   onOutboxStatus: (fn) => ipcRenderer.on('outbox:status', (_e, payload) => fn(payload)),
   onNodeState: (fn) => ipcRenderer.on('node:state', (_e, payload) => fn(payload)),
