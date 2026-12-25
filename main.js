@@ -30,6 +30,7 @@ const workspaceBinding = require('./lib/workspaceBinding');
 const { DevTools, CallLog, validateRoot } = require('./lib/devTools');
 const { AiChanges, startAiChangeServer } = require('./lib/aiChanges');
 const { AiOps, startAiOpsServer } = require('./lib/aiOps');
+const { AiOpsRelay } = require('./lib/aiOpsRelay');
 const { DataChain, sha256: chainSha256 } = require('./lib/dataChain');
 const etLive = require('./lib/etLive');
 const { PtySession } = require('./lib/ptyBridge');
@@ -1289,6 +1290,37 @@ function registerIpc() {
       opsInboxTimer = setTimeout(() => { aiOps.importInbox().catch(() => {}); }, 300);
     });
   } catch { /* 监听不可用时靠列表刷新导入 */ }
+  // 异地中继 + 数据链锚定（P2，2026-12-25）：本人 AI 异地提交
+  // 签名加密包，桌面拉取本地验签（登记表 aiPub，无登记拒绝不
+  // 解密）解密后进 P1 待确认队列，仍 L1 逐包确认不降级；终态
+  // 收据经中继回传。数据链每 100 条或 10 分钟锚定链头 hash，
+  // 离线存待补锚联网补。基地址走 resolver（主/备切换自动跟上），
+  // 人类会话 token 只在主进程。熔断：CHIMERA_AI_OPS_RELAY=off。
+  const aiRelay = new AiOpsRelay({
+    dir: userDataFile('ai-ops-relay'),
+    ops: aiOps,
+    chain: getDataChain(),
+    fetchFn: (...args) => fetch(...args),
+    getSessionToken: () => sessionToken(),
+    getBaseUrl: () => resolver.getBase(),
+  });
+  try { aiRelay.ensureKeys(); } catch (err) {
+    if (bugLog) bugLog.error('ai-relay', '中继桌面密钥初始化失败',
+      { error: String((err && err.message) || err).slice(0, 200) });
+  }
+  const aiRelayTimer = setInterval(async () => {
+    if (!sessionToken()) return; // 未登录跳过
+    try {
+      await aiRelay.pullPending();
+      await aiRelay.syncReceipts();
+      await aiRelay.maybeAnchor();
+    } catch (err) {
+      // 失败记 bugLog 不崩，下个 60 秒周期重试；离线锚定已存待补。
+      if (bugLog) bugLog.error('ai-relay', '中继定时拉取/回执/锚定失败',
+        { code: (err && err.code) || null });
+    }
+  }, 60 * 1000);
+  if (aiRelayTimer.unref) aiRelayTimer.unref();
   let devBusy = false;
   const withProject = (fn) => async (event, payload) => {
     if (devBusy) throw new Error('当前项目有操作进行中，请稍后再试');
@@ -1375,6 +1407,18 @@ function registerIpc() {
   ipcMain.handle('dev:ai-token-revoke', withProject((_e, { fingerprint } = {}) =>
     aiOps.revokeToken(fingerprint, currentSession().username)));
   // 个人数据链视图（P0）：列表筛选/整链校验/回放/锚定导出，全只读。
+  // 异地中继（P2）：状态只读不回私钥；登记/拉取/锚定/对锚校验
+  // 走串行锁（写本地登记表与链），确认人仍是登录人类。
+  ipcMain.handle('dev:ai-relay-status', () => aiRelay.status());
+  ipcMain.handle('dev:ai-relay-pull', withProject(async () => {
+    const pulled = await aiRelay.pullPending();
+    const receipts = await aiRelay.syncReceipts();
+    return { pulled, receipts, status: aiRelay.status() };
+  }));
+  ipcMain.handle('dev:ai-relay-register', withProject((_e, { ai, aiPubPem } = {}) =>
+    aiRelay.registerKeys(ai, aiPubPem)));
+  ipcMain.handle('dev:ai-relay-anchor', withProject(() => aiRelay.anchorNow()));
+  ipcMain.handle('dev:ai-relay-verify', () => aiRelay.verifyAgainstAnchors());
   ipcMain.handle('dev:data-chain-list', (_e, filter = {}) => getDataChain().list(filter || {}));
   ipcMain.handle('dev:data-chain-verify', () => getDataChain().verify());
   ipcMain.handle('dev:data-chain-replay', (_e, { fromSeq, toSeq } = {}) =>

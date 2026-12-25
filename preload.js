@@ -238,6 +238,12 @@ contextBridge.exposeInMainWorld('chimera', {
     aiTokenIssue: (ai) => ipcRenderer.invoke('dev:ai-token-issue', { ai }),
     aiTokenRevoke: (fingerprint) => ipcRenderer.invoke('dev:ai-token-revoke', { fingerprint }),
     onAiOpsEvent: (fn) => ipcRenderer.on('dev:ai-ops-event', (_e, evt) => fn(evt)),
+    // 异地中继 + 锚定（P2）：状态/拉取/登记 AI 公钥/立即锚定/对锚校验。
+    aiRelayStatus: () => ipcRenderer.invoke('dev:ai-relay-status'),
+    aiRelayPull: () => ipcRenderer.invoke('dev:ai-relay-pull'),
+    aiRelayRegister: (ai, aiPubPem) => ipcRenderer.invoke('dev:ai-relay-register', { ai, aiPubPem }),
+    aiRelayAnchor: () => ipcRenderer.invoke('dev:ai-relay-anchor'),
+    aiRelayVerify: () => ipcRenderer.invoke('dev:ai-relay-verify'),
     // 个人数据链（P0，只读）：列表筛选/校验/回放/锚定导出。
     dataChainList: (filter) => ipcRenderer.invoke('dev:data-chain-list', filter || {}),
     dataChainVerify: () => ipcRenderer.invoke('dev:data-chain-verify'),
