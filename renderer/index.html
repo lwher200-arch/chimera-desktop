@@ -51,6 +51,7 @@
       <label><span data-i18n="login.pass">密码</span> <input id="loginPass" type="password" autocomplete="current-password" placeholder="密码" data-i18n-ph="login.passPh"></label>
       <div id="loginErr" class="err"></div>
       <button id="loginBtn" class="btn primary" data-i18n="login.btn">登录</button>
+      <pre id="loginProbe" class="login-probe muted small"></pre>
       <p class="muted small login-hint" data-i18n="login.hint">密码只用于本次登录换会话，不存本地。还没有账号？先在论坛网页版注册：forum.coldhao.win</p>
     </div>
   </section>
@@ -704,6 +705,7 @@
 <script src="mention.js"></script>
 <script src="annotate.js"></script>
 <script src="scrollLogic.js"></script>
+<script src="loginProbe.js"></script>
 <div id="devPaletteModal" class="modal hidden" role="dialog" aria-modal="true">
   <div class="modal-backdrop" id="devPaletteBackdrop"></div>
   <div class="modal-card dev-palette-card">

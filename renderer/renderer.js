@@ -599,8 +599,20 @@ async function fillSidebarVersion() {
 fillSidebarVersion();
 
 // ---------- session ----------
+// 登录态探针（v0.3.70 诊断版）：validate（session:get）前后各读三键
+// 存在/长度 + 哨兵跨启动验证，只显示不上传、不改登录逻辑。
+let loginProbeResult = null;
+function paintLoginProbe() {
+  const el = $('loginProbe');
+  if (el && loginProbeResult && window.ChimeraLoginProbe) el.textContent = window.ChimeraLoginProbe.format(loginProbeResult);
+}
 async function boot() {
+  const probeBegin = window.ChimeraLoginProbe ? window.ChimeraLoginProbe.begin(localStorage) : null;
   const sess = await window.chimera.session.get();
+  if (window.ChimeraLoginProbe) {
+    loginProbeResult = window.ChimeraLoginProbe.finish(localStorage, probeBegin, sess);
+    paintLoginProbe();
+  }
   if (sess && sess.authenticated === false) {
     // 本地会话已过期/凭证解不开：明确提示回登录页，不进主界面空列表循环。
     show('login');
@@ -7801,7 +7813,8 @@ function renderSettings() {
       + '</div></div>'
       + '<div class="settings-sec"><h3>' + ui('settings.session') + '</h3><div class="settings-grid">'
       + card(ui('settings.name'), (sess && sess.username) || (state.me && state.me.username) || '')
-      + card(ui('settings.expires'), expires) + '</div></div>'
+      + card(ui('settings.expires'), expires) + '</div>'
+      + '<pre class="login-probe muted small">' + esc(window.ChimeraLoginProbe && loginProbeResult ? window.ChimeraLoginProbe.format(loginProbeResult) : '登录态探针：未运行') + '</pre></div>'
       + '<div class="settings-sec"><h3>' + ui('settings.password') + '</h3><div class="comm-form">'
       + '<input type="password" id="settingsCurrentPass" placeholder="' + esc(ui('settings.currentPass')) + '" autocomplete="current-password">'
       + '<input type="password" id="settingsNewPass" placeholder="' + esc(ui('settings.newPass')) + '" autocomplete="new-password">'
