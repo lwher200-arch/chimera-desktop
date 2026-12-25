@@ -3752,7 +3752,65 @@ async function devLoadTasks() {
   }
 }
 
+// AI 改动待确认队列（2026-12-25）：逐文件 diff（增删着色）、
+// 勾选部分确认、拒绝、回滚。确认弹窗在主进程含路径+diff 摘要；
+// 落盘后刷新文件树/Git，打开中的文件重读，提示跑测试（命令仍
+// 单独确认）。空状态给引导，错误人话。
+async function devLoadAiChanges() {
+  const box = $('devAiChanges');
+  if (!box) return;
+  try {
+    const r = await window.chimera.dev.aiChanges();
+    const list = (r && r.changes) || [];
+    if (!list.length) {
+      box.innerHTML = '<span class="muted small">' + esc(ui('dev.aiChangesEmpty')) + '</span>';
+      return;
+    }
+    box.innerHTML = list.map((c) => {
+      const files = (c.files || []).map((f) => {
+        const checkable = f.state === 'pending';
+        return '<div class="dev-ai-file">'
+          + (checkable
+            ? '<label><input type="checkbox" data-ai-change-file="' + esc(c.id)
+              + '" value="' + esc(f.rel) + '" checked> <code>' + esc(f.rel) + '</code></label>'
+            : '<code>' + esc(f.rel) + '</code>')
+          + ' <span class="muted small">' + esc(ui('dev.aiFileState.' + f.state))
+          + (f.added != null ? ' +' + f.added + ' -' + f.removed : '') + '</span>'
+          + (f.conflict ? '<div class="muted small">' + esc(ui('dev.aiConflict')) + '</div>' : '')
+          + (f.diff ? '<div class="wf-diff">' + propDiffHtml(f.diff) + '</div>' : '')
+          + '</div>';
+      }).join('');
+      const hasPending = (c.files || []).some((f) => f.state === 'pending');
+      const hasApplied = (c.files || []).some((f) => f.state === 'applied');
+      return '<div class="prop-card"><div><b>' + esc(ui('dev.aiStatus.' + c.status)) + '</b> '
+        + '<span class="muted small">' + esc(ui('dev.aiFrom')) + ' ' + esc(c.from)
+        + ' · ' + esc(c.submittedAt ? fmtTime(c.submittedAt) : '')
+        + (c.dispatchId ? ' · ' + esc(ui('dev.aiDispatchId')) + ' ' + esc(c.dispatchId) : '')
+        + '</span></div>'
+        + (c.note ? '<div class="muted small">' + esc(c.note) + '</div>' : '')
+        + (!c.rootMatches ? '<div class="muted small">' + esc(ui('dev.aiRootMismatch'))
+          + ' <code>' + esc(c.root) + '</code></div>' : '')
+        + files
+        + (hasPending
+          ? '<button type="button" class="btn primary" data-ai-change="apply" data-change-id="'
+            + esc(c.id) + '">' + esc(ui('dev.aiApply')) + '</button> '
+            + '<button type="button" class="btn" data-ai-change="reject" data-change-id="'
+            + esc(c.id) + '">' + esc(ui('dev.aiReject')) + '</button> '
+          : '')
+        + (hasApplied
+          ? '<button type="button" class="btn" data-ai-change="rollback" data-change-id="'
+            + esc(c.id) + '">' + esc(ui('dev.aiRollback')) + '</button> '
+          : '')
+        + '<span class="muted small" id="devAiChangeMsg-' + esc(c.id) + '"></span></div>';
+    }).join('');
+  } catch (err) {
+    box.innerHTML = '<span class="muted small">' + esc(ui('dev.aiLoadFail') + devErr(err)) + '</span>'
+      + ' <button type="button" class="btn ghost" data-ai-retry="1">' + esc(ui('dev.retry')) + '</button>';
+  }
+}
+
 async function devLoadAi() {
+  devLoadAiChanges();
   const groupSel = $('devAiGroup');
   if (groupSel) {
     const cur = groupSel.value;
@@ -4092,6 +4150,37 @@ function renderLocalNodeCard(local) {
       devLog();
       return;
     }
+    if (id === 'devAiChangesRefresh') { devLoadAiChanges(); return; }
+    const changeBtn = e.target.closest('[data-ai-change]');
+    if (changeBtn) {
+      const cid = changeBtn.dataset.changeId;
+      const verb = changeBtn.dataset.aiChange;
+      const msg = $('devAiChangeMsg-' + cid);
+      const picked = [...pane.querySelectorAll('[data-ai-change-file="' + cid + '"]:checked')]
+        .map((el) => el.value);
+      if (verb !== 'rollback' && !picked.length) {
+        if (msg) msg.textContent = ui('dev.aiSelectFirst');
+        return;
+      }
+      try {
+        let r;
+        if (verb === 'apply') r = await window.chimera.dev.aiChangeApply(cid, picked);
+        else if (verb === 'reject') r = await window.chimera.dev.aiChangeReject(cid, picked);
+        else r = await window.chimera.dev.aiChangeRollback(cid, null);
+        if (r && r.cancelled) { if (msg) msg.textContent = ui('dev.aiApplyCancelled'); return; }
+        if (verb === 'apply' && r && r.applied) {
+          if (msg) msg.textContent = uiFmt('dev.aiApplied', (r.files || []).length);
+          devList(devTreeRel); devGit();
+          if (devEditRel && (r.files || []).some((f) => f.rel === devEditRel)) devOpen(devEditRel);
+        } else if (verb === 'reject') { if (msg) msg.textContent = ui('dev.aiRejected'); }
+        else if (verb === 'rollback') {
+          if (msg) msg.textContent = ui('dev.aiRolledBack');
+          devList(devTreeRel); devGit();
+        }
+        devLoadAiChanges(); devLog();
+      } catch (err) { if (msg) msg.textContent = devErr(err); }
+      return;
+    }
     if (e.target.closest('[data-ai-retry]')) { devLoadAi(); return; }
     const propBtn = e.target.closest('[data-dev-prop]');
     if (propBtn) {
@@ -4254,6 +4343,10 @@ function renderLocalNodeCard(local) {
       devRenderPtyTabs();
       devLog();
     });
+  }
+  // AI 改动事件（提交/落盘/拒绝/回滚）：刷新待确认队列。
+  if (window.chimera.dev.onAiChangeEvent) {
+    window.chimera.dev.onAiChangeEvent(() => { devLoadAiChanges(); });
   }
   if (window.chimera.dev.onRunData) {
     window.chimera.dev.onRunData((chunk) => {
