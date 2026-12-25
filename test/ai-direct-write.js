@@ -245,7 +245,7 @@ async function main() {
 
   await check('接线静态断言：三层 IPC / 队列元素 / i18n 中英齐', () => {
     const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
-    const main = read('main.js');
+    const main = read('lib/devSurface.js'); // P3 步骤1：开发 IPC 迁 devSurface
     const preload = read('preload.js');
     const html = read('renderer/index.html');
     const renderer = read('renderer/renderer.js');

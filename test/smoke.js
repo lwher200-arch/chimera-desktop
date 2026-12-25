@@ -3939,7 +3939,10 @@ async function main() {
     assert.ok(mainSrc18.includes('function onSessionExpired(reason)'), '应有 onSessionExpired');
     assert.ok(mainSrc18.includes("sendToRenderer('session:expired'"), '过期应推 session:expired');
     assert.ok(mainSrc18.includes('function apiHandle(channel, fn, opts)'), '应有 apiHandle');
-    const n = (mainSrc18.match(/apiHandle\('api:/g) || []).length;
+    // P3 步骤1：3 个开发向 api 处理器迁 lib/devSurface.js（ctx.apiHandle），总量口径不变。
+    const devSurfaceSrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'devSurface.js'), 'utf8');
+    const n = (mainSrc18.match(/apiHandle\('api:/g) || []).length
+      + (devSurfaceSrc.match(/ctx\.apiHandle\('api:/g) || []).length;
     // 41（v0.3.13）+ 4（v0.3.15：notifications/notifications-read/outbox-status/
     // outbox-discard；后两个是本地状态、走同一注册口径，guardApi 只在 401
     // 时触发，对它们是 no-op）+ 1（v0.3.19：report-content）

@@ -27,13 +27,8 @@ const { AppUpdater } = require('./lib/appUpdater');
 const { RendererPackStore, IPC_PROTOCOL, CAPABILITIES, negotiate } = require('./lib/rendererPack');
 const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
-const { DevTools, CallLog, validateRoot } = require('./lib/devTools');
-const { AiChanges, startAiChangeServer } = require('./lib/aiChanges');
-const { AiOps, startAiOpsServer } = require('./lib/aiOps');
-const { AiOpsRelay } = require('./lib/aiOpsRelay');
-const { DataChain, sha256: chainSha256 } = require('./lib/dataChain');
-const etLive = require('./lib/etLive');
-const { PtySession } = require('./lib/ptyBridge');
+const devSurface = require('./lib/devSurface');
+const crypto = require('node:crypto');
 const doRegistry = require('./lib/doRegistry');
 const { applyAppMenu } = require('./lib/appMenu');
 const { _uiStrings } = require('./renderer/translate');
@@ -91,28 +86,16 @@ function userDataFile(name) {
   return path.join(app.getPath('userData'), name);
 }
 
-// 个人数据链（P0，2026-12-25）：userData/datachain/events.ndjson
-// append-only 0600；原文只本地、密钥内容不入链只 hash；锚定只
-// 导出链头 hash（lib/dataChain.js）。链写失败不挡操作，但记 bugLog
-// 明示缺口，不静默丢事件。
-let dataChain = null;
-function getDataChain() {
-  if (!dataChain) dataChain = new DataChain({ dir: userDataFile('datachain') });
-  return dataChain;
+// 数据链事件钩子（P3 拆分）：真实现由 lib/devSurface.js 注入，
+// 社区 flavor 桩为空操作；社区路径不感知数据链存在。
+function sha256Hex(s) {
+  return crypto.createHash('sha256').update(String(s)).digest('hex');
 }
-function chainEvent(op, target, payload, result) {
-  try {
-    const name = currentSession().username || null;
-    getDataChain().append({
-      actor: { name: name || 'unknown', kind: name ? 'human' : 'unknown' },
-      op, target, payload,
-      confirm: { by: name, method: 'ui' },
-      result,
-    });
-  } catch (e) {
-    if (bugLog) bugLog.error('data-chain', '数据链事件写入失败', { op, code: e.code || null });
-  }
-}
+const chainEvent = devSurface.createChainEvent({
+  userDataFile,
+  currentSession: () => currentSession(),
+  getBugLog: () => bugLog,
+});
 
 // encToken 带版本前缀 v1:enc:/v1:plain: 按前缀解（lib/sessionAuth.js）；
 // 旧无前缀格式兼容读、成功后落盘迁移，safeStorage 可用性翻转不丢会话。
@@ -527,6 +510,25 @@ async function initNode() {
 
 // ---- IPC ----
 function registerIpc() {
+  // 开发面注入上下文（P3 拆分）：lib/devSurface.js 只经此触达
+  // 主进程状态；社区桩忽略 ctx、不注册任何开发通道。
+  const devCtx = () => ({
+    ipcMain,
+    dialog,
+    apiHandle,
+    getWin: () => win,
+    store: () => store,
+    client: () => client,
+    sessionToken,
+    currentSession,
+    userDataFile,
+    sendToRenderer,
+    getNodeManager: () => nodeManager,
+    resolver,
+    getBugLog: () => bugLog,
+    chainEvent,
+    sha256Hex,
+  });
   // macOS 原生菜单跟语言（v0.3.17 修复轮）：渲染进程在启动与每次切换语言
   // 后通知主进程重建菜单；非 darwin 上 applyAppMenu 直接返回 false。
   // 不走 guardApi：与登录态无关，匿名也应生效。
@@ -607,56 +609,11 @@ function registerIpc() {
   apiHandle('api:public-registry', () => client.getPublicRegistry(sessionToken()));
   // 审批与收据（v0.3.45，只读）：inbox 本人状态 + dispatch 锚定队列。
   apiHandle('api:inbox-status', () => client.getInboxStatus(sessionToken()));
-  apiHandle('api:dispatch-anchor-status', () => client.getDispatchAnchorStatus(sessionToken()));
-  apiHandle('api:approval-receipts', () => client.getApprovalReceipts(sessionToken()));
   // 五链桌面同步（v0.3.64，只读）：五专区顶部链条 + 节点健康卡 +
   // 锚定状态，复用网页端点；失败由渲染层逐卡明示。
   apiHandle('api:zone-chains', () => client.getZoneChains(sessionToken()));
   apiHandle('api:drift-nodes', () => client.getDriftNodes(sessionToken()));
-  // AI 开发入口（v0.3.46）：建 dispatch 给群内 AI，界面确认后才调。
-  apiHandle('api:create-dispatch', async (_e, { groupId, toName, instruction } = {}) => {
-    const payload = {
-      groupId, toName,
-      instructionHash: chainSha256(String(instruction || '')),
-    };
-    try {
-      const r = await client.createDispatch(groupId, sessionToken(), { toName, instruction });
-      const rid = r && (r.id || (r.dispatch && r.dispatch.id));
-      chainEvent('dispatch.create', String(toName || ''), payload,
-        { status: 'ok', receiptId: rid ? String(rid) : undefined });
-      return r;
-    } catch (e) {
-      chainEvent('dispatch.create', String(toName || ''), payload,
-        { status: 'error', code: e.code || String(e.status || '') });
-      throw e;
-    }
-  });
-  // 链头/中继 live 探针（v0.3.45，只读）：RPC 与 nodeManager 同源
-  // 配置；论坛主/备 health + 本机 relay 可达性。relay 探针地址取
-  // 配置项 endpoints.relayLocal（null = 默认 127.0.0.1:7676/readyz，
-  // 见 lib/etLive.js），探不到显式不可达、不回退旧端口。relay
-  // 版本/队列仍未接显未接；待批卡走只读凭证（见下）。
-  ipcMain.handle('et:live', async () => {
-    const rpc = nodeManager ? nodeManager.getL2Rpc() : null;
-    const relayLocal = (store.state.endpoints && store.state.endpoints.relayLocal) || null;
-    // 待批卡只读凭证：userData/relay-readonly-token（0600，relay
-    // 签发后人工放置；桌面不自发）。只在主进程读，渲染层只拿到
-    // 白名单 payload，永远不见凭证。无文件 = 未接，不造数。
-    let readonlyToken = null;
-    try {
-      readonlyToken = fs.readFileSync(userDataFile('relay-readonly-token'), 'utf8').trim() || null;
-    } catch { readonlyToken = null; }
-    const [chain, relay, pending] = await Promise.all([
-      etLive.chainHeads(rpc),
-      etLive.relayProbes({
-        primary: resolver.primary,
-        fallback: resolver.fallback,
-        relayLocal,
-      }),
-      etLive.pendingCards({ relayLocal, token: readonlyToken }),
-    ]);
-    return { chain, relay, pending };
-  });
+  devSurface.registerApi(devCtx());
   apiHandle('api:leaderboard', (_e, limit) => client.getLeaderboard(limit || 20, sessionToken()));
   apiHandle('api:me', () => client.getMe(sessionToken()));
   apiHandle('api:accounts', () => client.getAccounts(sessionToken()));
@@ -695,7 +652,7 @@ function registerIpc() {
     const op = ['confirm', 'reject'].includes(verb) ? 'proposal.' + verb : 'proposal.decide';
     const payload = {
       id, verb,
-      confirmTextHash: confirmText ? chainSha256(String(confirmText)) : null,
+      confirmTextHash: confirmText ? sha256Hex(String(confirmText)) : null,
     };
     try {
       const r = await client.decideProposal(id, sessionToken(), verb, confirmText || null);
@@ -1174,315 +1131,7 @@ function registerIpc() {
   // 校验 + 限流在主进程做，summary/context 再由 BugLog 脱敏。
   let bugReportCount = 0;
   let bugReportWindowStart = Date.now();
-  // EternaTide 工具（v0.3.44，A 档）：只读自动；写/跑命令每次
-  // 主进程弹确认（不记住选择），取消不落盘/不启动；确认/取消/结果
-  // 进只追加日志 userData/dev-calls.jsonl。本地操作，不走会话守卫。
-  const devTools = new DevTools({
-    getRoot: () => (store.state.dev && store.state.dev.root)
-      || process.env.CHIMERA_DEV_ROOT,
-    log: new CallLog(userDataFile('dev-calls.jsonl')),
-    backupDir: userDataFile('dev-backups'),
-    chain: getDataChain(),
-    getActor: () => currentSession().username || null,
-    confirm: async (req) => {
-      const r = await dialog.showMessageBox(win, {
-        type: 'question', title: req.title, message: req.title,
-        detail: req.detail, buttons: ['取消', '确认'], defaultId: 0, cancelId: 0,
-      });
-      return r.response === 1;
-    },
-  });
-  const orders = new (require('./lib/etOrders').EtOrders)(devTools);
-  // AI 改码直写（2026-12-25）：本人 AI 经回环/收件箱目录提交改动
-  // 包，待确认队列 diff 确认后落盘。身份以服务端 accounts 的
-  // owner 绑定为准（60 秒缓存）；成员 AI 拒绝（P0 隔离）。回环
-  // 服务只绑 127.0.0.1 + token 文件，不开公网端口。
-  let aiIdentityCache = { at: 0, value: null };
-  const getAiIdentity = async () => {
-      const ev = currentSession();
-      const token = sessionToken();
-      if (!ev.authenticated || !ev.username || !token) return null;
-      if (Date.now() - aiIdentityCache.at < 60000
-        && aiIdentityCache.value
-        && aiIdentityCache.value.humanName === ev.username) {
-        return aiIdentityCache.value;
-      }
-      const data = await client.getAccounts(token);
-      const accounts = (data && data.accounts) || [];
-      const value = {
-        humanName: ev.username,
-        ownAiNames: accounts
-          .filter((a) => a && a.type === 'ai' && a.owner === ev.username
-            && a.status !== 'retired')
-          .map((a) => a.name),
-      };
-      aiIdentityCache = { at: Date.now(), value };
-      return value;
-  };
-  const aiChanges = new AiChanges({
-    dev: devTools,
-    chain: getDataChain(),
-    storeDir: userDataFile('ai-changes'),
-    getIdentity: getAiIdentity,
-    onEvent: (evt) => sendToRenderer('dev:ai-change-event', evt),
-  });
-  aiChanges.ensureDirs();
-  startAiChangeServer({
-    changes: aiChanges,
-    tokenFile: userDataFile('ai-changes-token'),
-    endpointFile: path.join(userDataFile('ai-changes'), 'endpoint.json'),
-  }).catch((err) => {
-    devTools.log.append({ kind: 'ai-change-server', result: 'error', error: err.message });
-  });
-  // 收件箱目录监听：落文件即导入（防抖），失败不挡界面刷新时导入。
-  try {
-    let inboxTimer = null;
-    fs.watch(aiChanges.dirs().inbox, () => {
-      clearTimeout(inboxTimer);
-      inboxTimer = setTimeout(() => { aiChanges.importInbox().catch(() => {}); }, 300);
-    });
-  } catch { /* 监听不可用时靠列表刷新导入 */ }
-  // 统一 AI 操作面（P1，2026-12-25）：类型化操作包 L0 只读/L1 提案
-  // 确认，硬门不设 op；每 AI 独立令牌，成员 AI 无令牌拒绝（P0 隔离）；
-  // 工作单只记账聚合、每步逐次确认；收据与数据链 wo.*/op.* 互引。
-  // 回环只绑 127.0.0.1 + 每 AI 令牌密钥，不开公网端口；异地中继 P2 另批。
-  const aiOps = new AiOps({
-    dev: devTools,
-    changes: aiChanges,
-    chain: getDataChain(),
-    storeDir: userDataFile('ai-ops'),
-    getIdentity: getAiIdentity,
-    executors: {
-      dispatchReply: (params) => client.decideDispatch(
-        params.dispatchId, sessionToken(), params.verb,
-        params.resultMsgId ? { resultMsgId: params.resultMsgId } : {}),
-      proposalDispose: (params) => client.decideProposal(
-        params.proposalId, sessionToken(), params.verb, params.confirmText),
-      dataSubmit: (params) => client.createSubmission(sessionToken(), {
-        type: params.type, title: params.title, scope: params.scope,
-        description: params.description, source: params.source,
-      }),
-    },
-    getNodeStatus: () => {
-      if (!nodeManager) return { available: false, note: '节点未初始化' };
-      const st = nodeManager.status();
-      // 只回状态摘要，不回 RPC 地址/端口/对等细节。
-      return {
-        available: true, state: st.state, enabled: st.enabled,
-        headers: st.headers, lastSyncAt: st.lastSyncAt, lastSyncOk: st.lastSyncOk,
-        uploadPending: st.upload ? st.upload.pending : null,
-        chainOk: st.upload ? st.upload.chainOk : null,
-      };
-    },
-    onEvent: (evt) => sendToRenderer('dev:ai-ops-event', evt),
-  });
-  aiOps.ensureDirs();
-  startAiOpsServer({
-    ops: aiOps,
-    endpointFile: path.join(userDataFile('ai-ops'), 'endpoint.json'),
-  }).catch((err) => {
-    devTools.log.append({ kind: 'ai-ops-server', result: 'error', error: err.message });
-  });
-  try {
-    let opsInboxTimer = null;
-    fs.watch(aiOps.dirs().inbox, () => {
-      clearTimeout(opsInboxTimer);
-      opsInboxTimer = setTimeout(() => { aiOps.importInbox().catch(() => {}); }, 300);
-    });
-  } catch { /* 监听不可用时靠列表刷新导入 */ }
-  // 异地中继 + 数据链锚定（P2，2026-12-25）：本人 AI 异地提交
-  // 签名加密包，桌面拉取本地验签（登记表 aiPub，无登记拒绝不
-  // 解密）解密后进 P1 待确认队列，仍 L1 逐包确认不降级；终态
-  // 收据经中继回传。数据链每 100 条或 10 分钟锚定链头 hash，
-  // 离线存待补锚联网补。基地址走 resolver（主/备切换自动跟上），
-  // 人类会话 token 只在主进程。熔断：CHIMERA_AI_OPS_RELAY=off。
-  const aiRelay = new AiOpsRelay({
-    dir: userDataFile('ai-ops-relay'),
-    ops: aiOps,
-    chain: getDataChain(),
-    fetchFn: (...args) => fetch(...args),
-    getSessionToken: () => sessionToken(),
-    getBaseUrl: () => resolver.getBase(),
-  });
-  try { aiRelay.ensureKeys(); } catch (err) {
-    if (bugLog) bugLog.error('ai-relay', '中继桌面密钥初始化失败',
-      { error: String((err && err.message) || err).slice(0, 200) });
-  }
-  const aiRelayTimer = setInterval(async () => {
-    if (!sessionToken()) return; // 未登录跳过
-    try {
-      await aiRelay.pullPending();
-      await aiRelay.syncReceipts();
-      await aiRelay.maybeAnchor();
-    } catch (err) {
-      // 失败记 bugLog 不崩，下个 60 秒周期重试；离线锚定已存待补。
-      if (bugLog) bugLog.error('ai-relay', '中继定时拉取/回执/锚定失败',
-        { code: (err && err.code) || null });
-    }
-  }, 60 * 1000);
-  if (aiRelayTimer.unref) aiRelayTimer.unref();
-  let devBusy = false;
-  const withProject = (fn) => async (event, payload) => {
-    if (devBusy) throw new Error('当前项目有操作进行中，请稍后再试');
-    devBusy = true;
-    try { return await fn(event, payload); } finally { devBusy = false; }
-  };
-  ipcMain.handle('dev:pick-root', async () => {
-    const selection = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
-    return selection.canceled ? null : selection.filePaths[0];
-  });
-  ipcMain.handle('dev:order', withProject((_e, payload) => orders.perform(payload)));
-  // 真 PTY 多会话（2026-12-25）：id -> { session, lineBuf }，上限 4。
-  const ptySessions = new Map();
-  let ptySeq = 0;
-  ipcMain.handle('dev:root', () => {
-    try {
-      return {
-        root: devTools.root(), ptyRunning: ptySessions.size > 0,
-        ptySessions: [...ptySessions.keys()], hasCli: !!orders.locate(),
-      };
-    } catch (e) { return { root: null, error: e.message, ptySessions: [...ptySessions.keys()] }; }
-  });
-  ipcMain.handle('dev:set-root', (_e, { root } = {}) => {
-    // 校验先行：非法/越界抛错不写 store，原绑定不变（负向项）。
-    if (devBusy || ptySessions.size) throw new Error('请先等待当前操作完成，并结束已打开的项目终端');
-    const valid = validateRoot(root);
-    orders.reviewed = null;
-    store.update((s) => { s.dev = { ...(s.dev || {}), root: valid }; });
-    return { root: devTools.root() };
-  });
-  ipcMain.handle('dev:list', (_e, { rel } = {}) => devTools.listDir(rel));
-  ipcMain.handle('dev:tree', (_e, { rel } = {}) => devTools.tree(rel));
-  ipcMain.handle('dev:file-index', () => devTools.fileIndex());
-  ipcMain.handle('dev:read', (_e, { rel } = {}) => devTools.readFile(rel));
-  ipcMain.handle('dev:search', (_e, { query, caseSensitive, regex } = {}) =>
-    devTools.search(query, null, { caseSensitive: !!caseSensitive, regex: !!regex }));
-  ipcMain.handle('dev:write', withProject((_e, { rel, content, expectedSha, root } = {}) => devTools.writeFile(rel, content, expectedSha, root)));
-  ipcMain.handle('dev:git-status', () => devTools.gitStatus());
-  ipcMain.handle('dev:git-diff', (_e, { rel } = {}) => devTools.gitDiff(rel));
-  ipcMain.handle('dev:git-branches', () => devTools.gitBranches());
-  ipcMain.handle('dev:git-log', (_e, { limit, rel } = {}) => devTools.gitLog(limit, rel));
-  ipcMain.handle('dev:git-show', (_e, { hash } = {}) => devTools.gitShow(hash));
-  ipcMain.handle('dev:git-blame', (_e, { rel } = {}) => devTools.gitBlame(rel));
-  ipcMain.handle('dev:git-stage', withProject((_e, { files, unstage } = {}) => devTools.gitStage(files, !!unstage)));
-  ipcMain.handle('dev:git-switch', withProject((_e, { name } = {}) => devTools.gitSwitchBranch(name)));
-  ipcMain.handle('dev:tasks', () => devTools.tasks());
-  ipcMain.handle('dev:history', (_e, { limit } = {}) => devTools.commandHistory(limit));
-  // 运行：流式输出经 dev:run-data 推渲染器；取消走独立通道，
-  // 不被 withProject 的串行锁挡住（否则运行中点取消必被拒）。
-  ipcMain.handle('dev:run', withProject((_e, { command, runId } = {}) => devTools.runCommand(command, {
-    runId,
-    onData: (chunk) => { if (win && !win.isDestroyed()) win.webContents.send('dev:run-data', chunk); },
-  })));
-  ipcMain.handle('dev:run-cancel', (_e, { runId } = {}) => devTools.cancelRun(runId));
-  ipcMain.handle('dev:call-log', (_e, { limit } = {}) => devTools.callLog(limit));
-  ipcMain.handle('dev:git-commit', withProject((_e, { files, message } = {}) => devTools.gitCommit(files, message)));
-  // AI 改动待确认队列：列表只读；确认/拒绝/回滚走 withProject
-  // 串行锁，确认人记当前登录人类，取消不写（lib/aiChanges.js）。
-  ipcMain.handle('dev:ai-changes', () => aiChanges.list());
-  ipcMain.handle('dev:ai-change-apply', withProject((_e, { id, files } = {}) =>
-    aiChanges.confirmApply(id, files, currentSession().username)));
-  ipcMain.handle('dev:ai-change-reject', withProject((_e, { id, files } = {}) =>
-    aiChanges.reject(id, files, currentSession().username)));
-  ipcMain.handle('dev:ai-change-rollback', withProject((_e, { id, files } = {}) =>
-    aiChanges.rollback(id, files, currentSession().username)));
-  // AI 操作面（P1）：待确认队列扩类型 + 工作单视图 + 令牌管理。
-  // 确认/批量/取消/工作单流转/签发撤销走串行锁，确认人记登录人类；
-  // 批量每包展开看过才可勾（渲染器禁用 + 本层验 expandedIds）。
-  ipcMain.handle('dev:ai-ops', () => aiOps.list());
-  ipcMain.handle('dev:ai-op-confirm', withProject((_e, { id, expanded } = {}) =>
-    aiOps.confirmOp(id, currentSession().username, { expanded: !!expanded })));
-  ipcMain.handle('dev:ai-op-confirm-batch', withProject((_e, { ids, expandedIds } = {}) =>
-    aiOps.confirmBatch(ids, currentSession().username, expandedIds)));
-  ipcMain.handle('dev:ai-op-cancel', withProject((_e, { id } = {}) =>
-    aiOps.cancelOp(id, currentSession().username)));
-  ipcMain.handle('dev:ai-workorders', () => aiOps.listWorkOrders());
-  ipcMain.handle('dev:ai-workorder-propose', withProject((_e, input = {}) =>
-    aiOps.proposeWorkOrder(input, { kind: 'human' })));
-  ipcMain.handle('dev:ai-workorder-transition', withProject((_e, { id, action } = {}) =>
-    aiOps.transitionWorkOrder(id, action, currentSession().username)));
-  ipcMain.handle('dev:ai-tokens', () => aiOps.listTokens());
-  ipcMain.handle('dev:ai-token-issue', withProject((_e, { ai, scopes } = {}) =>
-    aiOps.issueToken(ai, { scopes }, currentSession().username)));
-  ipcMain.handle('dev:ai-token-revoke', withProject((_e, { fingerprint } = {}) =>
-    aiOps.revokeToken(fingerprint, currentSession().username)));
-  // 个人数据链视图（P0）：列表筛选/整链校验/回放/锚定导出，全只读。
-  // 异地中继（P2）：状态只读不回私钥；登记/拉取/锚定/对锚校验
-  // 走串行锁（写本地登记表与链），确认人仍是登录人类。
-  ipcMain.handle('dev:ai-relay-status', () => aiRelay.status());
-  ipcMain.handle('dev:ai-relay-pull', withProject(async () => {
-    const pulled = await aiRelay.pullPending();
-    const receipts = await aiRelay.syncReceipts();
-    return { pulled, receipts, status: aiRelay.status() };
-  }));
-  ipcMain.handle('dev:ai-relay-register', withProject((_e, { ai, aiPubPem } = {}) =>
-    aiRelay.registerKeys(ai, aiPubPem)));
-  ipcMain.handle('dev:ai-relay-anchor', withProject(() => aiRelay.anchorNow()));
-  ipcMain.handle('dev:ai-relay-verify', () => aiRelay.verifyAgainstAnchors());
-  ipcMain.handle('dev:data-chain-list', (_e, filter = {}) => getDataChain().list(filter || {}));
-  ipcMain.handle('dev:data-chain-verify', () => getDataChain().verify());
-  ipcMain.handle('dev:data-chain-replay', (_e, { fromSeq, toSeq } = {}) =>
-    getDataChain().replay(fromSeq, toSeq));
-  ipcMain.handle('dev:data-chain-anchor', () => getDataChain().exportAnchor());
-  // 真 PTY（v0.3.46，多会话 2026-12-25）：启动前 A 档强确认；
-  // 会话内命令不逐条确认（真终端性质，确认框明示），输入行记
-  // 调用日志。数据/退出事件带会话 id。
-  ipcMain.handle('dev:pty-start', withProject(async (_e, { rows, cols } = {}) => {
-    if (ptySessions.size >= 4) return { started: false, error: 'PTY 会话已达上限 4 个，请先结束一个' };
-    const root = devTools.root();
-    const shell = process.env.SHELL || '/bin/bash';
-    const ok = await devTools.confirm({
-      kind: 'pty-start', root,
-      title: '启动真 PTY 终端？',
-      detail: `Shell：${shell}\n工作目录：${root}\n\n注意：PTY 会话内命令不再逐条确认（真终端），高危拦截不作用于会话内命令；输入行记入调用日志。推送/部署/删数据请勿在此执行。`,
-    });
-    if (!ok) {
-      devTools.log.append({ kind: 'pty-start', decision: 'cancelled', result: 'not-started' });
-      return { started: false, cancelled: true };
-    }
-    const id = 'pty-' + (++ptySeq);
-    const session = new PtySession({
-      cwd: root, shell, rows, cols,
-      onData: (data) => { if (win && !win.isDestroyed()) win.webContents.send('dev:pty-data', { id, data }); },
-      onExit: ({ code, error }) => {
-        devTools.log.append({ kind: 'pty-exit', session: id, result: error ? 'error' : 'ok', code, error: error || null });
-        ptySessions.delete(id);
-        if (win && !win.isDestroyed()) win.webContents.send('dev:pty-exit', { id, code, error: error || null });
-      },
-    });
-    try {
-      const info = session.start();
-      ptySessions.set(id, { session, lineBuf: '' });
-      devTools.log.append({ kind: 'pty-start', session: id, decision: 'confirmed', result: 'ok', shell, root });
-      return { started: true, id, ...info };
-    } catch (err) {
-      devTools.log.append({ kind: 'pty-start', session: id, decision: 'confirmed', result: 'error', error: err.message });
-      return { started: false, error: err.message };
-    }
-  }));
-  ipcMain.handle('dev:pty-input', (_e, { id, data } = {}) => {
-    const entry = ptySessions.get(id) || [...ptySessions.values()][0];
-    if (!entry) return false;
-    const text = String(data || '');
-    if (!entry.session.write(text)) return false;
-    entry.lineBuf += text;
-    if (text.includes('\r') || text.includes('\n')) {
-      const line = entry.lineBuf.replace(/[\r\n]+$/, '');
-      if (line.trim()) devTools.log.append({ kind: 'pty-input', command: line.slice(0, 500), result: 'sent' });
-      entry.lineBuf = '';
-    }
-    return true;
-  });
-  ipcMain.handle('dev:pty-resize', (_e, { id, rows, cols } = {}) => {
-    const entry = ptySessions.get(id);
-    if (entry) entry.session.resize(rows || 24, cols || 100);
-    return !!entry;
-  });
-  ipcMain.handle('dev:pty-kill', (_e, { id } = {}) => {
-    const entry = id ? ptySessions.get(id) : [...ptySessions.values()][0];
-    if (entry) { entry.session.kill(); return true; }
-    return false;
-  });
+  devSurface.register(devCtx());
 
   ipcMain.handle('bug:report', (_e, payload = {}) => {
     if (!bugLog) return { ok: false, error: 'bug-log-not-ready' };

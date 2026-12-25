@@ -110,7 +110,7 @@
       "note": "v0.3.64 zone chains + node health; initial judgement community-retained, confirm before step5"
     },
     {
-      "item": "rendererPack CAPABILITIES data-chain / ai-ops-p1",
+      "item": "rendererPack CAPABILITIES data-chain / ai-ops-p1 / ai-ops-p2",
       "note": "dev capability declarations; remove from community flavor in step6"
     }
   ],
@@ -200,5 +200,6 @@
     "exit": 0,
     "at": "2026-12-25",
     "commit": "eff9e26"
-  }
+  },
+  "baseCommitNote": "main advanced to 4fe8493 (v0.3.65 release, ai-ops-p2 capability) merged into p3-flavor-split before step1; no new dev module/IPC"
 }
