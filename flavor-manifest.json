@@ -1,0 +1,204 @@
+{
+  "schema": "chimera-flavor-manifest/1",
+  "baseCommit": "eff9e2685fc089a885274a4b33358f0a5a0a81cf",
+  "baseVersion": "0.3.64",
+  "note": "P3 phase2 step0 freeze 2026-12-25. Valid only for baseCommit; re-inventory increments before each step (aiOps/aiOpsRelay precedent). Classification per 2026-12-25 user decision: dataChain + receipts/dispatch API excluded with dev surface; group dispatch workflow retained.",
+  "flavors": {
+    "community": {
+      "appId": "win.coldhao.chimera.desktop",
+      "devSurface": "stub"
+    },
+    "owner": {
+      "appId": null,
+      "devSurface": "full",
+      "note": "appId split is phase4, reserved only"
+    }
+  },
+  "devFiles": [
+    "lib/devTools.js",
+    "lib/aiChanges.js",
+    "lib/aiOps.js",
+    "lib/aiOpsRelay.js",
+    "lib/dataChain.js",
+    "lib/etOrders.js",
+    "lib/etLive.js",
+    "lib/ptyBridge.js",
+    "lib/devSurface.js",
+    "renderer/eternatide.js",
+    "renderer/etDev.js"
+  ],
+  "devFilesFuture": [
+    "renderer/devUi.js",
+    "renderer/translate-dev.js",
+    "renderer/devView.html",
+    "renderer/styles-dev.css",
+    "preload-dev.js"
+  ],
+  "devIpcHandles": [
+    "dev:pick-root",
+    "dev:order",
+    "dev:root",
+    "dev:set-root",
+    "dev:list",
+    "dev:tree",
+    "dev:file-index",
+    "dev:read",
+    "dev:search",
+    "dev:write",
+    "dev:git-status",
+    "dev:git-diff",
+    "dev:git-branches",
+    "dev:git-log",
+    "dev:git-show",
+    "dev:git-blame",
+    "dev:git-stage",
+    "dev:git-switch",
+    "dev:tasks",
+    "dev:history",
+    "dev:run",
+    "dev:run-cancel",
+    "dev:call-log",
+    "dev:git-commit",
+    "dev:ai-changes",
+    "dev:ai-change-apply",
+    "dev:ai-change-reject",
+    "dev:ai-change-rollback",
+    "dev:ai-ops",
+    "dev:ai-op-confirm",
+    "dev:ai-op-confirm-batch",
+    "dev:ai-op-cancel",
+    "dev:ai-workorders",
+    "dev:ai-workorder-propose",
+    "dev:ai-workorder-transition",
+    "dev:ai-tokens",
+    "dev:ai-token-issue",
+    "dev:ai-token-revoke",
+    "dev:ai-relay-status",
+    "dev:ai-relay-pull",
+    "dev:ai-relay-register",
+    "dev:ai-relay-anchor",
+    "dev:ai-relay-verify",
+    "dev:data-chain-list",
+    "dev:data-chain-verify",
+    "dev:data-chain-replay",
+    "dev:data-chain-anchor",
+    "dev:pty-start",
+    "dev:pty-input",
+    "dev:pty-resize",
+    "dev:pty-kill",
+    "et:live"
+  ],
+  "devIpcEvents": [
+    "dev:run-data",
+    "dev:pty-data",
+    "dev:pty-exit",
+    "dev:ai-change-event",
+    "dev:ai-ops-event"
+  ],
+  "devApiHandles": [
+    "api:dispatch-anchor-status",
+    "api:approval-receipts",
+    "api:create-dispatch"
+  ],
+  "pendingClassification": [
+    {
+      "item": "api:agents / api:public-registry / api:inbox-status",
+      "note": "owner console read-only APIs, not in 2026-12-25 decided list; classify before step5"
+    },
+    {
+      "item": "api:zone-chains / api:drift-nodes",
+      "note": "v0.3.64 zone chains + node health; initial judgement community-retained, confirm before step5"
+    },
+    {
+      "item": "rendererPack CAPABILITIES data-chain / ai-ops-p1",
+      "note": "dev capability declarations; remove from community flavor in step6"
+    }
+  ],
+  "i18nKeyPrefixes": [
+    "dev.",
+    "et."
+  ],
+  "i18nKeysExtra": [
+    "nav.dev"
+  ],
+  "i18nKeysKnown": [
+    "dev.files",
+    "dev.fromChat",
+    "dev.nodeState",
+    "dev.openFail",
+    "dev.opsBatch",
+    "dev.opsCancel",
+    "dev.opsConfirm",
+    "dev.opsExpand",
+    "dev.opsTitle",
+    "dev.ptySend",
+    "dev.search",
+    "dev.taskAdd",
+    "dev.taskRemove",
+    "dev.tasks",
+    "dev.title",
+    "dev.tokenTitle",
+    "dev.woTitle",
+    "et.colState",
+    "et.nodes",
+    "et.ovForum",
+    "et.ovNodes",
+    "et.settings",
+    "nav.dev"
+  ],
+  "scanTerms": [
+    "dev:",
+    "et:live",
+    "eternatide",
+    "owner/approvals",
+    "devspace",
+    "总控",
+    "审批",
+    "收据",
+    "回执",
+    "工单",
+    "改码",
+    "pty",
+    "data-view=\"dev\"",
+    "nav.dev",
+    "ai-ops",
+    "data-chain",
+    "aiChanges",
+    "aiOps",
+    "devTools",
+    "etOrders",
+    "etLive",
+    "ptyBridge",
+    "dataChain"
+  ],
+  "scanRegex": [
+    {
+      "name": "tailnet-ip",
+      "pattern": "100\\.(6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3}"
+    }
+  ],
+  "whitelist": [
+    {
+      "file": "renderer/annotate.js",
+      "term": "审批",
+      "reason": "chat message classification keyword, community feature"
+    },
+    {
+      "file": "lib/urlPolicy.js",
+      "term": "tailnet-ip",
+      "reason": "private-network rejection logic, security check retained"
+    },
+    {
+      "file": "renderer/renderer.js",
+      "term": "eternatide",
+      "reason": "legacy community entity name residual, clean or re-whitelist in step4; TEMPORARY"
+    }
+  ],
+  "testBaseline": {
+    "command": "node test/smoke.js",
+    "result": "PASS: 302",
+    "exit": 0,
+    "at": "2026-12-25",
+    "commit": "eff9e26"
+  }
+}
