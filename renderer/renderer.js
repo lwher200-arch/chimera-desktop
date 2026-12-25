@@ -3966,6 +3966,29 @@ function devOpDetailHtml(o) {
   return '<pre class="dev-out">' + esc(JSON.stringify(d, null, 2)) + '</pre>';
 }
 
+// 异地中继状态行（P2）：已登记 AI / 待回执 / 上次锚定，
+// 只读呈现；拉取与锚定由主进程 60 秒定时器跑，确认仍逐包。
+async function devLoadAiRelayStatus() {
+  const box = $('devAiRelayStatus');
+  if (!box || !window.chimera.dev.aiRelayStatus) return;
+  try {
+    const st = await window.chimera.dev.aiRelayStatus();
+    if (!st || st.enabled === false) {
+      box.textContent = ui('dev.relayDisabled');
+      return;
+    }
+    const registered = (st.registeredAi || []).length
+      ? st.registeredAi.join('、') : ui('dev.relayNone');
+    const lastAnchor = st.lastAnchorAt
+      ? fmtTime(st.lastAnchorAt) + ' · #' + st.lastAnchorSeq
+      : ui('dev.relayNever');
+    box.textContent = uiFmt('dev.relayLine', registered, st.pendingRelay || 0, lastAnchor)
+      + (st.offlinePending ? ' · ' + ui('dev.relayOffline') : '');
+  } catch (err) {
+    box.textContent = ui('dev.aiLoadFail') + devErr(err);
+  }
+}
+
 async function devLoadAiOps() {
   const box = $('devAiOps');
   if (!box || !window.chimera.dev.aiOps) return;
@@ -4085,6 +4108,7 @@ async function devLoadAiTokens() {
 
 async function devLoadAi() {
   devLoadAiChanges();
+  devLoadAiRelayStatus();
   devLoadAiOps();
   devLoadWorkOrders();
   devLoadAiTokens();
