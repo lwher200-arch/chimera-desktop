@@ -222,6 +222,19 @@ contextBridge.exposeInMainWorld('chimera', {
     aiChangeReject: (id, files) => ipcRenderer.invoke('dev:ai-change-reject', { id, files }),
     aiChangeRollback: (id, files) => ipcRenderer.invoke('dev:ai-change-rollback', { id, files }),
     onAiChangeEvent: (fn) => ipcRenderer.on('dev:ai-change-event', (_e, evt) => fn(evt)),
+    // 统一 AI 操作面（P1）：待确认队列扩类型 + 工作单 + 每 AI 令牌。
+    // 批量确认每包展开看过才可勾；取消不执行；硬门不设 op。
+    aiOps: () => ipcRenderer.invoke('dev:ai-ops'),
+    aiOpConfirm: (id, expanded) => ipcRenderer.invoke('dev:ai-op-confirm', { id, expanded: !!expanded }),
+    aiOpConfirmBatch: (ids, expandedIds) => ipcRenderer.invoke('dev:ai-op-confirm-batch', { ids, expandedIds }),
+    aiOpCancel: (id) => ipcRenderer.invoke('dev:ai-op-cancel', { id }),
+    aiWorkOrders: () => ipcRenderer.invoke('dev:ai-workorders'),
+    aiWorkOrderPropose: (input) => ipcRenderer.invoke('dev:ai-workorder-propose', input || {}),
+    aiWorkOrderTransition: (id, action) => ipcRenderer.invoke('dev:ai-workorder-transition', { id, action }),
+    aiTokens: () => ipcRenderer.invoke('dev:ai-tokens'),
+    aiTokenIssue: (ai) => ipcRenderer.invoke('dev:ai-token-issue', { ai }),
+    aiTokenRevoke: (fingerprint) => ipcRenderer.invoke('dev:ai-token-revoke', { fingerprint }),
+    onAiOpsEvent: (fn) => ipcRenderer.on('dev:ai-ops-event', (_e, evt) => fn(evt)),
     // 个人数据链（P0，只读）：列表筛选/校验/回放/锚定导出。
     dataChainList: (filter) => ipcRenderer.invoke('dev:data-chain-list', filter || {}),
     dataChainVerify: () => ipcRenderer.invoke('dev:data-chain-verify'),

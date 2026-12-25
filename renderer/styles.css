@@ -1025,3 +1025,6 @@ html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
 .album-photos img { width: 88px; height: 88px; object-fit: cover; border-radius: var(--r-sm); }
 .moment-item, .task-item { overflow-wrap: anywhere; }
 .event-card .form-row, .hack-card .form-row, .prompt-card .form-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+
+/* AI 操作面（P1）：风险标记标红（删行/配置/脚本/冲突）。 */
+.dev-op-risk { color: #d33; font-weight: 600; font-size: 12px; }
