@@ -1043,3 +1043,19 @@ html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
 .drift-muted, .drift-degraded { background: #e8a13a; }
 .drift-offline { background: #fa5151; }
 .drift-archived { background: #999; }
+
+/* 流畅度（2026-12-25）：长列表离屏项跳过布局/绘制（content-visibility），
+ * 切群/滚动只渲染视口附近；contain-intrinsic-size auto 记住实测高度，
+ * 滚动条与贴底校准不靠估算长期漂移。 */
+.msg, .msg-group { content-visibility: auto; contain-intrinsic-size: auto 76px; }
+.post-card { content-visibility: auto; contain-intrinsic-size: auto 140px; }
+.item { content-visibility: auto; contain-intrinsic-size: auto 64px; }
+.online-item { content-visibility: auto; contain-intrinsic-size: auto 44px; }
+.notif-item, .ledger-item { content-visibility: auto; contain-intrinsic-size: auto 64px; }
+.chat-box, .items, .posts-wrap, #rightbar, #sidebar { overscroll-behavior: contain; }
+#topbar { backdrop-filter: none; }
+.tab { transition: background 0.15s, color 0.15s, border-color 0.15s; }
+.msg .thumb { background: var(--surface-2); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
