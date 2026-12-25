@@ -1,6 +1,6 @@
 {
   "name": "chimera-desktop",
-  "version": "0.3.62",
+  "version": "0.3.63",
   "description": "奇美拉社区桌面端（终端）：实时会话 / 群聊 / 好友客户端，对接 forum.coldhao.win",
   "author": "Chimera community",
   "license": "MIT",
@@ -11,7 +11,8 @@
     "dist:win": "electron-builder --win --x64",
     "dist:win-zip": "electron-builder --win --x64 -c.win.target=zip",
     "dist:linux": "electron-builder --linux --x64",
-    "test": "node test/smoke.js"
+    "test": "node test/smoke.js",
+    "dist:renderer": "node scripts/build-renderer-pack.js"
   },
   "devDependencies": {
     "electron": "^37.10.3",
@@ -23,7 +24,8 @@
   "build": {
     "electronLanguages": [
       "en",
-      "zh-CN"
+      "zh-CN",
+      "ja"
     ],
     "appId": "win.coldhao.chimera.desktop",
     "productName": "Chimera 桌面端",
