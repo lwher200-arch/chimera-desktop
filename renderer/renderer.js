@@ -163,6 +163,8 @@ const state = {
   diy: null, // 装扮DIY（本机 forum_diy，applyDiy 填）
   profileExtra: null, // 个人空间访客/留言/收藏/作品
   submissions: { data: null, error: null, loading: false }, // 数据处理中心（2026-12-25）
+  zoneChains: { data: null, error: null, loading: false, at: 0 }, // 五链（/api/zone-chains，v0.3.64）
+  driftNodes: { data: null, error: null, loading: false, at: 0 }, // 节点健康（/api/drift-nodes，v0.3.64）
 };
 
 function esc(s) {
@@ -760,6 +762,10 @@ function showPane(v, cat) {
   if (v === 'personal') loadPersonalZone();
   if (v === 'ai') loadAiZone();
   if (v === 'tide') loadTideZone();
+  // 五链桌面同步（v0.3.64）：进任一专区拉五链（60 秒缓存），
+  // 潮汐链专区另拉节点健康卡；失败逐卡明示，不造假。
+  if (['personal', 'community', 'team', 'ai', 'tide'].includes(v)) loadZoneChains(false);
+  if (v === 'tide') loadDriftNodes(false);
   if (v === 'proposals') loadProposals();
   if (v === 'dev') refreshDevPane();
   // 切回会话 pane：隐藏期间 scrollTop 可能被清，按占位恢复同口径校准。
@@ -6258,7 +6264,7 @@ function renderCommunity() {
   const anns = c.announcements || [];
   const modules = c.modules_enabled || [];
   const head = `<div class="comm-head"><h2>${esc(ui('zone.public'))}</h2>
-    <p class="muted">${esc(c.description || '')}</p></div>`;
+    <p class="muted">${esc(c.description || '')}</p></div>` + zoneChainBarHtml('public');
   const annHtml = anns.map((a) => `<div class="ann-card"><div class="post-meta">${avatarHtml(a.author || '?', 'avatar-sm')}<span>${esc(a.author || '')} · ${esc(fmtTime(a.ts))}</span></div><div class="post-excerpt">${esc(a.body || '')}</div>${trPlaceholder(a.body || '')}</div>`).join('')
     || '<div class="muted small">' + ui('community.noAnn') + '</div>';
   let body = '';
@@ -6333,7 +6339,7 @@ function renderTeam() {
     if (_tt && _tt.value) saveDraft('team:' + state.community.id + ':title', _tt.value);
   }
   renderZoneSide('team');
-  box.innerHTML = `
+  box.innerHTML = zoneChainBarHtml('team') + `
     <div class="comm-head" data-team-sec="teams"><h2>${esc(c.title || c.name || ui('community.title'))}</h2>
     <p class="muted">${esc(c.description || '')}</p>
     <div class="comm-meta muted small">${uiFmt('community.meta', esc(c.creator || ''), members.length, groups.length)}${role ? uiFmt('community.roleSuffix', ({ creator: ui('community.roleCreator'), admin: ui('community.roleAdmin'), member: ui('community.roleMember') }[role] || role)) : ui('community.notMember')}</div></div>
@@ -6662,8 +6668,153 @@ $('teamRefresh').addEventListener('click', () => {
 // ---------- 五专区新 pane（2026-12-25）：个人 / AI / 潮汐链 ----------
 // 公共专区 = renderCommunity，团队专区 = renderTeam（左分类过滤）。
 // 数据全复用现有接口与卡片构建器；失败逐卡明示，不造假。
+// ---------- 五链桌面同步（v0.3.64）----------
+// 五专区顶部各一条链（个人/公共/团队/AI/潮汐链），复用网页端点
+// /api/zone-chains 与 /api/drift-nodes（节点健康卡+锚定状态），
+// 中英日文案与网页同口径。只哈希/元数据/状态，不露拓扑。
+// 旧主进程热换本界面时 preload 无 zoneChains 桥：降级明示不崩，
+// 主进程更新排队自然启动后自动恢复。
+const ZONE_CHAIN_KEY = { personal: 'personal', public: 'public', team: 'team', ai: 'ai', tide: 'chain' };
+const CHAIN_KEYS = ['personal', 'public', 'team', 'ai', 'chain'];
+async function loadZoneChains(force) {
+  const st = state.zoneChains;
+  if (st.loading) return;
+  if (!force && st.data && Date.now() - st.at < 60000) return;
+  const api = window.chimera && window.chimera.api;
+  if (!api || !api.zoneChains) { st.error = ui('chain.degraded'); renderCurrentZone(); return; }
+  st.loading = true;
+  try {
+    const d = await api.zoneChains();
+    if (!d || d.ok !== true || !d.chains) throw new Error((d && d.error) || 'bad response');
+    st.data = d.chains; st.error = null; st.at = Date.now();
+  } catch (err) {
+    st.error = String((err && err.message) || err);
+  } finally {
+    st.loading = false;
+    renderCurrentZone();
+  }
+}
+async function loadDriftNodes(force) {
+  const st = state.driftNodes;
+  if (st.loading) return;
+  if (!force && st.data && Date.now() - st.at < 60000) return;
+  const api = window.chimera && window.chimera.api;
+  if (!api || !api.driftNodes) { st.error = ui('chain.degraded'); if (state.currentView === 'tide') renderTide(); return; }
+  st.loading = true;
+  try {
+    const d = await api.driftNodes();
+    if (!d || d.ok !== true || !Array.isArray(d.nodes)) throw new Error((d && d.error) || 'bad response');
+    st.data = d; st.error = null; st.at = Date.now();
+  } catch (err) {
+    st.error = String((err && err.message) || err);
+  } finally {
+    st.loading = false;
+    if (state.currentView === 'tide') renderTide();
+  }
+}
+function chainLabel(prefix, value) {
+  if (!value) return '';
+  const s = ui(prefix + value);
+  return s === prefix + value ? String(value) : s; // 未知枚举原样显示，不编造
+}
+function chainStatusText(c) {
+  const status = chainLabel('chain.status.', c.status);
+  const source = chainLabel('chain.source.', c.source);
+  let anchor = '';
+  if (c.anchor && c.anchor.anchoredSeq !== null && c.anchor.anchoredSeq !== undefined) {
+    anchor = ' · ' + uiFmt('chain.anchoredAt', c.anchor.anchoredSeq) + (c.anchor.verified ? ' ✓' : ' ✗');
+  }
+  return status + (source ? ' · ' + source : '') + anchor;
+}
+function zoneChainBarHtml(zoneId) {
+  const key = ZONE_CHAIN_KEY[zoneId];
+  const st = state.zoneChains;
+  const name = ui('chain.name.' + key);
+  if (st.error && !st.data) {
+    return `<div class="zone-chain-bar" data-zone-chain="${key}"><b>${esc(name)}</b>`
+      + `<span class="muted small sync-err">${esc(ui('chain.loadFail'))}${esc(st.error)}</span></div>`;
+  }
+  const c = st.data && st.data[key];
+  if (!c) {
+    return `<div class="zone-chain-bar" data-zone-chain="${key}"><b>${esc(name)}</b>`
+      + `<span class="muted small">${ui('common.loading')}</span></div>`;
+  }
+  return `<div class="zone-chain-bar" data-zone-chain="${key}"><b>${esc(name)}</b>`
+    + `<span class="zc-hash">${c.hash ? '#' + esc(String(c.hash).slice(0, 12)) + '…' : '—'}</span>`
+    + `<span class="muted small">${esc(uiFmt('chain.height', c.seq ?? '—'))}</span>`
+    + `<span class="muted small">${esc(fmtTime(c.ts))}</span>`
+    + `<span class="muted small">${esc(chainStatusText(c))}</span></div>`;
+}
+// 潮汐链专区链状态分类：五链详情卡（含锚定高度/时间/对锚校验）。
+function zoneChainDetailsHtml() {
+  const st = state.zoneChains;
+  let inner;
+  if (st.error && !st.data) inner = `<div class="muted small sync-err">${esc(ui('chain.loadFail'))}${esc(st.error)}</div>`;
+  else if (!st.data) inner = `<div class="muted small">${ui('common.loading')}</div>`;
+  else inner = '<div class="asset-grid">' + CHAIN_KEYS.map((key) => {
+    const c = st.data[key] || {};
+    const anchor = (c.anchor && c.anchor.anchoredSeq !== null && c.anchor.anchoredSeq !== undefined)
+      ? `<div class="muted small">${esc(uiFmt('chain.anchorHeight', c.anchor.anchoredSeq))} · ${esc(fmtTime(c.anchor.anchoredAt))} · ${esc(ui(c.anchor.verified ? 'chain.anchorVerified' : 'chain.anchorFailed'))}</div>`
+      : `<div class="muted small">${esc(ui('chain.status.no-anchor'))}</div>`;
+    return `<div class="asset-card" data-zone-chain-detail="${key}"><span class="asset-label">${esc(ui('chain.name.' + key))}</span>`
+      + `<div class="zc-hash-full">${esc(c.hash || '—')}</div>`
+      + `<div class="muted small">${esc(uiFmt('chain.height', c.seq ?? '—'))} · ${esc(fmtTime(c.ts))}</div>`
+      + `<div class="muted small">${esc(chainStatusText(c))}</div>${anchor}</div>`;
+  }).join('') + '</div>';
+  return `<div class="comm-section"><h3>${ui('chain.detailsTitle')}</h3>${inner}</div>`;
+}
+function driftAgeText(min) {
+  if (min === null || min === undefined || !Number.isFinite(Number(min))) return '—';
+  const m = Number(min);
+  if (m < 60) return uiFmt('chain.ageMin', Math.round(m));
+  if (m < 1440) return uiFmt('chain.ageHour', Math.round(m / 60));
+  return uiFmt('chain.ageDay', Math.round(m / 1440));
+}
+// 潮汐链专区漂流节点分类：节点健康卡（活/假活/停/退化/归档、
+// 同步游标/延迟/ack、贡献、积压清账只列不删），网页同口径只读。
+function driftNodeHealthHtml() {
+  const st = state.driftNodes;
+  let inner;
+  if (st.error && !st.data) inner = `<div class="muted small sync-err">${esc(ui('chain.driftLoadFail'))}${esc(st.error)}</div>`;
+  else if (!st.data) inner = `<div class="muted small">${ui('common.loading')}</div>`;
+  else {
+    const d = st.data;
+    const rows = (d.nodes || []).map((n) => {
+      const health = chainLabel('chain.health.', n.health);
+      const sync = n.sync
+        ? esc(uiFmt('chain.syncLine', n.sync.cursor, n.sync.lag, n.sync.acks, n.sync.items))
+          + (n.sync.ackAgeMin !== null && n.sync.ackAgeMin !== undefined ? ' · ' + esc(driftAgeText(n.sync.ackAgeMin)) : '')
+        : esc(ui('chain.notSynced'));
+      const contrib = n.contribution
+        ? ' · ' + esc(uiFmt('chain.contribLine', n.contribution.syncItems))
+          + (n.contribution.uptimeDays ? ' · ' + esc(uiFmt('chain.uptimeDays', n.contribution.uptimeDays)) : '')
+          + (n.contribution.ackRate !== null && n.contribution.ackRate !== undefined
+            ? ' · ack ' + Math.round(n.contribution.ackRate * 100) + '%' : '')
+          + (n.contribution.badges && n.contribution.badges.length ? ' · ' + esc(n.contribution.badges.join(' ')) : '')
+        : '';
+      return `<div class="sync-item"><span class="drift-dot drift-${esc(n.health || 'degraded')}"></span>`
+        + `<b>${esc(n.name || '')}</b> <span>${esc(health)}</span>`
+        + ` <span class="muted small">seq ${esc(String(n.seq ?? '—'))}${n.gap ? ' · ' + esc(uiFmt('chain.gap', n.gap)) : ''}`
+        + ` · ${esc(ui('chain.heartbeat'))} ${esc(driftAgeText(n.hbAgeMin))}`
+        + ` · ${esc(ui('chain.head'))} ${esc(driftAgeText(n.headAgeMin))}`
+        + `${n.headHash ? ' · #' + esc(String(n.headHash)) + '…' : ''}</span>`
+        + `<div class="muted small">${sync}${contrib}${n.selfHeal ? ' · ' + esc(ui('chain.resyncIssued')) : ''}</div></div>`;
+    }).join('');
+    let backlog = '';
+    if (d.backlog && d.backlog.inbox && d.backlog.outbox) {
+      const ib = d.backlog.inbox; const ob = d.backlog.outbox;
+      const ibPend = Object.keys(ib.byKindStatus || {}).filter((k) => /\/pending$/.test(k))
+        .reduce((a, k) => a + ib.byKindStatus[k], 0);
+      backlog = `<p class="muted small">${esc(uiFmt('chain.backlogLine', ibPend, ib.total,
+        (ib.pendingAge || {}).lt24h ?? '—', (ib.pendingAge || {}).d1to7 ?? '—',
+        (ib.pendingAge || {}).gt7d ?? '—', ob.pending, ob.total))}</p>`;
+    }
+    inner = `<p class="muted small">${ui('chain.driftNote')}</p>${syncEmptyOr(rows)}${backlog}`;
+  }
+  return `<div class="comm-section"><h3>${ui('chain.driftTitle')}</h3>${inner}</div>`;
+}
 function zoneHead(zoneId) {
-  return `<div class="comm-head"><h2>${esc(ui('zone.' + zoneId))}</h2></div>`;
+  return `<div class="comm-head"><h2>${esc(ui('zone.' + zoneId))}</h2></div>` + zoneChainBarHtml(zoneId);
 }
 function gotoBtn(view, cat, labelKey) {
   return `<button class="btn" data-goto="${view}"${cat ? ` data-cat="${cat}"` : ''}>${ui(labelKey)}</button>`;
@@ -6991,12 +7142,12 @@ function renderTide() {
         <div class="asset-card"><span class="asset-label">${esc(ui('community.assetMsgs'))}</span><b>${esc(String(num(h.messages)))}</b></div>
         <div class="asset-card"><span class="asset-label">${esc(ui('community.assetAccounts'))}</span><b>${esc(String(num(h.accounts)))}</b></div>
         <div class="asset-card"><span class="asset-label">${esc(ui('zone.cat.nodes'))}</span><b>${esc(ns.state || '—')}</b></div>
-      </div></div>`;
+      </div></div>` + zoneChainDetailsHtml();
   } else if (cat === 'nodes') {
     body = `<div class="comm-section"><h3>${ui('zone.cat.nodes')}</h3>
       <p class="muted small">${ui('zone.nodesNote')}</p>
       <p class="muted small">${esc(ns.state || '—')}${ns.lastError ? ' · ' + esc(ns.lastError) : ''}</p>
-      <div class="form-row">${gotoBtn('node', null, 'zone.goNode')}</div></div>`;
+      <div class="form-row">${gotoBtn('node', null, 'zone.goNode')}</div></div>` + driftNodeHealthHtml();
   } else if (cat === 'ledger') {
     body = `<div class="comm-section"><h3>${ui('zone.cat.ledger')}</h3>
       <p class="muted small">${ui('zone.tideNote')}</p>
@@ -7019,6 +7170,8 @@ function renderTide() {
 }
 $('tideRefresh').addEventListener('click', () => {
   state.tideReceipts = null;
+  loadZoneChains(true);
+  loadDriftNodes(true);
   loadTideZone();
 });
 
@@ -7052,6 +7205,10 @@ async function refreshNodePanel() {
       <div class="stat-card"><div class="stat-label">${ui('node.statLastUpload')}</div><div class="stat-value">${esc(fmtTime(up.lastUploadAt) || '—')}</div></div>
       <div class="stat-card"><div class="stat-label">${ui('node.statFailures')}</div><div class="stat-value">${uiFmt('node.countTimes', up.failures || 0)}</div></div>
       <div class="stat-card"><div class="stat-label">${ui('node.statChain')}</div><div class="stat-value">${up.blocked ? ui('node.blocked') : (up.chainOk === false ? ui('common.abnormal') : ui('common.ok'))}</div></div>
+      <div class="stat-card"><div class="stat-label">${ui('node.statPullCursor')}</div><div class="stat-value">${uiFmt('node.countItems', (st.pull || {}).cursor || 0)}</div></div>
+      <div class="stat-card"><div class="stat-label">${ui('node.statPullItems')}</div><div class="stat-value">${uiFmt('node.countItems', (st.pull || {}).items || 0)}</div></div>
+      <div class="stat-card"><div class="stat-label">${ui('node.statPullLag')}</div><div class="stat-value">${(st.pull || {}).lag === null || (st.pull || {}).lag === undefined ? '—' : uiFmt('node.countItems', st.pull.lag)}</div></div>
+      <div class="stat-card"><div class="stat-label">${ui('node.statPullFailures')}</div><div class="stat-value">${uiFmt('node.countTimes', (st.pull || {}).failures || 0)}</div></div>
       <div class="stat-card"><div class="stat-label">${ui('node.statIdentity')}</div><div class="stat-value">${st.hasForumIdentity ? (st.nodeAccountName ? uiFmt('node.boundName', esc(st.nodeAccountName)) : ui('node.bound')) : ui('node.unbound')}</div></div>`;
     // 激活即分配（v0.3.3）：未绑定时露激活按钮；已绑定时只展示账号名。
     const actBtn = $('nodeActivateBtn');

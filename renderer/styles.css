@@ -1028,3 +1028,16 @@ html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
 
 /* AI 操作面（P1）：风险标记标红（删行/配置/脚本/冲突）。 */
 .dev-op-risk { color: #d33; font-weight: 600; font-size: 12px; }
+
+/* 五链桌面同步（v0.3.64）：专区顶部链条 + 节点健康点。 */
+.zone-chain-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md);
+  padding: 8px 12px; margin: 8px 0 12px; font-size: 13px; }
+.zone-chain-bar .zc-hash { font-family: monospace; }
+.zc-hash-full { font-family: monospace; word-break: break-all; font-size: 12px; margin: 4px 0; }
+.drift-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+  margin-right: 8px; background: #e8a13a; vertical-align: middle; }
+.drift-live { background: #12b76a; }
+.drift-muted, .drift-degraded { background: #e8a13a; }
+.drift-offline { background: #fa5151; }
+.drift-archived { background: #999; }

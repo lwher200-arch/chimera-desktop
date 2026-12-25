@@ -598,6 +598,10 @@ function registerIpc() {
   apiHandle('api:inbox-status', () => client.getInboxStatus(sessionToken()));
   apiHandle('api:dispatch-anchor-status', () => client.getDispatchAnchorStatus(sessionToken()));
   apiHandle('api:approval-receipts', () => client.getApprovalReceipts(sessionToken()));
+  // 五链桌面同步（v0.3.64，只读）：五专区顶部链条 + 节点健康卡 +
+  // 锚定状态，复用网页端点；失败由渲染层逐卡明示。
+  apiHandle('api:zone-chains', () => client.getZoneChains(sessionToken()));
+  apiHandle('api:drift-nodes', () => client.getDriftNodes(sessionToken()));
   // AI 开发入口（v0.3.46）：建 dispatch 给群内 AI，界面确认后才调。
   apiHandle('api:create-dispatch', async (_e, { groupId, toName, instruction } = {}) => {
     const payload = {

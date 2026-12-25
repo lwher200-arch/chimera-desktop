@@ -20,6 +20,9 @@ contextBridge.exposeInMainWorld('chimera', {
     inboxStatus: () => ipcRenderer.invoke('api:inbox-status'),
     dispatchAnchorStatus: () => ipcRenderer.invoke('api:dispatch-anchor-status'),
     approvalReceipts: () => ipcRenderer.invoke('api:approval-receipts'),
+    // 五链桌面同步（v0.3.64，只读）：旧主进程无此桥时渲染层降级明示。
+    zoneChains: () => ipcRenderer.invoke('api:zone-chains'),
+    driftNodes: () => ipcRenderer.invoke('api:drift-nodes'),
     createDispatch: (groupId, toName, instruction) =>
       ipcRenderer.invoke('api:create-dispatch', { groupId, toName, instruction }),
     etLive: () => ipcRenderer.invoke('et:live'),
