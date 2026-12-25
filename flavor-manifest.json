@@ -98,22 +98,42 @@
   "devApiHandles": [
     "api:dispatch-anchor-status",
     "api:approval-receipts",
-    "api:create-dispatch"
+    "api:create-dispatch",
+    "api:agents",
+    "api:public-registry",
+    "api:inbox-status"
   ],
-  "pendingClassification": [
+  "devCapabilities": [
+    "data-chain",
+    "ai-ops-p1",
+    "ai-ops-p2"
+  ],
+  "devCapabilitiesNote": "rendererPack CAPABILITIES dev declarations; remove from community flavor in step6; build-renderer-pack must generate per-flavor capability table (requiredCaps) or community renderer pack declares dev capabilities and negotiation always degrades. Finalized 2026-12-25 user decision.",
+  "communityRetainedApiHandles": [
+    "api:zone-chains",
+    "api:drift-nodes"
+  ],
+  "retainedVerification": [
     {
-      "item": "api:agents / api:public-registry / api:inbox-status",
-      "note": "owner console read-only APIs, not in 2026-12-25 decided list; classify before step5"
+      "item": "api:drift-nodes",
+      "note": "community retained, but verify server response has no hostname/tailnet address/owner info before step5; if present, server-side desensitize first"
     },
     {
-      "item": "api:zone-chains / api:drift-nodes",
-      "note": "v0.3.64 zone chains + node health; initial judgement community-retained, confirm before step5"
-    },
-    {
-      "item": "rendererPack CAPABILITIES data-chain / ai-ops-p1 / ai-ops-p2",
-      "note": "dev capability declarations; remove from community flavor in step6"
+      "item": "api:zone-chains",
+      "note": "community retained; spot-check response fields before step5 (hash/metadata/status only)"
     }
   ],
+  "pendingClassification": [],
+  "pendingInventory": [
+    {
+      "item": "rendererPack CAPABILITIES node-pull-sync",
+      "note": "not inventoried; classify (member node feature vs dev surface) before step5"
+    }
+  ],
+  "outOfScopeNotes": [
+    "Server endpoints behind api:agents / api:public-registry / api:inbox-status remain reachable to logged-in members; desktop exclusion only removes client entry. Endpoint tightening is server permission surface, out of P3 scope."
+  ],
+  "classificationFinalized": "2026-12-25 user decision: 8 pending items finalized (api:agents/api:public-registry/api:inbox-status + CAPABILITIES data-chain/ai-ops-p1/ai-ops-p2 excluded with dev surface; api:zone-chains retained; api:drift-nodes retained pending response verification). Analysis: chimera-p3-pending-classify-20261225.md",
   "i18nKeyPrefixes": [
     "dev.",
     "et."
@@ -169,7 +189,13 @@
     "etOrders",
     "etLive",
     "ptyBridge",
-    "dataChain"
+    "dataChain",
+    "api:agents",
+    "api:public-registry",
+    "api:inbox-status",
+    "getAgents",
+    "getPublicRegistry",
+    "getInboxStatus"
   ],
   "scanRegex": [
     {
