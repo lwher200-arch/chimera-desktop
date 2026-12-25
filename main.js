@@ -306,7 +306,17 @@ function armHotHealth(version) {
   if (hotHealthTimer.unref) hotHealthTimer.unref();
 }
 function applyHotRenderer(renderer, neg) {
-  const r = rendererPacks.activate(renderer);
+  let r;
+  try {
+    r = rendererPacks.activate(renderer);
+  } catch (err) {
+    // activate 抛错（如旧版 asar fs 问题）必须落日志明示，不静默吞掉。
+    const msg = String((err && err.message) || err);
+    logUpdate('renderer-failed', renderer.version, msg);
+    if (bugLog) bugLog.error('updater', 'renderer 热换激活失败', { version: renderer.version, error: msg });
+    sendToRenderer('update:status', { kind: 'failed', version: renderer.version, error: msg });
+    return false;
+  }
   if (!r.ok) {
     logUpdate('renderer-failed', renderer.version, r.error);
     sendToRenderer('update:status', { kind: 'failed', version: renderer.version, error: r.error });

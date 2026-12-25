@@ -122,4 +122,16 @@ ok(preload.includes('api:submissions') && main.includes("apiHandle('api:submissi
   'submissions IPC 全链');
 ok(renderer.includes('dc.loadFail') && renderer.includes('dc.submitFail'), '数据中心失败明示');
 
+// 8. 热换激活 original-fs 回归（v0.3.64 实测根因）：Electron 补丁 fs
+// 读 .asar 本身报 ENOENT，activate 曾静默失败（包暂存、指针未切、无日志）。
+{
+  const rp = fs.readFileSync(path.join(__dirname, '..', 'lib', 'rendererPack.js'), 'utf8');
+  ok(rp.includes("require('original-fs')") && rp.includes('fsOrig.readFileSync(file)'),
+    'rendererPack 用 original-fs 读包文件本身');
+  ok(!rp.includes('verifyBuffer(fs.readFileSync(file)'),
+    '不再用补丁 fs 读 .asar 包（ENOENT 静默失败根因）');
+  ok(main.includes("logUpdate('renderer-failed', renderer.version, msg)"),
+    'activate 抛错落日志明示不静默');
+}
+
 console.log(`\n${passed} passed`);
