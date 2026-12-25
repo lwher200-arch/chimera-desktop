@@ -660,6 +660,33 @@ function registerIpc() {
   apiHandle('api:project-star', (_e, { id, on } = {}) => client.starProject(sessionToken(), id, !!on));
   apiHandle('api:project-delete', (_e, { id } = {}) => client.deleteProject(sessionToken(), id));
 
+  // 社区 B 档同步（2026-12-25）：说说/相册/成就/活动/DIY/提示词/黑客松，
+  // 全部走 guardApi（401 清会话），与四批同步同口径。
+  apiHandle('api:moments', (_e, { author } = {}) => client.getMoments(sessionToken(), author || null));
+  apiHandle('api:moments-feed', () => client.getMomentsFeed(sessionToken()));
+  apiHandle('api:moment-create', (_e, { text } = {}) => client.createMoment(sessionToken(), text || ''));
+  apiHandle('api:moment-delete', (_e, { id } = {}) => client.deleteMoment(sessionToken(), id));
+  apiHandle('api:albums', (_e, { owner } = {}) => client.getAlbums(sessionToken(), owner || null));
+  apiHandle('api:album-create', (_e, payload = {}) => client.createAlbum(sessionToken(), payload));
+  apiHandle('api:album-delete', (_e, { id } = {}) => client.deleteAlbum(sessionToken(), id));
+  apiHandle('api:tasks', (_e, { author } = {}) => client.getTasks(sessionToken(), author || null));
+  apiHandle('api:community-events', () => client.getCommunityEvents(sessionToken()));
+  apiHandle('api:community-event-create', (_e, payload = {}) => client.createCommunityEvent(sessionToken(), payload));
+  apiHandle('api:community-event-signup', (_e, { id, on } = {}) => client.signupCommunityEvent(sessionToken(), id, !!on));
+  apiHandle('api:community-event-delete', (_e, { id } = {}) => client.deleteCommunityEvent(sessionToken(), id));
+  apiHandle('api:profile-diy', () => client.getProfileDiy(sessionToken()));
+  apiHandle('api:profile-diy-put', (_e, { diy } = {}) => client.putProfileDiy(sessionToken(), diy || {}));
+  apiHandle('api:prompts', (_e, { author } = {}) => client.getPrompts(sessionToken(), author || null));
+  apiHandle('api:prompt-create', (_e, payload = {}) => client.createPrompt(sessionToken(), payload));
+  apiHandle('api:prompt-star', (_e, { id, on } = {}) => client.starPrompt(sessionToken(), id, !!on));
+  apiHandle('api:prompt-delete', (_e, { id } = {}) => client.deletePrompt(sessionToken(), id));
+  apiHandle('api:hackathons', () => client.getHackathons(sessionToken()));
+  apiHandle('api:hackathon-create', (_e, payload = {}) => client.createHackathon(sessionToken(), payload));
+  apiHandle('api:hackathon-signup', (_e, { id } = {}) => client.hackathonSignup(sessionToken(), id));
+  apiHandle('api:hackathon-submit', (_e, { id, workId } = {}) => client.hackathonSubmit(sessionToken(), id, workId || ''));
+  apiHandle('api:hackathon-vote', (_e, { id, workId } = {}) => client.hackathonVote(sessionToken(), id, workId || ''));
+  apiHandle('api:hackathon-delete', (_e, { id } = {}) => client.deleteHackathon(sessionToken(), id));
+
   // ---- 通知中心（v0.3.15，只做 @提醒；v0.3.20：列表列全部类型，徽标只计 @） ----
   // GET /api/notifications 回 {ok, notifications, unreadCount}；v0.3.20 起
   // 桌面端展示全部类型（mention/reply/like/follow），@未读数仍由渲染进程

@@ -1005,3 +1005,10 @@ html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
 }
 .dev-tool-grid > * { min-width: 0; }
 .dev-editor-wrap { width: 100%; box-sizing: border-box; }
+
+/* 社区 B 档同步（2026-12-25）：活动/黑客松/提示词卡、个人空间
+ * 说说/相册/成就。颜色只用现有 token，深浅自动跟随。 */
+.album-photos { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.album-photos img { width: 88px; height: 88px; object-fit: cover; border-radius: var(--r-sm); }
+.moment-item, .task-item { overflow-wrap: anywhere; }
+.event-card .form-row, .hack-card .form-row, .prompt-card .form-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
