@@ -28,6 +28,7 @@ const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
 const { DevTools, CallLog, validateRoot } = require('./lib/devTools');
 const { AiChanges, startAiChangeServer } = require('./lib/aiChanges');
+const { DataChain, sha256: chainSha256 } = require('./lib/dataChain');
 const etLive = require('./lib/etLive');
 const { PtySession } = require('./lib/ptyBridge');
 const doRegistry = require('./lib/doRegistry');
@@ -82,6 +83,29 @@ function stopWorkspaceSeenTimer() {
 
 function userDataFile(name) {
   return path.join(app.getPath('userData'), name);
+}
+
+// 个人数据链（P0，2026-12-25）：userData/datachain/events.ndjson
+// append-only 0600；原文只本地、密钥内容不入链只 hash；锚定只
+// 导出链头 hash（lib/dataChain.js）。链写失败不挡操作，但记 bugLog
+// 明示缺口，不静默丢事件。
+let dataChain = null;
+function getDataChain() {
+  if (!dataChain) dataChain = new DataChain({ dir: userDataFile('datachain') });
+  return dataChain;
+}
+function chainEvent(op, target, payload, result) {
+  try {
+    const name = currentSession().username || null;
+    getDataChain().append({
+      actor: { name: name || 'unknown', kind: name ? 'human' : 'unknown' },
+      op, target, payload,
+      confirm: { by: name, method: 'ui' },
+      result,
+    });
+  } catch (e) {
+    if (bugLog) bugLog.error('data-chain', '数据链事件写入失败', { op, code: e.code || null });
+  }
 }
 
 // encToken 带版本前缀 v1:enc:/v1:plain: 按前缀解（lib/sessionAuth.js）；
@@ -490,8 +514,23 @@ function registerIpc() {
   apiHandle('api:dispatch-anchor-status', () => client.getDispatchAnchorStatus(sessionToken()));
   apiHandle('api:approval-receipts', () => client.getApprovalReceipts(sessionToken()));
   // AI 开发入口（v0.3.46）：建 dispatch 给群内 AI，界面确认后才调。
-  apiHandle('api:create-dispatch', (_e, { groupId, toName, instruction } = {}) =>
-    client.createDispatch(groupId, sessionToken(), { toName, instruction }));
+  apiHandle('api:create-dispatch', async (_e, { groupId, toName, instruction } = {}) => {
+    const payload = {
+      groupId, toName,
+      instructionHash: chainSha256(String(instruction || '')),
+    };
+    try {
+      const r = await client.createDispatch(groupId, sessionToken(), { toName, instruction });
+      const rid = r && (r.id || (r.dispatch && r.dispatch.id));
+      chainEvent('dispatch.create', String(toName || ''), payload,
+        { status: 'ok', receiptId: rid ? String(rid) : undefined });
+      return r;
+    } catch (e) {
+      chainEvent('dispatch.create', String(toName || ''), payload,
+        { status: 'error', code: e.code || String(e.status || '') });
+      throw e;
+    }
+  });
   // 链头/中继 live 探针（v0.3.45，只读）：RPC 与 nodeManager 同源
   // 配置；论坛主/备 health + 本机 relay 可达性。relay 探针地址取
   // 配置项 endpoints.relayLocal（null = 默认 127.0.0.1:7676/readyz，
@@ -534,15 +573,40 @@ function registerIpc() {
   // 2026-12-17 接上，服务端执法（被派者/绑定关系、resultMsgId）。
   apiHandle('api:group-workflow', (_e, { groupId }) => client.getGroupWorkflow(groupId, sessionToken()));
   apiHandle('api:group-dispatches', (_e, { groupId, status }) => client.getGroupDispatches(groupId, sessionToken(), status || null));
-  apiHandle('api:dispatch-decide', (_e, { id, verb, resultMsgId }) =>
-    client.decideDispatch(id, sessionToken(), verb, resultMsgId ? { resultMsgId } : {}));
+  apiHandle('api:dispatch-decide', async (_e, { id, verb, resultMsgId }) => {
+    const op = ['ack', 'complete', 'fail'].includes(verb) ? 'dispatch.' + verb : 'dispatch.decide';
+    const payload = { id, verb, resultMsgId: resultMsgId || null };
+    try {
+      const r = await client.decideDispatch(id, sessionToken(), verb, resultMsgId ? { resultMsgId } : {});
+      chainEvent(op, String(id || ''), payload, { status: 'ok', receiptId: String(id || '') });
+      return r;
+    } catch (e) {
+      chainEvent(op, String(id || ''), payload,
+        { status: 'error', code: e.code || String(e.status || '') });
+      throw e;
+    }
+  });
   apiHandle('api:group-context', (_e, { groupId }) => client.getGroupContext(groupId, sessionToken()));
   apiHandle('api:group-context-propose', (_e, { groupId, text, sourceMsgIds }) =>
     client.proposeGroupContext(groupId, sessionToken(), { text, sourceMsgIds: sourceMsgIds || [] }));
   // 提议收件箱（2026-12-17 P1 第 4 步）：列表 + 确认/拒绝，服务端执法。
   apiHandle('api:proposals', () => client.getProposals(sessionToken(), 'pending'));
-  apiHandle('api:proposal-decide', (_e, { id, verb, confirmText }) =>
-    client.decideProposal(id, sessionToken(), verb, confirmText || null));
+  apiHandle('api:proposal-decide', async (_e, { id, verb, confirmText }) => {
+    const op = ['confirm', 'reject'].includes(verb) ? 'proposal.' + verb : 'proposal.decide';
+    const payload = {
+      id, verb,
+      confirmTextHash: confirmText ? chainSha256(String(confirmText)) : null,
+    };
+    try {
+      const r = await client.decideProposal(id, sessionToken(), verb, confirmText || null);
+      chainEvent(op, String(id || ''), payload, { status: 'ok', receiptId: String(id || '') });
+      return r;
+    } catch (e) {
+      chainEvent(op, String(id || ''), payload,
+        { status: 'error', code: e.code || String(e.status || '') });
+      throw e;
+    }
+  });
   apiHandle('api:dms', () => client.getDms(sessionToken()));
   apiHandle('api:dm-read', (_e, { peer }) => client.markDmRead(peer, sessionToken()));
   apiHandle('api:dm-history', (_e, { peer, since, limit, before_id }) =>
@@ -1009,6 +1073,8 @@ function registerIpc() {
       || process.env.CHIMERA_DEV_ROOT,
     log: new CallLog(userDataFile('dev-calls.jsonl')),
     backupDir: userDataFile('dev-backups'),
+    chain: getDataChain(),
+    getActor: () => currentSession().username || null,
     confirm: async (req) => {
       const r = await dialog.showMessageBox(win, {
         type: 'question', title: req.title, message: req.title,
@@ -1025,6 +1091,7 @@ function registerIpc() {
   let aiIdentityCache = { at: 0, value: null };
   const aiChanges = new AiChanges({
     dev: devTools,
+    chain: getDataChain(),
     storeDir: userDataFile('ai-changes'),
     getIdentity: async () => {
       const ev = currentSession();
@@ -1130,6 +1197,12 @@ function registerIpc() {
     aiChanges.reject(id, files, currentSession().username)));
   ipcMain.handle('dev:ai-change-rollback', withProject((_e, { id, files } = {}) =>
     aiChanges.rollback(id, files, currentSession().username)));
+  // 个人数据链视图（P0）：列表筛选/整链校验/回放/锚定导出，全只读。
+  ipcMain.handle('dev:data-chain-list', (_e, filter = {}) => getDataChain().list(filter || {}));
+  ipcMain.handle('dev:data-chain-verify', () => getDataChain().verify());
+  ipcMain.handle('dev:data-chain-replay', (_e, { fromSeq, toSeq } = {}) =>
+    getDataChain().replay(fromSeq, toSeq));
+  ipcMain.handle('dev:data-chain-anchor', () => getDataChain().exportAnchor());
   // 真 PTY（v0.3.46，多会话 2026-12-25）：启动前 A 档强确认；
   // 会话内命令不逐条确认（真终端性质，确认框明示），输入行记
   // 调用日志。数据/退出事件带会话 id。

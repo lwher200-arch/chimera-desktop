@@ -354,6 +354,7 @@
                   <button type="button" class="hl-filter" data-dev-tab="tasks" data-i18n="dev.tasks">任务</button>
                   <button type="button" class="hl-filter" data-dev-tab="ai" data-i18n="dev.ai">AI 协作</button>
                   <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="log" data-i18n="dev.log">调用记录</button>
+                  <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="chain" data-i18n="dev.chain">数据链</button>
                   <span class="spacer"></span>
                   <button type="button" class="btn ghost" id="devPaletteBtn" data-i18n="dev.palette">命令面板</button>
                   <button type="button" class="btn ghost" id="devShortcutsBtn" data-i18n="dev.shortcuts">快捷键</button>
@@ -529,6 +530,22 @@
                   <div id="devAiReceipts" class="dev-ai-box"></div>
                   <div class="dev-tool-head"><b data-i18n="dev.aiLog">调用记录</b></div>
                   <div id="devAiLog" class="dev-log"></div>
+                </div>
+                <div class="dev-panel hidden" data-dev-panel="chain">
+                  <div class="dev-tool-head"><b data-i18n="dev.chainTitle">个人数据链</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span>
+                    <button type="button" class="btn ghost" id="devChainVerify" data-i18n="dev.chainVerify">校验整链</button>
+                    <button type="button" class="btn ghost" id="devChainAnchor" data-i18n="dev.chainAnchor">导出锚定（链头 hash）</button>
+                    <button type="button" class="btn ghost" id="devChainRefresh" data-i18n="dev.refresh">↻ 刷新</button>
+                  </div>
+                  <p class="muted small" data-i18n="dev.chainNote">你的操作事件哈希链，只存本机；原文不外发，密钥内容不入链。锚定导出只有链头 hash 与 seq 范围。</p>
+                  <div class="dev-tool-row">
+                    <input id="devChainActor" class="dev-input" data-i18n-ph="dev.chainActorPh" placeholder="按操作者筛选">
+                    <input id="devChainOp" class="dev-input" data-i18n-ph="dev.chainOpPh" placeholder="按操作类型筛选（如 command.run）">
+                    <button type="button" class="btn ghost" id="devChainFilter" data-i18n="dev.chainFilter">筛选</button>
+                    <span id="devChainStatus" class="muted small"></span>
+                  </div>
+                  <pre id="devChainAnchorOut" class="dev-out hidden"></pre>
+                  <div id="devChainList" class="dev-log"></div>
                 </div>
                 <div class="dev-panel hidden" data-dev-panel="log">
                   <div class="dev-tool-head"><b data-i18n="dev.toolLog">⑥ 调用记录</b><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span>

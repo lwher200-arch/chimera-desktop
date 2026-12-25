@@ -215,6 +215,11 @@ contextBridge.exposeInMainWorld('chimera', {
     aiChangeReject: (id, files) => ipcRenderer.invoke('dev:ai-change-reject', { id, files }),
     aiChangeRollback: (id, files) => ipcRenderer.invoke('dev:ai-change-rollback', { id, files }),
     onAiChangeEvent: (fn) => ipcRenderer.on('dev:ai-change-event', (_e, evt) => fn(evt)),
+    // 个人数据链（P0，只读）：列表筛选/校验/回放/锚定导出。
+    dataChainList: (filter) => ipcRenderer.invoke('dev:data-chain-list', filter || {}),
+    dataChainVerify: () => ipcRenderer.invoke('dev:data-chain-verify'),
+    dataChainReplay: (fromSeq, toSeq) => ipcRenderer.invoke('dev:data-chain-replay', { fromSeq, toSeq }),
+    dataChainAnchor: () => ipcRenderer.invoke('dev:data-chain-anchor'),
     ptyStart: (rows, cols) => ipcRenderer.invoke('dev:pty-start', { rows, cols }),
     ptyInput: (id, data) => ipcRenderer.invoke('dev:pty-input', { id, data }),
     ptyResize: (id, rows, cols) => ipcRenderer.invoke('dev:pty-resize', { id, rows, cols }),

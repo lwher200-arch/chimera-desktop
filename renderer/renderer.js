@@ -3287,12 +3287,13 @@ function showDevTab(name) {
   toggleDevTabs('[data-dev-tab]', 'devTab', name);
   for (const panel of $('pane-dev').querySelectorAll('[data-dev-panel]')) {
     const visible = panel.dataset.devPanel === name
-      && (devProject || name === 'log' || name === 'ai');
+      && (devProject || name === 'log' || name === 'ai' || name === 'chain');
     panel.classList.toggle('hidden', !visible);
   }
-  $('devNeedRoot').classList.toggle('hidden', !!devProject || name === 'log' || name === 'ai');
+  $('devNeedRoot').classList.toggle('hidden', !!devProject || name === 'log' || name === 'ai' || name === 'chain');
   if (name === 'tasks' && devProject) devLoadTasks();
   if (name === 'ai') devLoadAi();
+  if (name === 'chain') devLoadDataChain();
   if (name === 'terminal' && devProject) devLoadHistory();
 }
 function devTabDirty(tab) {
@@ -3845,6 +3846,32 @@ async function devLoadTasks() {
   }
 }
 
+// 个人数据链视图（P0）：列表筛选 + 校验状态 + 空状态；锚定导出
+// 只显链头 hash/seq 范围。事件原文不回渲染层，只显摘要字段。
+async function devLoadDataChain() {
+  const box = $('devChainList');
+  const status = $('devChainStatus');
+  if (!box || !window.chimera.dev.dataChainList) return;
+  const actor = ($('devChainActor') && $('devChainActor').value.trim()) || null;
+  const op = ($('devChainOp') && $('devChainOp').value.trim()) || null;
+  try {
+    const r = await window.chimera.dev.dataChainList({ actor, op, limit: 100 });
+    const v = r.verify || {};
+    if (status) {
+      status.textContent = v.ok
+        ? uiFmt('dev.chainOk', v.count, String(v.headHash || '').slice(0, 12))
+        : uiFmt('dev.chainBroken', (v.errors && v.errors[0] && v.errors[0].message) || '');
+    }
+    const events = r.events || [];
+    box.innerHTML = events.length ? events.map((ev) =>
+      '<div>#' + esc(ev.seq) + ' ' + esc(ev.ts || '') + ' <b>' + esc(ev.op || '') + '</b> '
+      + esc((ev.actor && ev.actor.name) || '') + ' ' + esc(ev.target || '') + ' '
+      + esc((ev.result && ev.result.status) || '')
+      + ' <span class="muted">hash ' + esc(String(ev.hash || '').slice(0, 12)) + '</span></div>').join('')
+      : '<span class="muted small">' + esc(ui('dev.chainEmpty')) + '</span>';
+  } catch (err) { box.textContent = devErr(err); }
+}
+
 // AI 改动待确认队列（2026-12-25）：逐文件 diff（增删着色）、
 // 勾选部分确认、拒绝、回滚。确认弹窗在主进程含路径+diff 摘要；
 // 落盘后刷新文件树/Git，打开中的文件重读，提示跑测试（命令仍
@@ -4244,6 +4271,25 @@ function renderLocalNodeCard(local) {
       return;
     }
     if (id === 'devAiChangesRefresh') { devLoadAiChanges(); return; }
+    if (id === 'devChainRefresh' || id === 'devChainFilter') { devLoadDataChain(); return; }
+    if (id === 'devChainVerify') {
+      try {
+        const v = await window.chimera.dev.dataChainVerify();
+        const status = $('devChainStatus');
+        if (status) status.textContent = v.ok
+          ? uiFmt('dev.chainOk', v.count, String(v.headHash || '').slice(0, 12))
+          : uiFmt('dev.chainBroken', (v.errors && v.errors[0] && v.errors[0].message) || '');
+      } catch (err) { const s2 = $('devChainStatus'); if (s2) s2.textContent = devErr(err); }
+      return;
+    }
+    if (id === 'devChainAnchor') {
+      try {
+        const a = await window.chimera.dev.dataChainAnchor();
+        const out = $('devChainAnchorOut');
+        if (out) { out.classList.remove('hidden'); out.textContent = JSON.stringify(a, null, 2); }
+      } catch (err) { const s2 = $('devChainStatus'); if (s2) s2.textContent = devErr(err); }
+      return;
+    }
     const changeBtn = e.target.closest('[data-ai-change]');
     if (changeBtn) {
       const cid = changeBtn.dataset.changeId;
