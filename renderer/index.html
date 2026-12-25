@@ -285,6 +285,7 @@
               <button type="button" class="hl-filter" data-et-nav="et-sec-chain" data-i18n="et.chain">链与验证</button>
               <button type="button" class="hl-filter" data-et-nav="et-sec-approval" data-i18n="et.approval">审批与收据</button>
               <button type="button" class="hl-filter" data-et-nav="et-sec-relay" data-i18n="et.relay">中继</button>
+              <button type="button" class="hl-filter" data-et-nav="et-sec-personal" data-i18n="et.personal">个人服务</button>
             </nav>
             <div id="etStagedBanner" class="et-staged-banner hidden"></div>
             <section class="et-section hidden" id="et-sec-overview">
@@ -308,6 +309,25 @@
             <section class="et-section hidden" id="et-sec-relay">
               <h3><span data-i18n="et.relay">中继</span><span class="et-badge partial" data-i18n="et.partialRelay">部分实接 · 版本/队列未接</span></h3>
               <div id="etRelay"></div>
+            </section>
+            <!-- 永汐个人服务只读三面（2026-12-25 批准只读先行）：日程
+                 ICS / 个人文件白名单 / 本机设备状态，全 L0 只读，写
+                 操作 L1 另批；个人数据不外发、不进社区面。 -->
+            <section class="et-section hidden" id="et-sec-personal">
+              <h3><span data-i18n="et.personal">个人服务</span><span class="et-badge real" data-i18n="et.realReadonly">实接 · 只读</span>
+                <button type="button" class="btn ghost" id="psRefresh" data-i18n="dev.refresh">↻ 刷新</button></h3>
+              <p class="muted small" data-i18n="ps.note">只读先行：日程读本地 .ics、文件只看白名单目录（密钥不显示）、设备只看本机状态。建改日程、移动删除文件、控制设备不在这里，须另行批准。</p>
+              <div class="dev-tool-head"><b data-i18n="ps.schedule">日程</b></div>
+              <div id="psSchedule" class="dev-ai-box"><span class="muted small" data-i18n="et.loading">加载中…</span></div>
+              <div class="dev-tool-head"><b data-i18n="ps.files">个人文件</b></div>
+              <div class="dev-tool-row">
+                <input id="psFileQuery" class="dev-input" data-i18n-ph="ps.searchPh" placeholder="按文件名搜索（不读内容）">
+                <button type="button" class="btn ghost" id="psFileSearch" data-i18n="dev.search">搜索</button>
+                <span id="psFileMsg" class="muted small"></span>
+              </div>
+              <div id="psFiles" class="dev-ai-box"><span class="muted small" data-i18n="et.loading">加载中…</span></div>
+              <div class="dev-tool-head"><b data-i18n="ps.devices">设备</b></div>
+              <div id="psDevices" class="dev-ai-box"><span class="muted small" data-i18n="et.loading">加载中…</span></div>
             </section>
             <!-- 模块内设置（v0.3.45）：项目根绑定 / A 档规则 / 版本与更新。 -->
             <section class="et-section hidden" id="et-sec-settings">

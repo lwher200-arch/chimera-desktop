@@ -3294,6 +3294,7 @@ function showEtSection(id) {
   const pane = $('pane-dev');
   for (const sec of pane.querySelectorAll('.et-section')) sec.classList.toggle('hidden', sec.id !== id);
   pane.querySelector('.posts-wrap').scrollTop = 0;
+  if (id === 'et-sec-personal') loadPersonalServices();
 }
 function showDevTab(name) {
   devTab = name;
@@ -3883,6 +3884,122 @@ async function devLoadDataChain() {
       + ' <span class="muted">hash ' + esc(String(ev.hash || '').slice(0, 12)) + '</span></div>').join('')
       : '<span class="muted small">' + esc(ui('dev.chainEmpty')) + '</span>';
   } catch (err) { box.textContent = devErr(err); }
+}
+
+// 永汐个人服务只读三面（2026-12-25 批准只读先行）：日程/文件/设备
+// 三卡，空状态与错误人话；旧主进程缺桥（热更新 renderer 先行）
+// 降级明示不崩。写操作无桥无按钮，L1 另批。
+function psBridge() {
+  return (window.chimera && window.chimera.dev && window.chimera.dev.personalSchedule)
+    ? window.chimera.dev : null;
+}
+function psMetaLine(parts) {
+  const clean = parts.filter(Boolean);
+  return clean.length ? '<div class="muted small">' + esc(clean.join(' · ')) + '</div>' : '';
+}
+async function loadPersonalServices() {
+  const schedBox = $('psSchedule');
+  const filesBox = $('psFiles');
+  const devBox = $('psDevices');
+  if (!schedBox || !filesBox || !devBox) return;
+  const refresh = $('psRefresh');
+  if (refresh && !refresh.dataset.bound) {
+    refresh.dataset.bound = '1';
+    refresh.addEventListener('click', () => loadPersonalServices());
+  }
+  const searchBtn = $('psFileSearch');
+  if (searchBtn && !searchBtn.dataset.bound) {
+    searchBtn.dataset.bound = '1';
+    searchBtn.addEventListener('click', () => psSearchFiles());
+    const input = $('psFileQuery');
+    if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') psSearchFiles(); });
+  }
+  const bridge = psBridge();
+  if (!bridge) {
+    const msg = '<span class="muted small">' + esc(ui('ps.noBridge')) + '</span>';
+    schedBox.innerHTML = msg; filesBox.innerHTML = msg; devBox.innerHTML = msg;
+    return;
+  }
+  // 三卡独立加载，一卡失败不拖垮另两卡。
+  try {
+    const r = await bridge.personalSchedule(100);
+    if (!r || r.available === false) {
+      schedBox.innerHTML = '<span class="muted small">' + esc((r && r.note) || ui('ps.noBridge')) + '</span>';
+    } else if (!r.events || !r.events.length) {
+      schedBox.innerHTML = '<span class="muted small">' + esc(r.note || ui('ps.emptySchedule')) + '</span>'
+        + psMetaLine([r.malformed ? uiFmt('ps.malformed', r.malformed) : '']);
+    } else {
+      schedBox.innerHTML = r.events.map((ev) =>
+        '<div>' + esc(ev.start || '') + (ev.end ? ' → ' + esc(ev.end) : '')
+        + (ev.allDay ? ' <span class="muted">' + esc(ui('ps.allDay')) + '</span>' : '')
+        + ' <b>' + esc(ev.summary || '') + '</b>'
+        + (ev.location ? ' <span class="muted">' + esc(ev.location) + '</span>' : '')
+        + '</div>').join('')
+        + psMetaLine([
+          uiFmt('ps.total', r.total),
+          r.malformed ? uiFmt('ps.malformed', r.malformed) : '',
+          r.truncated ? ui('ps.truncated') : '',
+        ]);
+    }
+  } catch (err) { schedBox.textContent = ui('ps.loadFail') + ' ' + devErr(err); }
+  try {
+    const r = await bridge.personalFiles(null, '.', 200);
+    if (!r || r.available === false) {
+      filesBox.innerHTML = '<span class="muted small">' + esc((r && r.note) || ui('ps.noBridge')) + '</span>';
+    } else {
+      const roots = (r.roots || []).map((x) => x.id + (x.exists ? '' : ' (' + ui('ps.missing') + ')')).join('、');
+      filesBox.innerHTML = psMetaLine([uiFmt('ps.roots', roots), uiFmt('ps.total', r.total),
+        r.truncated ? ui('ps.truncated') : '',
+        (r.hiddenSecrets || r.rejectedSymlinks)
+          ? uiFmt('ps.hidden', r.hiddenSecrets || 0, r.rejectedSymlinks || 0) : ''])
+        + ((r.entries || []).length ? r.entries.map((e) =>
+          '<div>' + (e.dir ? '▸ ' : '') + esc(e.rel || e.name)
+          + (e.size != null ? ' <span class="muted">' + esc(e.size) + ' B</span>' : '')
+          + '</div>').join('')
+          : '<span class="muted small">' + esc(ui('ps.emptyFiles')) + '</span>');
+    }
+  } catch (err) { filesBox.textContent = ui('ps.loadFail') + ' ' + devErr(err); }
+  try {
+    const r = await bridge.personalDevices();
+    if (!r || r.available === false) {
+      devBox.innerHTML = '<span class="muted small">' + esc((r && r.note) || ui('ps.noBridge')) + '</span>';
+    } else {
+      const n = r.node;
+      devBox.innerHTML = '<div>' + esc(ui('ps.platform')) + ' ' + esc(r.platform || '')
+        + (r.arch ? ' / ' + esc(r.arch) : '')
+        + ' · ' + esc(ui('ps.version')) + ' ' + esc(r.appVersion || '—') + '</div>'
+        + (n ? '<div>' + esc(ui('ps.nodeState')) + ' ' + esc(n.state || '—')
+          + ' · seq ' + esc(n.seq == null ? '—' : n.seq)
+          + ' · ' + esc(ui('ps.failures')) + ' ' + esc(n.failures == null ? '—' : n.failures)
+          + ' · ' + esc(ui('ps.blocked')) + ' ' + esc(n.blocked ? ui('ps.yes') : ui('ps.no'))
+          + ' · ' + esc(ui('ps.lastSync')) + ' ' + esc(n.lastSyncAt || '—') + '</div>'
+          : '<div class="muted small">' + esc(r.note || ui('ps.noNode')) + '</div>');
+    }
+  } catch (err) { devBox.textContent = ui('ps.loadFail') + ' ' + devErr(err); }
+}
+async function psSearchFiles() {
+  const box = $('psFiles');
+  const msg = $('psFileMsg');
+  const input = $('psFileQuery');
+  const bridge = psBridge();
+  if (!box || !input) return;
+  if (!bridge) { box.innerHTML = '<span class="muted small">' + esc(ui('ps.noBridge')) + '</span>'; return; }
+  const query = input.value.trim();
+  if (!query) { loadPersonalServices(); return; }
+  try {
+    const r = await bridge.personalFilesSearch(query, 100);
+    if (msg) msg.textContent = uiFmt('ps.total', r.total)
+      + (r.truncated ? ' · ' + ui('ps.truncated') : '');
+    box.innerHTML = psMetaLine([
+      uiFmt('ps.scanned', r.scanned),
+      (r.hiddenSecrets || r.rejectedSymlinks)
+        ? uiFmt('ps.hidden', r.hiddenSecrets || 0, r.rejectedSymlinks || 0) : '',
+    ]) + ((r.hits || []).length ? r.hits.map((h) =>
+      '<div>' + (h.dir ? '▸ ' : '') + esc(h.root) + '/' + esc(h.rel)
+      + (h.size != null ? ' <span class="muted">' + esc(h.size) + ' B</span>' : '')
+      + '</div>').join('')
+      : '<span class="muted small">' + esc(ui('ps.noHits')) + '</span>');
+  } catch (err) { box.textContent = ui('ps.loadFail') + ' ' + devErr(err); }
 }
 
 // AI 改动待确认队列（2026-12-25）：逐文件 diff（增删着色）、

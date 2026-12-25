@@ -30,6 +30,7 @@ const workspaceBinding = require('./lib/workspaceBinding');
 const { DevTools, CallLog, validateRoot } = require('./lib/devTools');
 const { AiChanges, startAiChangeServer } = require('./lib/aiChanges');
 const { AiOps, startAiOpsServer } = require('./lib/aiOps');
+const { PersonalServices } = require('./lib/personalServices');
 const { AiOpsRelay } = require('./lib/aiOpsRelay');
 const { DataChain, sha256: chainSha256 } = require('./lib/dataChain');
 const etLive = require('./lib/etLive');
@@ -1246,8 +1247,26 @@ function registerIpc() {
   // 确认，硬门不设 op；每 AI 独立令牌，成员 AI 无令牌拒绝（P0 隔离）；
   // 工作单只记账聚合、每步逐次确认；收据与数据链 wo.*/op.* 互引。
   // 回环只绑 127.0.0.1 + 每 AI 令牌密钥，不开公网端口；异地中继 P2 另批。
+  // 永汐个人服务扩展只读先行（2026-12-25 批准，设计 §五）：日程
+  // ICS / 个人文件白名单 / 本机设备状态三面 L0。配置可走 store
+  // personal.calendarPaths / personal.fileRoots 或环境变量
+  // CHIMERA_CALENDAR_ICS（路径分隔符分隔）；未配置扫 userData 与
+  // Documents/Desktop 的 .ics、文件根默认 Documents/Desktop/
+  // Downloads。写操作不设 op，L1 另批；个人数据不外发。
+  const personalCfg = (store.state && store.state.personal) || {};
+  const personal = new PersonalServices({
+    homeDir: os.homedir(),
+    userDataDir: app.getPath('userData'),
+    calendarPaths: process.env.CHIMERA_CALENDAR_ICS
+      ? process.env.CHIMERA_CALENDAR_ICS.split(path.delimiter).filter(Boolean)
+      : (Array.isArray(personalCfg.calendarPaths) ? personalCfg.calendarPaths : null),
+    fileRoots: Array.isArray(personalCfg.fileRoots) ? personalCfg.fileRoots : null,
+    getNodeStatus: () => (nodeManager ? nodeManager.status() : null),
+    appVersion: app.getVersion(),
+  });
   const aiOps = new AiOps({
     dev: devTools,
+    personal,
     changes: aiChanges,
     chain: getDataChain(),
     storeDir: userDataFile('ai-ops'),
@@ -1390,6 +1409,14 @@ function registerIpc() {
   // 确认/批量/取消/工作单流转/签发撤销走串行锁，确认人记登录人类；
   // 批量每包展开看过才可勾（渲染器禁用 + 本层验 expandedIds）。
   ipcMain.handle('dev:ai-ops', () => aiOps.list());
+  // 个人服务只读三面（永汐面板）：全只读 IPC，不走串行锁、不写盘。
+  ipcMain.handle('dev:personal-schedule', (_e, { limit } = {}) =>
+    personal.scheduleList({ limit }));
+  ipcMain.handle('dev:personal-files', (_e, { root, rel, limit } = {}) =>
+    personal.filesList({ root, rel, limit }));
+  ipcMain.handle('dev:personal-files-search', (_e, { query, limit } = {}) =>
+    personal.filesSearch({ query, limit }));
+  ipcMain.handle('dev:personal-devices', () => personal.devicesStatus());
   ipcMain.handle('dev:ai-op-confirm', withProject((_e, { id, expanded } = {}) =>
     aiOps.confirmOp(id, currentSession().username, { expanded: !!expanded })));
   ipcMain.handle('dev:ai-op-confirm-batch', withProject((_e, { ids, expandedIds } = {}) =>
