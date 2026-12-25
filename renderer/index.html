@@ -533,11 +533,15 @@
                   <div id="devAiOps" class="dev-ai-box"></div>
                   <span class="muted small" id="devAiOpsMsg"></span>
                   <div class="dev-tool-head"><b data-i18n="dev.woTitle">工作单</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span></div>
-                  <p class="muted small" data-i18n="dev.woNote">AI 可提议工作单，你批准才生效；当前只记账聚合，每步仍逐次确认。</p>
+                  <p class="muted small" data-i18n="dev.woNote">AI 可提议工作单，你批准才生效；L1 每步逐次确认，L2 受托执行须单独批准，白名单外自动暂停降级。</p>
                   <div class="dev-tool-row">
                     <input id="devWoAi" class="dev-input" data-i18n-ph="dev.woAiPh" placeholder="本人 AI 账号名">
                     <input id="devWoGoal" class="dev-input" data-i18n-ph="dev.woGoalPh" placeholder="目标（一句话）">
                     <input id="devWoBudget" class="dev-input" type="number" min="1" max="500" value="50">
+                    <select id="devWoLevel" class="dev-input"><option value="L1">L1</option><option value="L2">L2</option></select>
+                    <input id="devWoPaths" class="dev-input" data-i18n-ph="dev.woPathsPh" placeholder="文件白名单 glob，逗号分隔（如 src/**,test/**）">
+                    <input id="devWoCommands" class="dev-input" data-i18n-ph="dev.woCommandsPh" placeholder="命令白名单模板，逗号分隔（如 npm test）">
+                    <button type="button" class="btn" id="devAiKill" data-i18n="dev.killSwitch">AI 操作熔断</button>
                     <button type="button" class="btn" id="devWoPropose" data-i18n="dev.woPropose">提议工作单</button>
                     <span id="devWoMsg" class="muted small"></span>
                   </div>
@@ -547,6 +551,7 @@
                   <div class="dev-tool-row">
                     <input id="devTokenAi" class="dev-input" data-i18n-ph="dev.woAiPh" placeholder="本人 AI 账号名">
                     <button type="button" class="btn" id="devTokenIssue" data-i18n="dev.tokenIssue">签发令牌</button>
+                    <button type="button" class="btn" id="devTokenIssueExecute" data-i18n="dev.tokenIssueExecute">单独批准签发 execute 令牌</button>
                     <span id="devTokenMsg" class="muted small"></span>
                   </div>
                   <div id="devAiTokens" class="dev-ai-box"></div>

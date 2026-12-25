@@ -191,8 +191,11 @@ async function main() {
     await assert.rejects(
       () => ops.submit(pkg('read.file', { rel: 'README.md' }, { workOrderId: wo.id })),
       (e) => e.code === 'AI_OP_BAD_STATE');
+    // P3：L2 可提议 draft，但批准须单独批准（executeApproved）。
+    const l2 = await ops.proposeWorkOrder({ ai: 'xilan', goal: 'x', level: 'L2' }, { kind: 'ai' });
+    assert.strictEqual(l2.status, 'draft');
     await assert.rejects(
-      () => ops.proposeWorkOrder({ ai: 'xilan', goal: 'x', level: 'L2' }, { kind: 'ai' }),
+      () => ops.transitionWorkOrder(l2.id, 'approve', 'coldhao'),
       (e) => e.code === 'AI_OP_HARD_GATE');
     const active = await ops.transitionWorkOrder(wo.id, 'approve', 'coldhao');
     assert.strictEqual(active.status, 'active');

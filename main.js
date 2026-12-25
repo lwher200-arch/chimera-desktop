@@ -1399,11 +1399,16 @@ function registerIpc() {
   ipcMain.handle('dev:ai-workorders', () => aiOps.listWorkOrders());
   ipcMain.handle('dev:ai-workorder-propose', withProject((_e, input = {}) =>
     aiOps.proposeWorkOrder(input, { kind: 'human' })));
-  ipcMain.handle('dev:ai-workorder-transition', withProject((_e, { id, action } = {}) =>
-    aiOps.transitionWorkOrder(id, action, currentSession().username)));
+  ipcMain.handle('dev:ai-workorder-transition', withProject((_e, { id, action, opts } = {}) =>
+    aiOps.transitionWorkOrder(id, action, currentSession().username, opts || {})));
+  ipcMain.handle('dev:ai-workorder-rollback', withProject((_e, { id } = {}) =>
+    aiOps.rollbackWorkOrder(id, currentSession().username)));
+  ipcMain.handle('dev:ai-kill-switch', () => aiOps.getKillSwitch());
+  ipcMain.handle('dev:ai-kill-switch-set', withProject((_e, { stopped } = {}) =>
+    aiOps.setKillSwitch(!!stopped, currentSession().username)));
   ipcMain.handle('dev:ai-tokens', () => aiOps.listTokens());
-  ipcMain.handle('dev:ai-token-issue', withProject((_e, { ai, scopes } = {}) =>
-    aiOps.issueToken(ai, { scopes }, currentSession().username)));
+  ipcMain.handle('dev:ai-token-issue', withProject((_e, { ai, scopes, executeApproved } = {}) =>
+    aiOps.issueToken(ai, { scopes, executeApproved: !!executeApproved }, currentSession().username)));
   ipcMain.handle('dev:ai-token-revoke', withProject((_e, { fingerprint } = {}) =>
     aiOps.revokeToken(fingerprint, currentSession().username)));
   // 个人数据链视图（P0）：列表筛选/整链校验/回放/锚定导出，全只读。
