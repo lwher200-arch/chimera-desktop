@@ -21,15 +21,15 @@ function extractFn(name) {
   return next > 0 ? rest.slice(0, next) : rest;
 }
 
-// 论坛命名
-ok(tr._uiStrings.zh['nav.posts'] === '论坛' && tr._uiStrings.en['nav.posts'] === 'Forum', 'rail 帖子改名论坛/Forum');
-ok(tr._uiStrings.zh['home.cardPosts'] === '论坛', '首页卡片改名论坛');
-ok(html.includes('data-i18n="nav.posts">论坛<'), 'index 静态文案论坛');
+// 论坛命名（2026-12-25 五专区：论坛归公共专区分类，不再占 rail）
+ok(tr._uiStrings.zh['zone.cat.forum'] === '论坛' && tr._uiStrings.en['zone.cat.forum'] === 'Forum', '论坛归公共专区分类');
+ok(!html.includes('data-view="posts"'), 'rail 无论坛旧入口（收敛进公共专区）');
+ok(html.includes('id="pane-posts"'), '论坛子视图保留跳转兼容');
 
 // 社区：公共功能/公共资产，无帖子无名单
 const comm = extractFn('renderCommunity');
 ok(comm.includes('community.publicFunctions') && comm.includes('community.publicAssets'), '社区分公共功能/公共资产');
-ok(comm.includes('community.ann') && comm.includes('community.entries'), '公共功能含公告与模块入口');
+ok(comm.includes('community.ann') && comm.includes('zoneCat.public'), '公共专区按左分类渲染、含公告分类');
 ok(comm.includes('homeHealth') && comm.includes('homeLeaders') && comm.includes('state.boards'),
   '公共资产用真实数据 health/积分榜/板块');
 ok(!comm.includes('postCardHtml') && !comm.includes('teamPosts') && !comm.includes('newPostBody'),
@@ -38,9 +38,9 @@ ok(!comm.includes('member-list') && !comm.includes('data-gid') && !comm.includes
   '社区无成员/群组/好友名单');
 ok(renderer.includes('state.communityHome') && renderer.includes('loadCommunityHome'),
   '社区总览数据与选中团队分离');
-const side = extractFn('renderCommunitySide');
-ok(side.includes("data-comm-cat") && !side.includes('members') && !side.includes('groups'),
-  '社区侧栏只有两类分类导航');
+const side = extractFn('renderZoneSide');
+ok(side.includes("data-zone-cat") && !side.includes('members') && !side.includes('groups'),
+  '专区侧栏只有分类导航、无名单');
 
 // 团队：讨论/公告/成员/账本全落点
 const team = extractFn('renderTeam');

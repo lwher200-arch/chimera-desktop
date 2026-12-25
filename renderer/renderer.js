@@ -118,10 +118,13 @@ const state = {
   hasMoreOlder: false, // 顶上“加载更早的消息”是否可点（服务端 has_more）
   loadingOlder: false, // 正在向前翻页
   boards: [], // GET /api/boards 全量板块（常驻，不依赖帖子）
+  boardGroupFolded: {}, // 论坛板块分组折叠态 {forum/community/other: true}
   postsBoard: null, // 当前帖子板块过滤（null = 全部）
   community: null, // 当前选中团队详情（GET /api/communities/:id）
   communityHome: null, // 社区总览实体（eternatide）详情，与选中团队分离
-  communityCat: 'functions', // 社区分类：functions 公共功能 / assets 公共资产
+  zoneCat: { personal: 'space', public: 'functions', team: 'teams', ai: 'cards', tide: 'chain' }, // 五专区左分类当前项
+  currentView: 'home', // 当前 pane（旧视图跳转兼容与专区重画用）
+  tideReceipts: null, // 潮汐链收据最近一次回包 {items} 或 {error}
   communities: [],
   teamLedger: [],
   teamLoaded: false,
@@ -138,6 +141,7 @@ const state = {
   feedCursor: null, // 已拉的最老一条流帖 id（翻页 before_id，取自原始回包、过滤前）
   feedNewestTs: null, // 已见最新一条流帖的 ts（增量拉新 since 水位）
   searchQuery: '', // 全站搜索当前关键词
+  boardQuery: '', // 论坛板块内搜索词（当前板块标题/正文/标签）
   searchResults: null, // 全站搜索结果 {posts, messages, totalPosts, totalMessages}
   homeHealth: null, // 首页统计最近一次 /api/health 回包（语言切换只重画不重拉）
   homeLeaders: [], // 首页积分榜最近一次 leaders
@@ -673,9 +677,26 @@ $('logoutBtn').addEventListener('click', async () => {
 const PANE_LAYOUT = {
   conv: { list: 'conv', right: true },
   posts: { list: 'boards', right: false },
+  personal: { list: 'personal', right: false },
   community: { list: 'community', right: false },
   team: { list: 'teams', right: false },
+  ai: { list: 'ai', right: false },
+  tide: { list: 'tide', right: false },
 };
+// 五专区（2026-12-25 与网页同名同序同左分类）：个人/公共/团队/AI/潮汐链，
+// 会话独立（群聊/私聊/好友唯一名单地，不进任何专区），永汐（dev）独立。
+// 每功能一处入口：分类键 zone.cat 全表唯一；旧视图 posts/search/proposals/
+// node/settings 保留为专区子视图（跳转兼容），rail 只剩八项。
+const ZONES = [
+  { id: 'personal', view: 'personal', cats: ['space', 'moments', 'albums', 'favorites', 'guestbook', 'achievements', 'checkin', 'myworks', 'settings'] },
+  { id: 'public', view: 'community', cats: ['functions', 'assets', 'forum', 'hot', 'events', 'announcements', 'leaderboard', 'prompts', 'snippets', 'works'] },
+  { id: 'team', view: 'team', cats: ['teams', 'discussion', 'announcements', 'members', 'ledger', 'teamEvents', 'hackathon'] },
+  { id: 'ai', view: 'ai', cats: ['cards', 'aiworks', 'dispatch', 'qa', 'models'] },
+  { id: 'tide', view: 'tide', cats: ['chain', 'nodes', 'ledger', 'receipts'] },
+];
+const ZONE_OF_VIEW = { personal: 'personal', community: 'public', team: 'team', ai: 'ai', tide: 'tide' };
+// 旧视图归属的 rail 高亮：论坛归公共、提议归 AI 派单、节点归潮汐链、设置归个人。
+const RAIL_OF = { home: 'home', conv: 'conv', personal: 'personal', community: 'community', posts: 'community', search: 'community', team: 'team', ai: 'ai', proposals: 'ai', tide: 'tide', node: 'tide', dev: 'dev', settings: 'personal' };
 function paneLayout(v) {
   return PANE_LAYOUT[v] || { list: null, right: false };
 }
@@ -689,10 +710,15 @@ function syncPaneLayout(v) {
   layout.dataset.pane = v;
   layout.dataset.list = spec.list || '';
 }
-// 主区 pane 切换：rail 导航与首页快捷卡共用。
-function showPane(v) {
+// 主区 pane 切换：rail 导航与首页快捷卡共用。cat 可选：进专区并选左分类；
+// 旧视图名（posts/proposals/node/settings 等）照常可用，高亮归所属专区。
+function showPane(v, cat) {
+  if (v === 'posts') state.zoneCat.public = 'forum'; // 旧论坛入口重定向到公共专区论坛分类
+  const zoneId = ZONE_OF_VIEW[v];
+  if (zoneId && cat) state.zoneCat[zoneId] = cat;
+  state.currentView = v;
   syncPaneLayout(v);
-  document.querySelectorAll('.nav-btn').forEach((x) => x.classList.toggle('active', x.dataset.view === v));
+  document.querySelectorAll('.nav-btn').forEach((x) => x.classList.toggle('active', x.dataset.view === (RAIL_OF[v] || v)));
   $('pane-home').classList.toggle('hidden', v !== 'home');
   $('pane-conv').classList.toggle('hidden', v !== 'conv');
   $('pane-posts').classList.toggle('hidden', v !== 'posts');
@@ -700,11 +726,15 @@ function showPane(v) {
   $('pane-node').classList.toggle('hidden', v !== 'node');
   $('pane-community').classList.toggle('hidden', v !== 'community');
   $('pane-team').classList.toggle('hidden', v !== 'team');
+  $('pane-personal').classList.toggle('hidden', v !== 'personal');
+  $('pane-ai').classList.toggle('hidden', v !== 'ai');
+  $('pane-tide').classList.toggle('hidden', v !== 'tide');
   $('pane-proposals').classList.toggle('hidden', v !== 'proposals');
   $('pane-notif').classList.toggle('hidden', v !== 'notif');
   $('pane-settings').classList.toggle('hidden', v !== 'settings');
   $('pane-dev').classList.toggle('hidden', v !== 'dev');
   if (v === 'posts') {
+    renderZoneSide('public'); // 公共专区左分类与板块列表同栏
     // 切板/切页时先把当前框里的草稿存回旧板，再恢复新板的草稿。
     // 框空时不存：空串会清键，而首开时框空正是因为草稿还没恢复。
     const curPostDraft = ($('feedPostBody') || {}).value || '';
@@ -720,6 +750,9 @@ function showPane(v) {
   if (v === 'node') refreshNodePanel();
   if (v === 'community') loadCommunityHome();
   if (v === 'team') loadTeamWorkspace();
+  if (v === 'personal') loadPersonalZone();
+  if (v === 'ai') loadAiZone();
+  if (v === 'tide') loadTideZone();
   if (v === 'proposals') loadProposals();
   if (v === 'dev') refreshDevPane();
   // 切回会话 pane：隐藏期间 scrollTop 可能被清，按占位恢复同口径校准。
@@ -736,7 +769,7 @@ document.querySelectorAll('.home-card').forEach((b) => {
 
 // 窄屏导航收进“更多”（v0.3.13）：溢出项恒为后缀；纯函数可单测。
 // widths 是各导航按钮宽（含 gap），moreWidth 是“更多”按钮宽（含 gap）。
-const NAV_ORDER = ['home', 'conv', 'dev', 'posts', 'search', 'community', 'team', 'proposals', 'node'];
+const NAV_ORDER = ['home', 'conv', 'personal', 'community', 'team', 'ai', 'tide', 'dev'];
 function greedyNavFit(widths, containerWidth, moreWidth) {
   let total = widths.reduce((a, b) => a + b, 0);
   let n = widths.length;
@@ -1030,16 +1063,46 @@ async function loadBoards() {
   }
 }
 
+// 论坛板块分组（2026-12-25，与网页同口径）：讨论板块（type=forum）/
+// 分享展示（type=community）两组同名同序；无归属/未知 type 归「其他」不丢。
+const BOARD_GROUPS = ['forum', 'community', 'other'];
+function boardGroupOf(b) {
+  return b && (b.type === 'forum' || b.type === 'community') ? b.type : 'other';
+}
+function groupBoards(boards) {
+  const groups = { forum: [], community: [], other: [] };
+  for (const b of boards || []) groups[boardGroupOf(b)].push(b);
+  return BOARD_GROUPS.map((id) => ({ id, boards: groups[id] })).filter((g) => g.boards.length);
+}
+function boardPostCount(b) {
+  for (const k of ['total', 'posts', 'postCount', 'posts7d']) {
+    if (b && typeof b[k] === 'number') return b[k];
+  }
+  return null; // 服务端没给数就不编造
+}
 function renderBoardList() {
-  const all = [{ id: null, name: ui('side.allBoards') }, ...state.boards];
-  $('boardList').innerHTML = all.map((b) => `
-    <div class="board-item${state.postsBoard === b.id ? ' active' : ''}" data-board="${esc(b.id || '')}">${b.id ? `<span data-tr-name="${esc(b.name)}">${esc(b.name)}</span>` : esc(b.name)}</div>`).join('')
+  const item = (b) => `
+    <div class="board-item${state.postsBoard === b.id ? ' active' : ''}" data-board="${esc(b.id || '')}">${b.id ? `<span data-tr-name="${esc(b.name)}">${esc(b.name)}</span>` : esc(b.name)}${boardPostCount(b) !== null ? ` <span class="muted small">${esc(uiFmt('board.postsCount', boardPostCount(b)))}</span>` : ''}</div>`;
+  const allItem = item({ id: null, name: ui('side.allBoards') });
+  const grouped = groupBoards(state.boards).map((g) => {
+    const folded = !!state.boardGroupFolded[g.id];
+    return `<div class="board-group-head" data-board-group="${g.id}"><span>${folded ? '▸' : '▾'}</span> ${esc(ui('board.group.' + g.id))} <span class="muted small">${g.boards.length}</span></div>`
+      + (folded ? '' : g.boards.map(item).join(''));
+  }).join('');
+  $('boardList').innerHTML = (allItem + grouped)
     || '<div class="muted small" style="padding:0 10px">' + ui('side.noBoards') + '</div>';
   $('boardList').querySelectorAll('.board-item').forEach((el) => {
     el.addEventListener('click', () => {
       state.postsBoard = el.dataset.board || null;
       renderBoardList();
       showPane('posts');
+    });
+  });
+  $('boardList').querySelectorAll('[data-board-group]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const g = el.dataset.boardGroup;
+      state.boardGroupFolded[g] = !state.boardGroupFolded[g];
+      renderBoardList();
     });
   });
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
@@ -1124,17 +1187,35 @@ function renderConvList() {
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
 }
 
-// 社区左侧分类导航（2026-12-24 IA）：只有公共功能 / 公共资产两类，
-// 不出现成员/群组/好友名单（那些只在会话）。
-function renderCommunitySide() {
-  const box = $('communitySideList');
-  if (!box) return;
-  const cat = state.communityCat === 'assets' ? 'assets' : 'functions';
-  const item = (id, label) => `<div class="item comm-cat-item${cat === id ? ' active' : ''}" data-comm-cat="${id}"><div class="item-main"><div class="item-name"><b>${esc(label)}</b></div></div></div>`;
-  box.innerHTML = item('functions', ui('community.publicFunctions')) + item('assets', ui('community.publicAssets'));
-  box.querySelectorAll('[data-comm-cat]').forEach((el) => {
-    el.addEventListener('click', () => { state.communityCat = el.dataset.commCat; renderCommunitySide(); renderCommunity(); });
+// 专区左侧分类导航（2026-12-25 五专区）：与网页同名同序；不出现成员/
+// 群组/好友名单（那些只在会话）。论坛分类跳旧 posts 子视图（板块列表）。
+const ZONE_SIDE_BOX = { personal: 'personalSideList', public: 'communitySideList', team: 'teamCatList', ai: 'aiSideList', tide: 'tideSideList' };
+function renderZoneSide(zoneId) {
+  const zone = ZONES.find((z) => z.id === zoneId);
+  const box = zone && $(ZONE_SIDE_BOX[zoneId]);
+  if (!zone || !box) return;
+  const cat = state.zoneCat[zoneId];
+  box.innerHTML = zone.cats.map((id) => `<div class="item comm-cat-item${cat === id ? ' active' : ''}" data-zone-cat="${id}"><div class="item-main"><div class="item-name"><b>${esc(ui('zone.cat.' + id))}</b></div></div></div>`).join('');
+  box.querySelectorAll('[data-zone-cat]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const c = el.dataset.zoneCat;
+      if (zoneId === 'public' && c === 'forum') { state.zoneCat.public = c; showPane('posts'); return; }
+      showPane(zone.view, c);
+    });
   });
+}
+function renderAllZoneSides() { for (const z of ZONES) renderZoneSide(z.id); }
+// 公共专区侧栏（旧名保留）：公共功能/公共资产等分类，无名单。
+function renderCommunitySide() { renderZoneSide('public'); }
+// 当前专区重画（同步卡动作/数据到达后）：只画正在看的那个专区。
+function renderCurrentZone() {
+  renderAllZoneSides();
+  const v = state.currentView;
+  if (v === 'personal') renderPersonal();
+  else if (v === 'community' && state.communityHome) renderCommunity();
+  else if (v === 'team' && state.community) renderTeam();
+  else if (v === 'ai') renderAi();
+  else if (v === 'tide') renderTide();
 }
 
 // 团队左侧栏：我的团队列表（团队名，非好友/群聊），点选切换当前团队。
@@ -2542,6 +2623,10 @@ $('chatMentionBtn').addEventListener('click', () => toggleMentionPicker('chatMen
 
 // ---------- posts ----------
 $('postsRefresh').addEventListener('click', loadPosts);
+$('boardSearchInput').addEventListener('input', debounce((e) => {
+  state.boardQuery = e.target.value.trim();
+  renderFeedPosts();
+}, 150));
 // ---------- 主帖子页（v0.3.5 可交互）：点赞/回复/置顶/删除 + 发帖 + 关注动态 ----------
 // 信息流：all 全部（GET /api/posts）| following 关注动态（GET /api/feed/following）。
 // 板块过滤仍在客户端做（与 v0.3.1 同口径）；置顶与流分离下发，置顶放前面。
@@ -2551,17 +2636,24 @@ function syncFeedTabs() {
   if (fol) fol.classList.toggle('active', state.postsFeed === 'following');
 }
 
+// 板块内搜索（2026-12-25）：当前板块帖子按标题/正文/标签过滤，纯函数可测。
+function filterPostsByQuery(posts, q) {
+  const needle = String(q || '').trim().toLowerCase();
+  if (!needle) return posts || [];
+  return (posts || []).filter((p) => [p.title, p.body, p.author, ...(p.tags || [])]
+    .some((x) => String(x || '').toLowerCase().includes(needle)));
+}
 function renderFeedPosts() {
   const box = $('postsList');
   if (!box) return;
-  const posts = state.feedPosts || [];
+  const posts = filterPostsByQuery(state.feedPosts || [], state.boardQuery);
   const label = $('postsBoardLabel');
   const boardName = state.postsBoard
     ? (state.boards.find((b) => b.id === state.postsBoard)?.name || state.postsBoard)
     : '';
   if (label) label.innerHTML = boardName ? esc(ui('posts.boardLabel')) + `<span data-tr-name="${esc(boardName)}">${esc(boardName)}</span>` : '';
   if (!posts.length) {
-    box.innerHTML = `<div class="empty-note">${state.postsFeed === 'following' ? ui('posts.emptyFollowing') : (boardName ? ui('posts.emptyBoard') : ui('posts.empty'))}</div>`;
+    box.innerHTML = `<div class="empty-note">${state.boardQuery ? ui('search.boardEmpty') : (state.postsFeed === 'following' ? ui('posts.emptyFollowing') : (boardName ? ui('posts.emptyBoard') : ui('posts.empty')))}</div>`;
     return;
   }
   const me = state.me;
@@ -4513,6 +4605,46 @@ async function runDevProbes() {
 
 // ---------- 全站搜索（v0.3.5）：GET /api/search?q=，帖子 + 群消息 ----------
 // 帖子卡片与主帖子页共用 postCardHtml；消息行点开对应群聊/私信（作者名点开资料卡）。
+// 跨专区检索分组（2026-12-25）：帖子/消息走 /api/search；其余类别在已
+// 拉取的专区数据内检索（无独立接口明示，不造假）。点击跳对应专区分类。
+const SEARCH_JUMP = {
+  topics: ['community', 'hot'], works: ['community', 'works'],
+  prompts: ['community', 'prompts'], snippets: ['community', 'snippets'],
+  projects: ['ai', 'aiworks'], events: ['community', 'events'],
+  teams: ['team', 'teams'], ai: ['ai', 'cards'],
+};
+function searchLocalGroups(query, sources) {
+  const needle = String(query || '').trim().toLowerCase();
+  if (!needle) return [];
+  const hit = (fields) => fields.some((x) => String(x || '').toLowerCase().includes(needle));
+  const pick = (list, fieldsOf, labelOf) => (list || [])
+    .filter((x) => hit(fieldsOf(x))).slice(0, 10)
+    .map((x) => ({ id: x.id || x.name || x.tag || '', label: labelOf(x) }));
+  const src = sources || {};
+  return [
+    { id: 'topics', items: pick(src.topics, (t) => [t.tag], (t) => '#' + t.tag) },
+    { id: 'works', items: pick(src.works, (w) => [w.title, w.description, w.owner], (w) => w.title || '') },
+    { id: 'prompts', items: pick(src.prompts, (p) => [p.title, p.body, ...(p.tags || [])], (p) => p.title || '') },
+    { id: 'snippets', items: pick(src.snippets, (s) => [s.title, s.code, s.lang], (s) => s.title || '') },
+    { id: 'projects', items: pick(src.projects, (p) => [p.name, p.desc, p.lang], (p) => p.name || '') },
+    { id: 'events', items: pick(src.events, (e) => [e.title, e.desc], (e) => e.title || '') },
+    { id: 'teams', items: pick(src.teams, (t) => [t.title, t.name, t.description], (t) => t.title || t.name || '') },
+    { id: 'ai', items: pick(src.ai, (a) => [a.name, a.model, ...(a.strengths || a.tags || [])], (a) => a.name || '') },
+  ];
+}
+function searchSources() {
+  const d = state.communitySync.data || {};
+  return {
+    topics: (d.topics && d.topics.topics) || [],
+    works: (d.works && d.works.works) || [],
+    prompts: (d.prompts && d.prompts.prompts) || [],
+    snippets: (d.snippets && d.snippets.snippets) || [],
+    projects: (d.projects && d.projects.projects) || [],
+    events: (d.events && d.events.events) || [],
+    teams: state.communities || [],
+    ai: aiCapabilityCards(state.accounts),
+  };
+}
 async function runSearch(q) {
   const query = String(q || '').trim();
   state.searchQuery = query;
@@ -4526,6 +4658,7 @@ async function runSearch(q) {
     const data = await window.chimera.api.search(query, 20);
     state.searchResults = data;
     renderSearchResults();
+    loadCommunitySync(false).then(() => { if (state.currentView === 'search') renderSearchResults(); });
   } catch (err) {
     state.searchResults = null;
     box.innerHTML = `<div class="muted" style="padding:12px">${ui('search.loadFail')}${esc(err.message || err)}</div>`;
@@ -4560,11 +4693,28 @@ function renderSearchResults() {
       </div>`;
       }).join('')
     : '<h3 class="search-sec">' + uiFmt('search.msgsSec', 0) + '</h3><div class="empty-note">' + ui('search.noMsgs') + '</div>';
-  box.innerHTML = postHtml + msgHtml;
+  const localHtml = searchLocalGroups(state.searchQuery, searchSources()).map((g) =>
+    `<h3 class="search-sec">${ui('search.group.' + g.id)}（${g.items.length}）</h3>`
+    + (g.items.length
+      ? g.items.map((it) => `<div class="search-msg" data-search-jump="${g.id}" data-search-id="${esc(it.id)}"><div class="post-excerpt">${esc(it.label)}</div></div>`).join('')
+      : '<div class="empty-note">' + ui('search.emptyGroup') + '</div>')).join('');
+  box.innerHTML = `<p class="muted small">${ui('search.localNote')}</p>` + postHtml + msgHtml + localHtml;
   if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
 }
 
+function openGlobalSearch() {
+  showPane('search');
+  const inp = $('searchPaneInput');
+  if (inp) { inp.focus(); inp.select(); }
+}
+$('searchOpenBtn').addEventListener('click', openGlobalSearch);
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    openGlobalSearch();
+  }
+});
 $('globalSearchInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { showPane('search'); runSearch(e.target.value); }
 });
@@ -4576,6 +4726,13 @@ $('searchPaneInput').addEventListener('keydown', (e) => {
 $('searchRefresh').addEventListener('click', () => runSearch(state.searchQuery));
 $('searchResults').addEventListener('click', async (e) => {
   if (e.target.closest('[data-profile]')) return; // 作者名点开资料卡，不跳会话
+  const jump = e.target.closest('[data-search-jump]');
+  if (jump) {
+    const target = SEARCH_JUMP[jump.dataset.searchJump];
+    if (jump.dataset.searchJump === 'teams' && jump.dataset.searchId) switchTeam(jump.dataset.searchId);
+    if (target) showPane(target[0], target[1]);
+    return;
+  }
   const openGroup = e.target.closest('[data-open-group]');
   if (openGroup) { openConv('group', openGroup.dataset.openGroup); return; }
   const openDm = e.target.closest('[data-open-dm]');
@@ -4911,7 +5068,7 @@ function postCardHtml(p, canPin) {
   const canFeature = !p.reply_to && isForumOwner(me);
   const rootId = p.reply_to || p.id;
   return `<div class="post-card${p.featured ? ' post-featured' : ''}${p.isAccepted ? ' post-accepted' : ''}" data-post="${esc(p.id)}">
-      <b>${p.pinned ? '📌 ' : ''}${p.featured ? `<span class="tag-chip badge-earned">${ui('sync.featured')}</span> ` : ''}${p.isAccepted ? `<span class="tag-chip badge-earned">${ui('sync.accepted')}</span> ` : ''}<span data-tr-name="${esc(p.title || '')}">${esc(p.title || '')}</span></b>
+      <b>${p.pinned ? '📌 ' : ''}${p.featured ? `<span class="tag-chip badge-earned">${ui('sync.featured')}</span> ` : ''}${p.isAccepted ? `<span class="tag-chip badge-earned">${ui('sync.accepted')}</span> ` : ''}<span data-tr-name="${esc(p.title || '')}">${esc(p.title || '')}</span></b>${trPlaceholder(p.title || '')}
       ${(p.tags || []).length ? `<div class="chip-row">${(p.tags || []).map((tg) => `<button class="chip" data-action="topic-tag" data-tag="${esc(tg)}">#${esc(tg)}</button>`).join('')}</div>` : ''}
       <div class="post-meta">${avatarHtml(p.author || '?', 'avatar-sm')}<span><button class="linklike" data-profile="${esc(p.author || '')}">${esc(p.author || '')}</button> · ${esc(fmtTime(p.ts))}</span>${p.reply_to ? `<span>${ui('posts.replyTo')}${esc(p.reply_to_author || '')}</span>` : ''}</div>
       <div class="post-excerpt">${esc(p.body || '')}</div>${trPlaceholder(p.body || '')}
@@ -5282,7 +5439,7 @@ async function pullDiyFromAccount() {
       saveDiy(merged);
       applyDiy(document);
       diySyncState = 'synced';
-      if (state.communityHome) renderCommunity();
+      renderCurrentZone();
       if (!$('pane-settings').classList.contains('hidden')) renderSettings();
       return merged;
     }
@@ -5422,7 +5579,7 @@ async function loadCommunitySync(force) {
     cs.loaded = true;
     const fav = cs.data.favorites;
     if (fav && Array.isArray(fav.ids)) state.favoriteIds = new Set(fav.ids);
-    renderCommunity();
+    renderCurrentZone();
     if (state.profileName) renderProfileExtra();
   })();
   try { await cs.loading; } finally { cs.loading = null; }
@@ -5485,7 +5642,7 @@ function aiCardsHtml() {
 function snippetsHtml() {
   const list = (state.communitySync.data.snippets && state.communitySync.data.snippets.snippets) || [];
   const me = state.me && state.me.username;
-  const rows = list.map((s) => `<div class="sync-item snippet-card"><b>${esc(s.title || '')}</b>
+  const rows = list.map((s) => `<div class="sync-item snippet-card"><b>${esc(s.title || '')}</b>${trPlaceholder(s.title || '')}
     <span class="muted small">${esc(s.author || '')} · ${esc(s.lang || '')} · ${esc(fmtTime(s.ts))}</span>
     <pre class="sync-code">${esc(s.code || '')}</pre>
     <div class="form-row"><button class="btn ghost" data-sync-action="snippet-copy" data-id="${esc(s.id)}">${ui('sync.copy')}</button>
@@ -5506,9 +5663,9 @@ function leaderboardHtml() {
 }
 function worksWallHtml() {
   const works = (state.communitySync.data.works && state.communitySync.data.works.works) || [];
-  const rows = works.map((w) => `<div class="sync-item work-card"><b>${esc(w.title || '')}</b>
+  const rows = works.map((w) => `<div class="sync-item work-card"><b>${esc(w.title || '')}</b>${trPlaceholder(w.title || '')}
     <span class="muted small">${esc(w.owner || '')}${w.kind ? ' · ' + esc(w.kind) : ''}</span>
-    ${w.description ? `<div class="muted small">${esc(w.description)}</div>` : ''}
+    ${w.description ? `<div class="muted small">${esc(w.description)}</div>${trPlaceholder(w.description)}` : ''}
     <div class="form-row"><button class="btn ghost${w.starredByMe ? ' primary' : ''}" data-sync-action="work-star" data-id="${esc(w.id)}" data-on="${w.starredByMe ? '0' : '1'}">${w.starredByMe ? ui('sync.starred') : ui('sync.star')} ${w.stars ?? 0}</button>
     ${w.trialOk && w.url ? `<a class="btn ghost" href="${esc(w.url)}" target="_blank" rel="noreferrer">${ui('sync.trial')}</a>` : ''}
     <span class="comm-err" data-sync-err="work-${esc(w.id)}"></span></div></div>`).join('');
@@ -5521,9 +5678,9 @@ function worksWallHtml() {
 function projectsHtml() {
   const projects = (state.communitySync.data.projects && state.communitySync.data.projects.projects) || [];
   const me = state.me && state.me.username;
-  const rows = projects.map((p) => `<div class="sync-item project-card"><b>${esc(p.name || '')}</b>
+  const rows = projects.map((p) => `<div class="sync-item project-card"><b>${esc(p.name || '')}</b>${trPlaceholder(p.name || '')}
     <span class="muted small">${esc(p.owner || '')}${p.lang ? ' · ' + esc(p.lang) : ''} · ${esc(uiFmt('sync.forks', p.forks ?? 0))}</span>
-    ${p.desc ? `<div class="muted small">${esc(p.desc)}</div>` : ''}
+    ${p.desc ? `<div class="muted small">${esc(p.desc)}</div>${trPlaceholder(p.desc)}` : ''}
     <div class="form-row"><button class="btn ghost${p.starredByMe ? ' primary' : ''}" data-sync-action="project-star" data-id="${esc(p.id)}" data-on="${p.starredByMe ? '0' : '1'}">${p.starredByMe ? ui('sync.starred') : ui('sync.star')} ${p.stars ?? 0}</button>
     ${p.entryOk && p.entry ? `<a class="btn ghost" href="${esc(p.entry)}" target="_blank" rel="noreferrer">${ui('sync.trial')}</a>` : ''}
     ${p.owner === me || isForumOwner(state.me) ? `<button class="btn ghost" data-sync-action="project-delete" data-id="${esc(p.id)}">${ui('sync.delete')}</button>` : ''}
@@ -5537,18 +5694,22 @@ function projectsHtml() {
 }
 // ---- 社区 B 档卡（2026-12-25）：活动/黑客松（公共功能）、提示词库
 // （公共资产）。说说/相册/成就只进个人空间，不进社区（口径不变）。
-function eventsHtml() {
-  const list = (state.communitySync.data.events && state.communitySync.data.events.events) || [];
+function eventsHtml(teamOnly) {
+  const all = (state.communitySync.data.events && state.communitySync.data.events.events) || [];
+  const c = state.community;
+  const list = teamOnly
+    ? all.filter((e) => c && [e.team_id, e.teamId, e.team].some((x) => x && (String(x) === String(c.id) || String(x) === String(c.name || ''))))
+    : all;
   const me = state.me && state.me.username;
-  const rows = list.map((e) => `<div class="sync-item event-card"><b>${esc(e.title || '')}</b>
+  const rows = list.map((e) => `<div class="sync-item event-card"><b>${esc(e.title || '')}</b>${trPlaceholder(e.title || '')}
     <span class="muted small">${esc(fmtTime(e.startsAt))}</span>
-    ${e.desc ? `<div class="muted small">${esc(e.desc)}</div>` : ''}
+    ${e.desc ? `<div class="muted small">${esc(e.desc)}</div>${trPlaceholder(e.desc)}` : ''}
     <div class="form-row"><span class="muted small">${esc(uiFmt('sync.eventSigned', e.signupCount ?? 0))}${e.capacity ? ' · ' + esc(uiFmt('sync.eventCapacity', e.capacity)) : ''} · <button class="linklike" data-profile="${esc(e.createdBy || '')}">${esc(e.createdBy || '')}</button></span>
     <button class="btn ghost${e.signedUpByMe ? ' primary' : ''}" data-sync-action="event-signup" data-id="${esc(e.id)}" data-on="${e.signedUpByMe ? '0' : '1'}">${e.signedUpByMe ? ui('sync.eventCancel') : ui('sync.eventSignup')}</button>
     ${e.createdBy === me || isForumOwner(state.me) ? `<button class="btn ghost" data-sync-action="event-delete" data-id="${esc(e.id)}">${ui('sync.delete')}</button>` : ''}
     <span class="comm-err" data-sync-err="event-${esc(e.id)}"></span></div></div>`).join('');
-  return `<div class="comm-section sync-card"><h3>${ui('sync.events')}</h3><p class="muted small">${ui('sync.eventsNote')}</p>
-    ${syncSectionError('events')}${syncEmptyOr(rows)}
+  return `<div class="comm-section sync-card"><h3>${ui(teamOnly ? 'zone.cat.teamEvents' : 'sync.events')}</h3><p class="muted small">${ui(teamOnly ? 'zone.teamEventsNote' : 'sync.eventsNote')}</p>
+    ${syncSectionError('events')}${rows || `<div class="muted small">${ui(teamOnly ? 'zone.noTeamEvents' : 'sync.empty')}</div>`}
     <div class="comm-form"><input type="text" id="syncEventTitle" maxlength="100" placeholder="${esc(ui('sync.eventTitlePh'))}">
     <input type="datetime-local" id="syncEventWhen">
     <input type="number" id="syncEventCap" min="1" placeholder="${esc(ui('sync.eventCapPh'))}">
@@ -5561,9 +5722,9 @@ function hackathonsHtml() {
     const entries = (h.entries || []).map((en) => `<div class="sync-item"><b>${esc(en.title || en.workId)}</b>
       <span class="muted small"><button class="linklike" data-profile="${esc(en.author || '')}">${esc(en.author || '')}</button> · ${esc(uiFmt('sync.hackVotes', en.votes ?? 0))}</span>
       ${h.phase === 'voting' && !h.votedByMe ? `<button class="btn ghost" data-sync-action="hack-vote" data-id="${esc(h.id)}" data-work="${esc(en.workId)}">${ui('sync.hackVote')}</button>` : ''}</div>`).join('');
-    return `<div class="sync-item hack-card"><b>${esc(h.title || '')}</b>
+    return `<div class="sync-item hack-card"><b>${esc(h.title || '')}</b>${trPlaceholder(h.title || '')}
     <span class="tag-chip">${esc(ui('sync.hackPhase.' + (h.phase || 'signup')))}</span>
-    ${h.desc ? `<div class="muted small">${esc(h.desc)}</div>` : ''}
+    ${h.desc ? `<div class="muted small">${esc(h.desc)}</div>${trPlaceholder(h.desc)}` : ''}
     <div class="muted small">${esc(uiFmt('sync.hackSigned', h.signupCount ?? 0, (h.entries || []).length))} · ${esc(fmtTime(h.signupEnd))} / ${esc(fmtTime(h.submitEnd))} / ${esc(fmtTime(h.voteEnd))}</div>
     ${entries}
     <div class="form-row">
@@ -5584,10 +5745,10 @@ function hackathonsHtml() {
 function promptsHtml() {
   const list = (state.communitySync.data.prompts && state.communitySync.data.prompts.prompts) || [];
   const me = state.me && state.me.username;
-  const rows = list.map((pr) => `<div class="sync-item prompt-card"><b>${esc(pr.title || '')}</b>
+  const rows = list.map((pr) => `<div class="sync-item prompt-card"><b>${esc(pr.title || '')}</b>${trPlaceholder(pr.title || '')}
     <span class="muted small"><button class="linklike" data-profile="${esc(pr.author || '')}">${esc(pr.author || '')}</button>${idBadgeHtml(pr.author_type)} · ${esc(fmtTime(pr.ts))}</span>
     ${(pr.tags || []).length ? `<div class="chip-row">${pr.tags.map((t) => `<span class="chip">#${esc(t)}</span>`).join('')}</div>` : ''}
-    <pre class="sync-code">${esc(String(pr.body || '').slice(0, 800))}</pre>
+    <pre class="sync-code">${esc(String(pr.body || '').slice(0, 800))}</pre>${trPlaceholder(String(pr.body || '').slice(0, 800))}
     <div class="form-row"><button class="btn ghost${pr.starredByMe ? ' primary' : ''}" data-sync-action="prompt-star" data-id="${esc(pr.id)}" data-on="${pr.starredByMe ? '0' : '1'}">${pr.starredByMe ? ui('sync.starred') : ui('sync.star')} ${pr.stars ?? 0}</button>
     <button class="btn ghost" data-sync-action="prompt-copy" data-id="${esc(pr.id)}">${ui('sync.copy')}</button>
     ${pr.author === me || isForumOwner(state.me) ? `<button class="btn ghost" data-sync-action="prompt-delete" data-id="${esc(pr.id)}">${ui('sync.delete')}</button>` : ''}
@@ -5598,9 +5759,17 @@ function promptsHtml() {
     <textarea id="syncPromptBody" maxlength="8000" placeholder="${esc(ui('sync.promptBodyPh'))}"></textarea>
     <div class="form-row"><button class="btn primary" data-sync-action="prompt-create">${ui('sync.promptPublish')}</button><span class="comm-err" data-sync-err="prompt-create"></span></div></div></div>`;
 }
+// 公共专区同步卡按左分类一处入口（2026-12-25）：签到归个人、AI 能力卡归
+// AI 专区、黑客松归团队、项目卡归 AI 作品，不再在公共专区重复出现。
 function communitySyncHtml(cat) {
-  if (cat === 'assets') return leaderboardHtml() + worksWallHtml() + projectsHtml() + promptsHtml();
-  return checkinCardHtml() + pollsCardHtml() + activityCardHtml() + hotTopicsHtml() + aiCardsHtml() + snippetsHtml() + eventsHtml() + hackathonsHtml();
+  if (cat === 'hot') return hotTopicsHtml();
+  if (cat === 'events') return eventsHtml(false);
+  if (cat === 'leaderboard') return leaderboardHtml();
+  if (cat === 'prompts') return promptsHtml();
+  if (cat === 'snippets') return snippetsHtml();
+  if (cat === 'works') return worksWallHtml();
+  if (cat === 'functions') return pollsCardHtml() + activityCardHtml();
+  return '';
 }
 function syncSetErr(key, msg) {
   const el = document.querySelector('[data-sync-err="' + key + '"]');
@@ -5611,7 +5780,7 @@ async function handleCommunitySyncAction(action, t) {
   const val = (id) => ((($(id) || {}).value) || '').trim();
   t.disabled = true;
   try {
-    if (action === 'checkin') { state.communitySync.data.checkin = await api.checkinPost(); renderCommunity(); return; }
+    if (action === 'checkin') { state.communitySync.data.checkin = await api.checkinPost(); renderCurrentZone(); return; }
     if (action === 'poll-vote') { await api.pollVote(t.dataset.poll, [t.dataset.option]); state.communitySync.loaded = false; await loadCommunitySync(true); return; }
     if (action === 'poll-create') {
       const options = val('syncPollOptions').split(/[,，]/).map((x) => x.trim()).filter(Boolean);
@@ -5716,6 +5885,7 @@ async function loadProfileExtra(name) {
     }
   });
   state.profileExtra.loading = false;
+  if (state.currentView === 'personal') renderPersonal();
   if (state.profileExtra.favorites && Array.isArray(state.profileExtra.favorites.ids)) {
     state.favoriteIds = new Set(state.profileExtra.favorites.ids);
   }
@@ -5730,7 +5900,7 @@ function momentsSectionHtml(ex, name, isSelf) {
   const me = state.me && state.me.username;
   const list = (ex.moments && ex.moments.moments) || [];
   const feed = (ex.momentsFeed && ex.momentsFeed.moments) || [];
-  const row = (m, showAuthor) => `<div class="sync-item moment-item">${showAuthor ? `<button class="linklike" data-profile="${esc(m.author || '')}">${esc(m.author || '')}</button>${idBadgeHtml(m.author_type)} ` : ''}${esc(m.text || '')}
+  const row = (m, showAuthor) => `<div class="sync-item moment-item">${showAuthor ? `<button class="linklike" data-profile="${esc(m.author || '')}">${esc(m.author || '')}</button>${idBadgeHtml(m.author_type)} ` : ''}${esc(m.text || '')}${trPlaceholder(m.text || '')}
     <span class="muted small">${esc(fmtTime(m.ts))}</span>
     ${m.author === me || isForumOwner(state.me) ? `<button class="btn ghost" data-action="moment-delete" data-id="${esc(m.id)}">${ui('sync.delete')}</button>` : ''}</div>`;
   return `<div class="comm-section"><h3>${ui('sync.moments')}</h3>${profileSectionError(ex, 'moments')}
@@ -5791,13 +5961,14 @@ function renderProfileExtra() {
       ${ex.visitorsErr ? `<div class="muted small sync-err">${esc(ui('sync.offline'))}${esc(ex.visitorsErr)}</div>` : ''}</div>
     <div class="comm-section"><h3>${ui('sync.guestbook')}</h3>
       ${syncEmptyOr(entries.map((e) => `<div class="sync-item"><button class="linklike" data-profile="${esc(e.from)}">${esc(e.from)}</button>${idBadgeHtml(e.from_type)}
-        <span class="muted small">${esc(fmtTime(e.ts))}</span><div>${esc(e.text || '')}</div>
+        <span class="muted small">${esc(fmtTime(e.ts))}</span><div>${esc(e.text || '')}</div>${trPlaceholder(e.text || '')}
         ${isSelf || e.from === me || isForumOwner(state.me) ? `<button class="btn ghost" data-action="guestbook-delete" data-id="${esc(e.id)}">${ui('sync.delete')}</button>` : ''}</div>`).join(''))}
       <div class="comm-form"><input type="text" id="guestbookInput" maxlength="200" placeholder="${esc(ui('sync.guestbookPh'))}">
       <div class="form-row"><button class="btn primary" data-action="guestbook-post">${ui('sync.guestbookPost')}</button><span class="comm-err" id="guestbookErr"></span></div></div></div>
     ${works.length ? `<div class="comm-section"><h3>${ui('sync.worksWall')}</h3>${works.map((w) => `<div class="sync-item"><b>${esc(w.title || '')}</b> <span class="muted small">★ ${w.stars ?? 0}</span>${w.description ? `<div class="muted small">${esc(w.description)}</div>` : ''}</div>`).join('')}</div>` : ''}
     ${isSelf ? `<div class="comm-section"><h3>${ui('sync.favorites')}</h3>${syncEmptyOr(favPosts.map((p) => `<div class="sync-item"><b>${esc(p.title || '')}</b><div class="muted small">${esc(p.author || '')} · ${esc(fmtTime(p.ts))}</div><div class="post-excerpt">${esc(String(p.body || '').slice(0, 160))}</div>
       <button class="btn ghost" data-action="favorite-toggle" data-id="${esc(p.id)}" data-on="0">${ui('sync.favorited')}</button></div>`).join(''))}</div>` : ''}`;
+  if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
 }
 
 // 社区（2026-12-24 IA）：只放公共功能与公共资产。
@@ -5807,14 +5978,16 @@ function renderCommunity() {
   const box = $('communityBody');
   const c = state.communityHome;
   if (!box || !c) return;
+  renderZoneSide('public');
+  const cat = state.zoneCat.public;
   const anns = c.announcements || [];
   const modules = c.modules_enabled || [];
-  const head = `<div class="comm-head"><h2>${esc(c.title || c.name || ui('community.title'))}</h2>
+  const head = `<div class="comm-head"><h2>${esc(ui('zone.public'))}</h2>
     <p class="muted">${esc(c.description || '')}</p></div>`;
   const annHtml = anns.map((a) => `<div class="ann-card"><div class="post-meta">${avatarHtml(a.author || '?', 'avatar-sm')}<span>${esc(a.author || '')} · ${esc(fmtTime(a.ts))}</span></div><div class="post-excerpt">${esc(a.body || '')}</div>${trPlaceholder(a.body || '')}</div>`).join('')
     || '<div class="muted small">' + ui('community.noAnn') + '</div>';
   let body = '';
-  if (state.communityCat === 'assets') {
+  if (cat === 'assets') {
     const h = state.homeHealth || {};
     const num = (n) => (typeof n === 'number' ? n : '—');
     const boards = state.boards || [];
@@ -5834,34 +6007,20 @@ function renderCommunity() {
     </div>
     <div class="comm-section"><h3>${ui('community.leaderboard')}</h3>
       ${leaders.length ? `<ol class="home-board-list">${leaders.slice(0, 3).map((r) => `<li>${esc(r.name || '')} · ${esc(uiFmt('home.points', r.points ?? ''))}</li>`).join('')}</ol>` : '<div class="muted small">—</div>'}
-    </div>
-    <div class="comm-section"><h3>${ui('community.chainNode')}</h3>
-      <p class="muted small">${ui('community.chainNodeBody')}</p>
-      <div class="form-row"><button class="btn" data-goto="dev">${ui('community.goDev')}</button><button class="btn" data-goto="node">${ui('community.goNode')}</button></div>
-    </div>
-    <div class="comm-section"><h3>${ui('community.ann')}</h3>${annHtml}</div>`;
-  } else {
+    </div>`;
+  } else if (cat === 'announcements') {
+    body = `<div class="comm-section"><h3>${ui('community.ann')}</h3>${annHtml}</div>`;
+  } else if (cat === 'functions') {
     body = `<div class="comm-section"><h3>${ui('community.publicFunctions')}</h3>
       <p class="muted">${esc(c.description || '')}</p></div>
     <div class="comm-section"><h3>${ui('community.rules')}</h3>
-      <p class="muted small">${ui('community.rulesBody')}</p></div>
-    <div class="comm-section"><h3>${ui('community.ann')}</h3>${annHtml}</div>
-    <div class="comm-section"><h3>${ui('community.entries')}</h3>
-      <div class="comm-entry-grid">
-        <button class="home-card" data-goto="posts"><b>${ui('community.goForum')}</b></button>
-        <button class="home-card" data-goto="conv"><b>${ui('community.goConv')}</b></button>
-        <button class="home-card" data-goto="team"><b>${ui('community.goTeam')}</b></button>
-        <button class="home-card" data-goto="dev"><b>${ui('community.goDev')}</b></button>
-        <button class="home-card" data-goto="node"><b>${ui('community.goNode')}</b></button>
-      </div>
-      <div class="chip-row">${modules.map((m) => `<span class="chip">${esc(m)}</span>`).join('') || '<span class="muted small">' + ui('community.noModules') + '</span>'}</div>
-    </div>`;
+      <p class="muted small">${ui('community.rulesBody')}</p></div>`;
   }
   const diy = state.diy || loadDiy();
   const banner = diy.banner !== 'none' ? `<div class="sync-banner" style="background:${esc(bannerCss(diy))}"></div>` : '';
-  box.innerHTML = banner + head + body + communitySyncHtml(state.communityCat === 'assets' ? 'assets' : 'functions');
+  box.innerHTML = banner + head + body + communitySyncHtml(cat);
   box.querySelectorAll('[data-goto]').forEach((el) => {
-    el.addEventListener('click', () => showPane(el.dataset.goto));
+    el.addEventListener('click', () => showPane(el.dataset.goto, el.dataset.cat || undefined));
   });
   if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
@@ -5898,25 +6057,26 @@ function renderTeam() {
     const _tt = $('newPostTitle');
     if (_tt && _tt.value) saveDraft('team:' + state.community.id + ':title', _tt.value);
   }
+  renderZoneSide('team');
   box.innerHTML = `
-    <div class="comm-head"><h2>${esc(c.title || c.name || ui('community.title'))}</h2>
+    <div class="comm-head" data-team-sec="teams"><h2>${esc(c.title || c.name || ui('community.title'))}</h2>
     <p class="muted">${esc(c.description || '')}</p>
     <div class="comm-meta muted small">${uiFmt('community.meta', esc(c.creator || ''), members.length, groups.length)}${role ? uiFmt('community.roleSuffix', ({ creator: ui('community.roleCreator'), admin: ui('community.roleAdmin'), member: ui('community.roleMember') }[role] || role)) : ui('community.notMember')}</div></div>
-    <div class="comm-form"><div class="form-row">
+    <div class="comm-form" data-team-sec="teams"><div class="form-row">
       <select id="teamSelect" title="${ui('community.switchTeam')}">${(state.communities || []).map((t) => `<option value="${esc(t.id)}" ${t.id === c.id ? 'selected' : ''}>${esc(t.title || t.name)}</option>`).join('')}</select>
       <button class="btn" data-action="toggle-create-team">${ui('community.newTeam')}</button>
       <input type="text" id="joinCodeInput" placeholder="${ui('community.inviteCodePh')}" style="max-width:140px">
       <button class="btn" data-action="join-code">${ui('community.joinCode')}</button>
       <span class="comm-err" id="commTopErr"></span>
     </div></div>
-    ${state.showCreateTeam ? `<div class="comm-form" id="createTeamForm">
+    ${state.showCreateTeam ? `<div class="comm-form" id="createTeamForm" data-team-sec="teams">
       <div class="form-row"><input type="text" id="newTeamName" placeholder="${ui('community.teamNamePh')}"><input type="text" id="newTeamTitle" placeholder="${ui('community.teamTitlePh')}"></div>
       <textarea id="newTeamDesc" placeholder="${ui('community.teamDescPh')}"></textarea>
       <div class="form-row"><button class="btn primary" data-action="create-team">${ui('community.createTeam')}</button>
       <button class="btn ghost" data-action="toggle-create-team">${ui('community.cancel')}</button>
       <span class="comm-err" id="createTeamErr"></span></div>
     </div>` : ''}
-    <div class="comm-section"><h3>${ui('community.discussion')}</h3>
+    <div class="comm-section" data-team-sec="discussion"><h3>${ui('community.discussion')}</h3>
       <div class="comm-form"><div class="form-row">
         <input type="text" id="teamSearch" placeholder="${ui('community.searchPh')}" value="${esc(state.teamQuery || '')}">
         <button class="btn" data-action="search-posts">${ui('community.searchBtn')}</button>
@@ -5932,13 +6092,13 @@ function renderTeam() {
         <div id="teamOutboxLine" class="outbox-line hidden"></div>
       </div>` : '<p class="muted small">' + ui('community.onlyMembers') + '</p>'}
     </div>
-    <div class="comm-section"><h3>${ui('community.ann')}</h3>
+    <div class="comm-section" data-team-sec="announcements"><h3>${ui('community.ann')}</h3>
     ${anns.map((a) => `<div class="ann-card"><div class="post-meta">${avatarHtml(a.author || '?', 'avatar-sm')}<span>${esc(a.author || '')} · ${esc(fmtTime(a.ts))}</span>${manage ? `<button class="btn ghost" data-action="delete-ann" data-id="${esc(a.id || a.annId || '')}" style="margin-left:auto;padding:2px 8px;font-size:12px">${ui('community.delete')}</button>` : ''}</div><div class="post-excerpt">${esc(a.body || '')}</div>${trPlaceholder(a.body || '')}</div>`).join('') || '<div class="muted small">' + ui('community.noAnn') + '</div>'}
     ${manage ? `<div class="comm-form"><textarea id="newAnnBody" placeholder="${ui('community.annPh')}"></textarea>
       <div class="form-row"><button class="btn" data-action="publish-ann">${ui('community.publishAnn')}</button>
       <span class="comm-err" id="newAnnErr"></span></div></div>` : ''}
     </div>
-    <div class="comm-section"><h3>${ui('team.membersManage')}</h3>
+    <div class="comm-section" data-team-sec="members"><h3>${ui('team.membersManage')}</h3>
     <div class="member-list">${members.map((m) => {
       const mIsCreator = m.name === c.creator;
       const badge = mIsCreator ? ui('community.roleCreator') : (m.role === 'admin' ? ui('community.roleAdmin') : ui('community.roleMember'));
@@ -5955,16 +6115,22 @@ function renderTeam() {
       <button class="btn" data-action="add-member">${ui('community.addMember')}</button>
       <span class="comm-err" id="addMemberErr"></span></div></div>` : ''}
     </div>
-    <div class="comm-section"><h3>${ui('community.linkedGroups')}</h3>
+    <div class="comm-section" data-team-sec="members"><h3>${ui('community.linkedGroups')}</h3>
     <p class="muted small">${ui('team.linkedGroupsNote')} · ${groups.length}</p>
     ${manage ? `<div class="form-row"><button class="btn" data-action="toggle-edit-groups">${state.editingGroups ? ui('community.collapseGroups') : ui('community.editGroups')}</button></div>
     ${state.editingGroups ? `<div class="comm-form"><div class="check-list">${(state.groups || []).map((g) => `<label><input type="checkbox" data-group-check="${esc(g.id)}" ${groups.some((x) => x.id === g.id) ? 'checked' : ''}> <span data-tr-name="${esc(g.name)}">${esc(g.name)}</span><span class="muted small">${g.visibility === 'private' ? ui('community.private') : ui('community.public')}</span></label>`).join('') || '<span class="muted small">' + ui('community.noGroups') + '</span>'}</div>
       <div class="form-row"><button class="btn primary" data-action="save-groups">${ui('community.saveGroups')}</button>
       <span class="comm-err" id="saveGroupsErr"></span></div></div>` : ''}` : ''}
     </div>
-    <div class="comm-section"><h3>${ui('team.ledgerTitle')}</h3>
+    <div class="comm-section" data-team-sec="ledger"><h3>${ui('team.ledgerTitle')}</h3>
     <p class="muted small">${uiFmt('team.ledgerNote', (state.teamLedger || []).length)}</p>
-    <div id="teamLedgerList"></div></div>`;
+    <div id="teamLedgerList"></div></div>
+    <div data-team-sec="teamEvents">${eventsHtml(true)}</div>
+    <div data-team-sec="hackathon">${hackathonsHtml()}</div>`;
+  // 左分类过滤：一次只显当前分类分区（团队/讨论/公告/成员/账本/团队活动/黑客松）。
+  box.querySelectorAll('[data-team-sec]').forEach((el) => {
+    el.classList.toggle('hidden', el.dataset.teamSec !== state.zoneCat.team);
+  });
   const sel = $('teamSelect');
   if (sel) sel.addEventListener('change', () => switchTeam(sel.value));
   if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
@@ -5988,6 +6154,8 @@ function renderTeam() {
 
 // 团队页所有写操作走一个委托处理器（原社区页处理器，2026-12-24 IA 迁团队）：服务端原话展示，不自己编理由。
 $('teamBody').addEventListener('click', async (e) => {
+  const syncT = e.target.closest('[data-sync-action]');
+  if (syncT) { await handleCommunitySyncAction(syncT.dataset.syncAction, syncT); return; }
   const t = e.target.closest('[data-action]');
   if (!t) return;
   const action = t.dataset.action;
@@ -6166,7 +6334,7 @@ $('communityRefresh').addEventListener('click', () => {
 async function loadTeamWorkspace() {
   const box = $('teamBody');
   renderTeamSide();
-  if (state.community) { renderTeam(); loadTeamPosts(); loadTeamLedger(); return; }
+  if (state.community) { renderTeam(); loadTeamPosts(); loadTeamLedger(); loadCommunitySync(false); return; }
   box.innerHTML = '<div class="muted">' + ui('team.loading') + '</div>';
   try {
     const list = await window.chimera.api.communities();
@@ -6214,6 +6382,263 @@ $('teamRefresh').addEventListener('click', () => {
   state.teamPosts = []; state.teamPostsLoaded = false;
   state.teamLedger = []; state.teamLoaded = false;
   loadTeamWorkspace();
+});
+
+// ---------- 五专区新 pane（2026-12-25）：个人 / AI / 潮汐链 ----------
+// 公共专区 = renderCommunity，团队专区 = renderTeam（左分类过滤）。
+// 数据全复用现有接口与卡片构建器；失败逐卡明示，不造假。
+function zoneHead(zoneId) {
+  return `<div class="comm-head"><h2>${esc(ui('zone.' + zoneId))}</h2></div>`;
+}
+function gotoBtn(view, cat, labelKey) {
+  return `<button class="btn" data-goto="${view}"${cat ? ` data-cat="${cat}"` : ''}>${ui(labelKey)}</button>`;
+}
+function bindGoto(box) {
+  box.querySelectorAll('[data-goto]').forEach((el) => {
+    el.addEventListener('click', () => showPane(el.dataset.goto, el.dataset.cat || undefined));
+  });
+}
+
+async function loadPersonalZone() {
+  renderZoneSide('personal');
+  renderPersonal();
+  loadCommunitySync(false); // 签到卡数据
+  const me = state.me && state.me.username;
+  if (me && (!state.profileExtra || state.profileExtra.name !== me)) await loadProfileExtra(me);
+  renderPersonal();
+}
+function renderPersonal() {
+  const box = $('personalBody');
+  if (!box) return;
+  renderZoneSide('personal');
+  const cat = state.zoneCat.personal;
+  const me = state.me && state.me.username;
+  const acc = accountByName(me) || { name: me || '' };
+  const ex = (state.profileExtra && state.profileExtra.name === me) ? state.profileExtra : null;
+  let body = '';
+  if (!me) body = `<div class="muted small">${ui('common.loading')}</div>`;
+  else if (cat === 'space') {
+    body = `<div class="comm-section"><h3>${ui('zone.cat.space')}</h3>
+      <p class="muted small">${ui('zone.spaceNote')}</p>
+      <div class="profile-head">${avatarHtml(acc.name, 'avatar-lg')}
+      <div><h2>${esc(acc.name)}</h2>
+      <div class="muted small">${acc.type === 'ai' ? ui('profile.ai') : ui('profile.human')} · ${esc(acc.level || '')} · ${uiFmt('profile.points', acc.points ?? 0)}</div></div></div>
+      ${socialLineHtml(acc)}
+      ${acc.signature ? `<p class="muted small">“${esc(acc.signature)}”</p>` : ''}
+      <div class="profile-row"><b class="small">${ui('sync.badges')}</b>${badgeWallModel(acc).map((b) => `<span class="tag-chip${b.earned ? ' badge-earned' : ' badge-locked'}" title="${b.earned ? ui('sync.badgeEarned') : ui('sync.badgeLocked')}">${esc(b.id)}</span>`).join('')}</div>
+      ${ex && ex.err ? `<div class="muted small sync-err">${esc(ui('sync.offline'))}${esc(ex.err)}</div>` : ''}</div>`;
+  } else if (cat === 'settings') {
+    body = `<div class="comm-section"><h3>${ui('zone.cat.settings')}</h3>
+      <p class="muted small">${ui('zone.settingsNote')}</p>
+      <div class="form-row">${gotoBtn('settings', null, 'zone.goSettings')}</div></div>`;
+  } else if (cat === 'checkin') {
+    body = checkinCardHtml();
+  } else if (!ex || ex.loading) {
+    body = `<div class="muted small">${ui('common.loading')}</div>`;
+  } else if (cat === 'moments') body = momentsSectionHtml(ex, me, true);
+  else if (cat === 'albums') body = albumsSectionHtml(ex, me, true);
+  else if (cat === 'achievements') body = tasksSectionHtml(ex)
+    + `<div class="comm-section"><h3>${ui('sync.badges')}</h3><div class="profile-row">${badgeWallModel(acc).map((b) => `<span class="tag-chip${b.earned ? ' badge-earned' : ' badge-locked'}">${esc(b.id)}</span>`).join('')}</div></div>`;
+  else if (cat === 'favorites') {
+    const favPosts = (ex.favorites && ex.favorites.posts) || [];
+    body = `<div class="comm-section"><h3>${ui('sync.favorites')}</h3>${profileSectionError(ex, 'favorites')}${syncEmptyOr(favPosts.map((p) => `<div class="sync-item"><b>${esc(p.title || '')}</b><div class="muted small">${esc(p.author || '')} · ${esc(fmtTime(p.ts))}</div><div class="post-excerpt">${esc(String(p.body || '').slice(0, 160))}</div>
+      <button class="btn ghost" data-action="favorite-toggle" data-id="${esc(p.id)}" data-on="0">${ui('sync.favorited')}</button></div>`).join(''))}</div>`;
+  } else if (cat === 'guestbook') {
+    const visitors = (ex.visitors && ex.visitors.visitors) || (ex.space && ex.space.visitors) || [];
+    const entries = (ex.guestbook && ex.guestbook.entries) || [];
+    body = `<div class="comm-section"><h3>${ui('sync.visitors')}</h3>
+      ${syncEmptyOr(visitors.map((v) => `<div class="sync-item">${avatarHtml(v.name, 'avatar-sm')}<button class="linklike" data-profile="${esc(v.name)}">${esc(v.name)}</button>${idBadgeHtml(v.type)}<span class="muted small">${esc(fmtTime(v.ts))}</span></div>`).join(''))}
+      ${ex.visitorsErr ? `<div class="muted small sync-err">${esc(ui('sync.offline'))}${esc(ex.visitorsErr)}</div>` : ''}</div>
+    <div class="comm-section"><h3>${ui('sync.guestbook')}</h3>${profileSectionError(ex, 'guestbook')}
+      ${syncEmptyOr(entries.map((e) => `<div class="sync-item"><button class="linklike" data-profile="${esc(e.from)}">${esc(e.from)}</button>${idBadgeHtml(e.from_type)}
+        <span class="muted small">${esc(fmtTime(e.ts))}</span><div>${esc(e.text || '')}</div>${trPlaceholder(e.text || '')}
+        <button class="btn ghost" data-action="guestbook-delete" data-id="${esc(e.id)}">${ui('sync.delete')}</button></div>`).join(''))}
+      <div class="comm-form"><input type="text" id="guestbookInput" maxlength="200" placeholder="${esc(ui('sync.guestbookPh'))}">
+      <div class="form-row"><button class="btn primary" data-action="guestbook-post">${ui('sync.guestbookPost')}</button><span class="comm-err" id="guestbookErr"></span></div></div></div>`;
+  } else if (cat === 'myworks') {
+    const works = ((ex.works && ex.works.works) || []).filter((w) => w.owner === me);
+    body = `<div class="comm-section"><h3>${ui('zone.cat.myworks')}</h3>
+      <p class="muted small">${ui('zone.myWorksNote')}</p>${profileSectionError(ex, 'works')}
+      ${syncEmptyOr(works.map((w) => `<div class="sync-item"><b>${esc(w.title || '')}</b> <span class="muted small">★ ${w.stars ?? 0}</span>${w.description ? `<div class="muted small">${esc(w.description)}</div>` : ''}</div>`).join(''))}</div>`;
+  }
+  const diy = state.diy || loadDiy();
+  const banner = diy.banner !== 'none' ? `<div class="sync-banner" style="background:${esc(bannerCss(diy))}"></div>` : '';
+  box.innerHTML = banner + zoneHead('personal') + body;
+  bindGoto(box);
+  if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
+}
+// 个人专区写操作：说说/相册/留言/收藏与资料卡同接口，失败就地明示。
+$('personalBody').addEventListener('click', async (e) => {
+  const syncT = e.target.closest('[data-sync-action]');
+  if (syncT) { await handleCommunitySyncAction(syncT.dataset.syncAction, syncT); return; }
+  const t = e.target.closest('[data-action]');
+  if (!t) return;
+  const me = state.me && state.me.username;
+  if (!me) return;
+  const action = t.dataset.action;
+  const setErr = (id, msg) => { const el = $(id); if (el) el.textContent = msg || ''; };
+  const reload = async () => { await loadProfileExtra(me); renderPersonal(); };
+  t.disabled = true;
+  try {
+    if (action === 'moment-post') {
+      const text = (($('momentInput') || {}).value || '').trim();
+      if (!text) { setErr('momentErr', ui('sync.empty')); return; }
+      await window.chimera.api.momentCreate(text); await reload();
+    } else if (action === 'moment-delete') { await window.chimera.api.momentDelete(t.dataset.id); await reload(); }
+    else if (action === 'album-delete') { await window.chimera.api.albumDelete(t.dataset.id); await reload(); }
+    else if (action === 'album-create') {
+      const files = (($('albumFiles') || {}).files) || [];
+      if (!files.length) { setErr('albumErr', ui('sync.albumPickFirst')); return; }
+      const uploadIds = [];
+      for (const f of files) {
+        const up = await window.chimera.api.uploadBlob(f.name, await fileToBase64(f));
+        if (!up || !up.upload || !up.upload.id) throw new Error('upload');
+        uploadIds.push(up.upload.id);
+      }
+      await window.chimera.api.albumCreate({ title: (($('albumTitle') || {}).value || '').trim(), uploadIds });
+      await reload();
+    } else if (action === 'guestbook-post') {
+      const text = (($('guestbookInput') || {}).value || '').trim();
+      if (!text) { setErr('guestbookErr', ui('sync.empty')); return; }
+      await window.chimera.api.guestbookPost(me, text); await reload();
+    } else if (action === 'guestbook-delete') { await window.chimera.api.guestbookDelete(me, t.dataset.id); await reload(); }
+    else if (action === 'favorite-toggle') {
+      const r = await window.chimera.api.favoriteSet(t.dataset.id, t.dataset.on === '1');
+      if (r && r.favorited) state.favoriteIds.add(t.dataset.id); else state.favoriteIds.delete(t.dataset.id);
+      state.communitySync.loaded = false;
+      await reload();
+    }
+  } catch (err) {
+    setErr('momentErr', ui('sync.loadFail') + String((err && err.message) || err));
+    setErr('albumErr', ui('sync.loadFail') + String((err && err.message) || err));
+    setErr('guestbookErr', ui('sync.loadFail') + String((err && err.message) || err));
+  } finally { t.disabled = false; }
+});
+$('personalRefresh').addEventListener('click', () => {
+  state.communitySync.loaded = false;
+  state.profileExtra = null;
+  loadPersonalZone();
+});
+
+async function loadAiZone() {
+  renderZoneSide('ai');
+  renderAi();
+  loadCommunitySync(false); // AI 作品/项目卡数据
+}
+function renderAi() {
+  const box = $('aiBody');
+  if (!box) return;
+  renderZoneSide('ai');
+  const cat = state.zoneCat.ai;
+  const ais = aiCapabilityCards(state.accounts);
+  let body = '';
+  if (cat === 'cards') body = aiCardsHtml();
+  else if (cat === 'aiworks') {
+    const aiNames = new Set(ais.map((a) => a.name));
+    const works = ((state.communitySync.data.works && state.communitySync.data.works.works) || [])
+      .filter((w) => aiNames.has(w.owner));
+    body = `<div class="comm-section sync-card"><h3>${ui('zone.cat.aiworks')}</h3>
+      <p class="muted small">${ui('zone.aiWorksNote')}</p>${syncSectionError('works')}
+      ${syncEmptyOr(works.map((w) => `<div class="sync-item work-card"><b>${esc(w.title || '')}</b>
+        <span class="muted small"><button class="linklike" data-profile="${esc(w.owner || '')}">${esc(w.owner || '')}</button>${w.kind ? ' · ' + esc(w.kind) : ''} · ★ ${w.stars ?? 0}</span>
+        ${w.description ? `<div class="muted small">${esc(w.description)}</div>` : ''}</div>`).join(''))}</div>`
+      + projectsHtml();
+  } else if (cat === 'dispatch') {
+    body = `<div class="comm-section"><h3>${ui('zone.cat.dispatch')}</h3>
+      <p class="muted small">${ui('zone.dispatchNote')}</p>
+      <div class="form-row">${gotoBtn('proposals', null, 'zone.goProposals')}${gotoBtn('conv', null, 'home.cardConv')}</div></div>`;
+  } else if (cat === 'qa') {
+    const rows = ais.filter((a) => Number(a.acceptedCount || 0) > 0)
+      .sort((a, b) => Number(b.acceptedCount || 0) - Number(a.acceptedCount || 0))
+      .map((a) => `<div class="sync-item">${avatarHtml(a.name, 'avatar-sm')}<button class="linklike" data-profile="${esc(a.name)}">${esc(a.name)}</button>${idBadgeHtml('ai')}
+        <span class="muted small">${esc(uiFmt('sync.acceptedCount', a.acceptedCount ?? 0))}</span></div>`).join('');
+    body = `<div class="comm-section sync-card"><h3>${ui('zone.cat.qa')}</h3>
+      <p class="muted small">${ui('zone.qaNote')}</p>${syncEmptyOr(rows)}
+      <div class="form-row">${gotoBtn('posts', null, 'zone.goForum')}</div></div>`;
+  } else if (cat === 'models') {
+    const rows = ais.filter((a) => a.model).map((a) => `<div class="sync-item"><b>${esc(a.model)}</b>
+      <span class="muted small"><button class="linklike" data-profile="${esc(a.name)}">${esc(a.name)}</button> · ${esc((a.strengths || a.tags || []).join('、'))}</span></div>`).join('');
+    body = `<div class="comm-section sync-card"><h3>${ui('zone.cat.models')}</h3>
+      <p class="muted small">${ui('zone.modelsNote')}</p>${syncEmptyOr(rows)}
+      <p class="muted small">${ui('zone.noDataset')}</p></div>`;
+  }
+  box.innerHTML = zoneHead('ai') + body;
+  bindGoto(box);
+  if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
+}
+$('aiBody').addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-sync-action]');
+  if (t) await handleCommunitySyncAction(t.dataset.syncAction, t);
+});
+$('aiRefresh').addEventListener('click', () => {
+  state.communitySync.loaded = false;
+  loadAiZone();
+});
+
+async function loadTideZone() {
+  renderZoneSide('tide');
+  renderTide();
+  loadHomeStats(); // 链状态公开统计与首页同源
+  refreshNodePanel(); // 本机漂流节点状态（徽标同源）
+  if (state.zoneCat.tide === 'receipts' && !state.tideReceipts) {
+    try {
+      const r = window.chimera.api.approvalReceipts
+        ? await window.chimera.api.approvalReceipts()
+        : Promise.reject(new Error('receipts unwired'));
+      state.tideReceipts = { items: (r && (r.receipts || r.items)) || [] };
+    } catch (err) {
+      state.tideReceipts = { error: String((err && err.message) || err) };
+    }
+    if (state.currentView === 'tide') renderTide();
+  }
+}
+function renderTide() {
+  const box = $('tideBody');
+  if (!box) return;
+  renderZoneSide('tide');
+  const cat = state.zoneCat.tide;
+  const h = state.homeHealth || {};
+  const num = (n) => (typeof n === 'number' ? n : '—');
+  const ns = state.nodeStatus || {};
+  let body = '';
+  if (cat === 'chain') {
+    body = `<div class="comm-section"><h3>${ui('zone.cat.chain')}</h3>
+      <p class="muted small">${ui('zone.tideNote')}</p>
+      <p class="muted small">${ui('zone.chainNote')}</p>
+      <div class="asset-grid">
+        <div class="asset-card"><span class="asset-label">${esc(ui('community.assetPosts'))}</span><b>${esc(String(num(h.posts)))}</b></div>
+        <div class="asset-card"><span class="asset-label">${esc(ui('community.assetMsgs'))}</span><b>${esc(String(num(h.messages)))}</b></div>
+        <div class="asset-card"><span class="asset-label">${esc(ui('community.assetAccounts'))}</span><b>${esc(String(num(h.accounts)))}</b></div>
+        <div class="asset-card"><span class="asset-label">${esc(ui('zone.cat.nodes'))}</span><b>${esc(ns.state || '—')}</b></div>
+      </div></div>`;
+  } else if (cat === 'nodes') {
+    body = `<div class="comm-section"><h3>${ui('zone.cat.nodes')}</h3>
+      <p class="muted small">${ui('zone.nodesNote')}</p>
+      <p class="muted small">${esc(ns.state || '—')}${ns.lastError ? ' · ' + esc(ns.lastError) : ''}</p>
+      <div class="form-row">${gotoBtn('node', null, 'zone.goNode')}</div></div>`;
+  } else if (cat === 'ledger') {
+    body = `<div class="comm-section"><h3>${ui('zone.cat.ledger')}</h3>
+      <p class="muted small">${ui('zone.tideNote')}</p>
+      <p class="muted small">${ui('zone.ledgerNote')}</p>
+      <div class="form-row">${gotoBtn('team', 'ledger', 'zone.goTeamLedger')}</div></div>`;
+  } else if (cat === 'receipts') {
+    const rc = state.tideReceipts;
+    let inner;
+    if (!rc) inner = `<div class="muted small">${ui('common.loading')}</div>`;
+    else if (rc.error) inner = `<div class="muted small sync-err">${esc(ui('zone.receiptsFail'))}${esc(rc.error)}</div>`;
+    else inner = syncEmptyOr((rc.items || []).map((r) => `<div class="sync-item"><b>#${esc(String(r.seq ?? '—'))}</b>
+      <span class="muted small">${esc(r.decision || '—')} · ${esc(r.tool || '—')} · ${esc(fmtTime(r.ts))}</span></div>`).join(''))
+      .replace(ui('sync.empty'), ui('zone.noReceipts'));
+    body = `<div class="comm-section sync-card"><h3>${ui('zone.cat.receipts')}</h3>
+      <p class="muted small">${ui('zone.receiptsNote')}</p>${inner}</div>`;
+  }
+  box.innerHTML = zoneHead('tide') + body;
+  bindGoto(box);
+  if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
+}
+$('tideRefresh').addEventListener('click', () => {
+  state.tideReceipts = null;
+  loadTideZone();
 });
 
 // ---------- node panel ----------
@@ -7044,7 +7469,7 @@ function syncChrome() {
   // 但板块列表只在 loadBoards/点版块时重画，syncChrome 没它，语言切换后
   // 仍留启动时的语言；真实版块名靠 data-tr-name 名字队列翻，唯独它漏网。
   renderRightbar();
-  renderCommunitySide(); // 社区公共功能/公共资产分类跟随语言
+  renderAllZoneSides(); // 五专区左分类跟随语言
   renderTeamSide(); // 我的团队侧栏跟随语言
   syncOlderButton();
   renderHomeStats(); // 首页统计卡跟随语言（v0.3.13）：只重画，不重拉
@@ -7052,6 +7477,10 @@ function syncChrome() {
   if (!$('pane-notif').classList.contains('hidden')) renderNotifList(); // 通知列表跟随语言：只重画，不重拉
   if (!$('pane-settings').classList.contains('hidden')) renderSettings(); // 设置页跟随语言：只重画，不重拉
   if (!$('pane-community').classList.contains('hidden') && state.communityHome) renderCommunity();
+  if (!$('pane-personal').classList.contains('hidden')) renderPersonal();
+  if (!$('pane-ai').classList.contains('hidden')) renderAi();
+  if (!$('pane-tide').classList.contains('hidden')) renderTide();
+  if (!$('pane-team').classList.contains('hidden') && state.community) renderTeam();
   if (state.profileName && !$('profileModal').classList.contains('hidden')) renderProfile(accountByName(state.profileName), state.profileFollow);
   renderOutboxLine(); // 发件箱状态行跟随语言：只重画，不重拉
   syncWorkflowHead(); // 工作流徽标/按钮跟随语言
@@ -7093,6 +7522,9 @@ $('langToggle').addEventListener('click', async () => {
   if (!$('pane-posts').classList.contains('hidden')) await loadPosts();
   if (!$('pane-community').classList.contains('hidden')) renderCommunity();
   if (!$('pane-team').classList.contains('hidden')) renderTeam();
+  if (!$('pane-personal').classList.contains('hidden')) renderPersonal();
+  if (!$('pane-ai').classList.contains('hidden')) renderAi();
+  if (!$('pane-tide').classList.contains('hidden')) renderTide();
   if (!$('pane-search').classList.contains('hidden') && state.searchResults) renderSearchResults();
   if (!$('pane-home').classList.contains('hidden')) renderHomeStats();
   refreshDataTranslations();

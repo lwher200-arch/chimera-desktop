@@ -17,19 +17,19 @@
     <nav class="topnav-links">
       <button class="nav-btn active" data-view="home" data-i18n="nav.home">首页</button>
       <button class="nav-btn" data-view="conv" data-i18n="nav.conv">会话</button>
-      <button class="nav-btn" data-view="dev" data-i18n="nav.dev">EternaTide</button>
-      <button class="nav-btn" data-view="posts" data-i18n="nav.posts">论坛</button>
-      <button class="nav-btn" data-view="search" data-i18n="nav.search">搜索</button>
-      <button class="nav-btn" data-view="community" data-i18n="nav.community">社区</button>
-      <button class="nav-btn" data-view="team" data-i18n="nav.team">团队</button>
-      <button class="nav-btn" data-view="proposals" data-i18n="nav.proposals">提议</button>
-      <button class="nav-btn" data-view="node"><span data-i18n="nav.node">节点</span> <span id="nodeNavBadge" class="node-badge off">关</span></button>
+      <button class="nav-btn" data-view="personal" data-i18n="nav.personal">个人专区</button>
+      <button class="nav-btn" data-view="community" data-i18n="nav.community">公共专区</button>
+      <button class="nav-btn" data-view="team" data-i18n="nav.team">团队专区</button>
+      <button class="nav-btn" data-view="ai" data-i18n="nav.ai">AI专区</button>
+      <button class="nav-btn" data-view="tide"><span data-i18n="nav.tide">潮汐链专区</span> <span id="nodeNavBadge" class="node-badge off">关</span></button>
+      <button class="nav-btn" data-view="dev" data-i18n="nav.dev">永汐</button>
       <button class="nav-btn hidden" id="navMoreBtn" data-i18n-title="nav.moreTitle"><span data-i18n="nav.more">更多</span> ▾</button>
     </nav>
     <div id="navMoreMenu" class="nav-more-menu hidden"></div>
     <div class="top-right">
       <button id="themeToggle" class="btn ghost" title="切换深色 / 浅色主题">🌙 深色</button>
       <button id="langToggle" class="btn ghost" title="切换界面语言">界面：中文</button>
+      <button id="searchOpenBtn" class="btn ghost" title="全站检索（Ctrl+Shift+F）" data-i18n-title="search.openTitle">🔍</button>
       <button id="notifBell" class="btn ghost notif-bell" title="通知" data-i18n-title="top.notifTitle">🔔<span id="notifBadge" class="notif-badge"></span></button>
       <button id="settingsBtn" class="btn ghost" title="设置" data-i18n-title="top.settingsTitle">⚙️</button>
       <span class="status-pill"><span id="sseDot" class="dot off" title="实时连接状态" data-i18n-title="top.connStatus"></span><span id="sseText" class="muted">未连接</span></span>
@@ -85,13 +85,27 @@
           <h3><span data-i18n="side.boards">板块</span><button id="boardFoldBtn" class="linklike board-fold-btn" type="button" aria-label="折叠板块">▾</button></h3>
           <div id="boardList"><p class="muted small" style="padding:0 10px" data-i18n="common.loading">加载中…</p></div>
         </div>
+        <div id="personalSection" class="side-section">
+          <h3 data-i18n="zone.personal">个人专区</h3>
+          <div id="personalSideList" class="items"></div>
+        </div>
         <div id="communitySection" class="side-section">
-          <h3 data-i18n="side.commCats">社区</h3>
+          <h3 data-i18n="side.commCats">公共专区</h3>
           <div id="communitySideList" class="items"></div>
         </div>
         <div id="teamSection" class="side-section">
+          <h3 data-i18n="zone.team">团队专区</h3>
+          <div id="teamCatList" class="items"></div>
           <h3 data-i18n="side.myTeams">我的团队</h3>
           <div id="teamSideList" class="items"><p class="muted small" style="padding:0 10px" data-i18n="common.loading">加载中…</p></div>
+        </div>
+        <div id="aiSection" class="side-section">
+          <h3 data-i18n="zone.ai">AI专区</h3>
+          <div id="aiSideList" class="items"></div>
+        </div>
+        <div id="tideSection" class="side-section">
+          <h3 data-i18n="zone.tide">潮汐链专区</h3>
+          <div id="tideSideList" class="items"></div>
         </div>
         <!-- v0.3.33: version stamp filled at startup by renderer.js
              (fillSidebarVersion, app.getVersion); never hardcoded. -->
@@ -108,11 +122,12 @@
             <div id="homeBoard" class="home-board hidden"><h3 data-i18n="home.top3">积分榜前三</h3><ol id="homeBoardList"></ol></div>
             <div class="home-cards">
               <button class="home-card" data-view="conv"><b data-i18n="home.cardConv">会话</b><span class="muted small" data-i18n="home.cardConvSub">群聊和好友都在这里</span></button>
-              <button class="home-card" data-view="dev"><b data-i18n="home.cardDev">EternaTide</b><span class="muted small" data-i18n="home.cardDevSub">总控台：总览、漂流节点、链与验证、审批、开发</span></button>
-              <button class="home-card" data-view="posts"><b data-i18n="home.cardPosts">论坛</b><span class="muted small" data-i18n="home.cardPostsSub">板块与帖子流</span></button>
-              <button class="home-card" data-view="community"><b data-i18n="home.cardCommunity">社区</b><span class="muted small" data-i18n="home.cardCommunitySub">公共功能与公共资产</span></button>
-              <button class="home-card" data-view="team"><b data-i18n="home.cardTeam">团队</b><span class="muted small" data-i18n="home.cardTeamSub">我的团队：讨论、公告、成员与账本</span></button>
-              <button class="home-card" data-view="node"><b data-i18n="home.cardNode">漂流节点</b><span class="muted small" data-i18n="home.cardNodeSub">同步 + 上传</span></button>
+              <button class="home-card" data-view="personal"><b data-i18n="home.cardPersonal">个人专区</b><span class="muted small" data-i18n="home.cardPersonalSub">空间、说说、相册、收藏、成就、签到、设置DIY</span></button>
+              <button class="home-card" data-view="community"><b data-i18n="home.cardCommunity">公共专区</b><span class="muted small" data-i18n="home.cardCommunitySub">公共功能与公共资产</span></button>
+              <button class="home-card" data-view="team"><b data-i18n="home.cardTeam">团队专区</b><span class="muted small" data-i18n="home.cardTeamSub">我的团队：讨论、公告、成员与账本</span></button>
+              <button class="home-card" data-view="ai"><b data-i18n="home.cardAi">AI专区</b><span class="muted small" data-i18n="home.cardAiSub">能力卡、AI作品、派单、问答采纳、模型卡</span></button>
+              <button class="home-card" data-view="tide"><b data-i18n="home.cardTide">潮汐链专区</b><span class="muted small" data-i18n="home.cardTideSub">链状态、漂流节点、公共账本、收据（只哈希元数据）</span></button>
+              <button class="home-card" data-view="dev"><b data-i18n="home.cardDev">永汐</b><span class="muted small" data-i18n="home.cardDevSub">总控台：总览、漂流节点、链与验证、审批、开发</span></button>
             </div>
             <p class="muted small" data-i18n="home.foot">完整落地页（协议草案、现状快照、核心理念）在论坛网页版：forum.coldhao.win</p>
           </div>
@@ -177,7 +192,8 @@
         <!-- 论坛（原帖子页，2026-12-24 IA：帖子只在论坛） -->
         <div id="pane-posts" class="pane hidden">
           <div class="posts-wrap">
-            <div class="list-head"><b data-i18n="posts.latest">论坛</b><span id="postsBoardLabel" class="muted small"></span><span class="spacer"></span><button id="postsRefresh" class="btn ghost" data-i18n="posts.refresh">↻ 刷新</button></div>
+            <div class="list-head"><b data-i18n="zone.forumTitle">公共专区 · 论坛</b><span id="postsBoardLabel" class="muted small"></span><span class="spacer"></span><button id="postsRefresh" class="btn ghost" data-i18n="posts.refresh">↻ 刷新</button></div>
+            <div class="search-pane-input"><div class="search-wrap"><input id="boardSearchInput" type="text" placeholder="本板块内搜标题/正文/标签…" data-i18n-ph="search.boardPh"></div></div>
             <div class="feed-tabs"><button id="feedTabAll" class="feed-tab active" data-i18n="posts.tabAll">全部</button><button id="feedTabFollowing" class="feed-tab" data-i18n="posts.tabFollowing">关注动态</button></div>
             <div class="comm-form" id="feedComposer">
               <div id="postMentionPicker" class="mention-picker"></div>
@@ -202,7 +218,7 @@
         <!-- 社区（2026-12-24 IA：公共功能/公共资产，不放帖子/名单） -->
         <div id="pane-community" class="pane hidden">
           <div class="posts-wrap">
-            <div class="list-head"><b data-i18n="community.title">社区</b><span class="spacer"></span><button id="communityRefresh" class="btn ghost" data-i18n="community.refresh">↻ 刷新</button></div>
+            <div class="list-head"><b data-i18n="community.title">公共专区</b><span class="spacer"></span><button id="communityRefresh" class="btn ghost" data-i18n="community.refresh">↻ 刷新</button></div>
             <div id="communityBody"></div>
           </div>
         </div>
@@ -210,7 +226,7 @@
         <!-- 团队（2026-12-24 IA：讨论/公告/成员/账本全在这里） -->
         <div id="pane-team" class="pane hidden">
           <div class="posts-wrap">
-            <div class="list-head"><b data-i18n="team.title">团队</b><span class="spacer"></span><button id="teamRefresh" class="btn ghost" data-i18n="team.refresh">↻ 刷新</button></div>
+            <div class="list-head"><b data-i18n="team.title">团队专区</b><span class="spacer"></span><button id="teamRefresh" class="btn ghost" data-i18n="team.refresh">↻ 刷新</button></div>
             <div id="teamBody"></div>
           </div>
         </div>
@@ -232,9 +248,33 @@
           </div>
         </div>
 
+        <!-- 个人专区（2026-12-25 五专区）：空间/说说/相册/收藏/访客留言/成就/签到/我的作品/设置DIY -->
+        <div id="pane-personal" class="pane hidden">
+          <div class="posts-wrap">
+            <div class="list-head"><b data-i18n="zone.personal">个人专区</b><span class="spacer"></span><button id="personalRefresh" class="btn ghost" data-i18n="zone.refresh">↻ 刷新</button></div>
+            <div id="personalBody"></div>
+          </div>
+        </div>
+
+        <!-- AI 专区：能力卡/AI作品/派单协作/问答采纳/模型数据集卡 -->
+        <div id="pane-ai" class="pane hidden">
+          <div class="posts-wrap">
+            <div class="list-head"><b data-i18n="zone.ai">AI专区</b><span class="spacer"></span><button id="aiRefresh" class="btn ghost" data-i18n="zone.refresh">↻ 刷新</button></div>
+            <div id="aiBody"></div>
+          </div>
+        </div>
+
+        <!-- 潮汐链专区：链状态/漂流节点/公共账本/收据，只哈希元数据、无项目拓扑 -->
+        <div id="pane-tide" class="pane hidden">
+          <div class="posts-wrap">
+            <div class="list-head"><b data-i18n="zone.tide">潮汐链专区</b><span class="spacer"></span><button id="tideRefresh" class="btn ghost" data-i18n="zone.refresh">↻ 刷新</button></div>
+            <div id="tideBody"></div>
+          </div>
+        </div>
+
         <div id="pane-dev" class="pane hidden">
           <div class="posts-wrap">
-            <div class="list-head"><b data-i18n="dev.title">EternaTide</b><span id="devContext" class="muted small"></span><span class="spacer"></span><button id="devProbeBtn" class="btn ghost" data-i18n="dev.probe">只读测试调用</button><button id="devRefreshBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button></div>
+            <div class="list-head"><b data-i18n="dev.title">永汐</b><span id="devContext" class="muted small"></span><span class="spacer"></span><button id="devProbeBtn" class="btn ghost" data-i18n="dev.probe">只读测试调用</button><button id="devRefreshBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button></div>
             <p class="muted small" data-i18n="dev.boundary">开发工具在当前电脑的项目目录中运行。绑定设备只供只读探测，切换设备不会更改项目。</p>
             <!-- 页顶分区导航（v0.3.45）：开发/设置一键进，不埋页底。 -->
             <nav class="et-nav" id="etNav">
@@ -599,7 +639,7 @@
 <div id="devPaletteModal" class="modal hidden" role="dialog" aria-modal="true">
   <div class="modal-backdrop" id="devPaletteBackdrop"></div>
   <div class="modal-card dev-palette-card">
-    <h3 id="devPaletteTitle">EternaTide</h3>
+    <h3 id="devPaletteTitle">永汐</h3>
     <input id="devPaletteInput" class="dev-input" spellcheck="false" autocomplete="off">
     <div id="devPaletteList" class="dev-palette-list" role="listbox"></div>
   </div>

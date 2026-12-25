@@ -3438,7 +3438,9 @@ async function main() {
     };
     const uiFn = new Function(`${extractFn('ui')}; return ui;`)();
     const escFn = new Function(`${extractFn('esc')}; return esc;`)();
-    const renderBoardListFn = new Function(`${extractFn('renderBoardList')}; return renderBoardList;`)();
+    const boardHelpers = rendererSrc.slice(rendererSrc.indexOf('const BOARD_GROUPS'), rendererSrc.indexOf('function renderBoardList'));
+    const renderBoardListFn = new Function(`${boardHelpers}\n${extractFn('renderBoardList')}; return renderBoardList;`)();
+    globalThis.uiFmt = new Function(`${extractFn('uiFmt')}; return uiFmt;`)();
     const boardEl = {
       _html: '',
       set innerHTML(v) { this._html = v; },
@@ -3452,7 +3454,7 @@ async function main() {
     globalThis.window = { ChimeraTranslate: tr };
     globalThis.document = fakeDoc;
     globalThis.$ = (id) => fakeDoc.getElementById(id);
-    globalThis.state = { boards: [{ id: 'b1', name: '技术探讨' }, { id: 'b2', name: '经验分享' }], postsBoard: null };
+    globalThis.state = { boards: [{ id: 'b1', name: '技术探讨', type: 'forum' }, { id: 'b2', name: '经验分享', type: 'community' }], postsBoard: null, boardGroupFolded: {} };
     globalThis.ui = uiFn;
     globalThis.esc = escFn;
     try {
@@ -6523,12 +6525,12 @@ async function main() {
     assert.ok(renderer35.includes('window.chimera.api.proposals()'), '应拉 proposals');
     assert.ok(renderer35.includes('window.chimera.api.proposalDecide(id, verb'), '确认/拒绝应走 proposalDecide');
     assert.ok(renderer35.includes("if (v === 'proposals') loadProposals();"), '开收件箱应拉取');
-    assert.ok(renderer35.includes("'proposals', 'node'"), 'NAV_ORDER 应含 proposals');
+    assert.ok(renderer35.includes("gotoBtn('proposals'"), '提议经 AI 专区派单分类进入（五专区收敛）');
     const html35 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'index.html'), 'utf8');
     for (const id of ['pane-proposals', 'propList', 'propRefresh']) {
       assert.ok(html35.includes('id="' + id + '"'), 'index.html 应有 #' + id);
     }
-    assert.ok(html35.includes('data-view="proposals"'), '导航应有 proposals 入口');
+    assert.ok(!html35.includes('data-view="proposals"'), 'rail 无 proposals 旧入口（收敛进 AI 专区）');
     const main35 = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
     for (const ch of ['api:proposals', 'api:proposal-decide']) {
       assert.ok(main35.includes("apiHandle('" + ch + "'"), 'main 应注册 ' + ch);

@@ -57,11 +57,12 @@ for (const [method, route, channel, exposed] of apiPairs) {
 }
 ok((main.match(/apiHandle\('api:/g) || []).length === 129, 'apiHandle 总数 105+24=129');
 
-// 2. 放置口径：活动/黑客松进公共功能，提示词进公共资产，
-// 说说/相册/成就只进个人空间；社区无帖子流无名单口径不变
+// 2. 放置口径（2026-12-25 五专区）：活动进公共专区、黑客松归团队专区、
+// 提示词归公共专区；说说/相册/成就只进个人专区；公共专区无帖子流无名单
 const commSync = extractFn('communitySyncHtml');
-ok(commSync.includes('eventsHtml()') && commSync.includes('hackathonsHtml()'), '活动/黑客松进社区公共功能');
-ok(commSync.includes('promptsHtml()'), '提示词库进社区公共资产');
+ok(commSync.includes('eventsHtml(false)') && !commSync.includes('hackathonsHtml'), '活动进公共专区、黑客松不重复');
+ok(renderer.includes('data-team-sec="hackathon">${hackathonsHtml()}'), '黑客松归团队专区');
+ok(commSync.includes('promptsHtml()'), '提示词归公共专区');
 ok(!commSync.includes('momentsSectionHtml') && !commSync.includes('albumsSectionHtml')
   && !commSync.includes('tasksSectionHtml'), '说说/相册/成就 不进社区');
 const comm = extractFn('renderCommunity');

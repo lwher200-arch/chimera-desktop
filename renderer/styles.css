@@ -288,6 +288,7 @@ select {
 #convList { display: flex; flex-direction: column; min-height: 0; flex: 1 1 0; }
 #boardSection { border-top: 1px solid var(--border); padding-bottom: 10px; flex: 0 1 auto; max-height: 45%; display: flex; flex-direction: column; min-height: 0; }
 #boardList { padding: 0 6px; overflow-y: auto; min-height: 0; }
+.board-group-head { padding: 8px 10px 2px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
 .board-item { padding: 6px 10px; font-size: 13px; border-radius: 6px; cursor: pointer; color: var(--text-2); }
 .board-item:hover { background: var(--surface-2); }
 #main { min-width: 0; display: flex; flex-direction: column; min-height: 0; }
@@ -763,7 +764,10 @@ select {
 .nav-btn[data-view="dev"]::before { content: "◐"; }
 .nav-btn[data-view="posts"]::before { content: "📰"; }
 .nav-btn[data-view="search"]::before { content: "⌕"; }
-.nav-btn[data-view="community"]::before { content: "👥"; }
+.nav-btn[data-view="personal"]::before { content: "👤"; }
+.nav-btn[data-view="community"]::before { content: "🌐"; }
+.nav-btn[data-view="ai"]::before { content: "🤖"; }
+.nav-btn[data-view="tide"]::before { content: "◐"; }
 .nav-btn[data-view="team"]::before { content: "🤝"; }
 .nav-btn[data-view="proposals"]::before { content: "✎"; }
 .nav-btn[data-view="node"]::before { content: "◎"; }
@@ -896,8 +900,17 @@ html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
 #layout.layout-full #sidebar, #layout.layout-full #rightbar { display: none; }
 #layout:not(.pane-conv) #convSection { display: none; }
 #layout:not(.pane-posts) #boardSection { display: none; }
-#layout:not(.pane-community) #communitySection { display: none; }
+/* 论坛归公共专区（2026-12-25）：帖子流子视图里公共专区左分类与板块列表同栏，
+   分类在上、板块在下，点板块看帖子流；论坛不再是独立模块。 */
+#layout:not(.pane-community):not(.pane-posts) #communitySection { display: none; }
+#communitySection { order: 1; }
+#boardSection { order: 2; }
+#layout.pane-posts #communitySection { flex: 0 1 auto; }
+.sidebar-foot { order: 3; }
 #layout:not(.pane-team) #teamSection { display: none; }
+#layout:not(.pane-personal) #personalSection { display: none; }
+#layout:not(.pane-ai) #aiSection { display: none; }
+#layout:not(.pane-tide) #tideSection { display: none; }
 .side-section { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
 #boardSection { max-height: none; flex: 1 1 auto; }
 #communitySideList { flex: 1; overflow-y: auto; min-height: 0; }

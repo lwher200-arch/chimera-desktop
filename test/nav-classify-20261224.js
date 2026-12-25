@@ -57,7 +57,8 @@ function extractFn(name) {
   ok(css.includes('#layout.layout-full #sidebar, #layout.layout-full #rightbar { display: none; }'), '无列表模块隐藏列表栏与在线栏');
   ok(css.includes('#layout:not(.pane-conv) #convSection { display: none; }'), '会话分类只在会话模块');
   ok(css.includes('#layout:not(.pane-posts) #boardSection { display: none; }'), '板块只在帖子模块');
-  ok(css.includes('#layout:not(.pane-community) #communitySection { display: none; }'), '社区分类只在社区模块');
+  ok(css.includes('#layout:not(.pane-community):not(.pane-posts) #communitySection { display: none; }'),
+  '公共专区分类在公共专区与论坛子视图（论坛归公共专区，2026-12-25）');
   ok(css.includes('#layout:not(.pane-team) #teamSection { display: none; }'), '我的团队只在团队模块');
   ok(css.includes('@media (max-width: 1100px)') && css.includes('#layout.layout-list-right, #layout.layout-list { grid-template-columns: 320px minmax(0, 1fr); }'),
     '≤1100 列表 320、在线栏隐藏（既有断点适配新列宽）');
