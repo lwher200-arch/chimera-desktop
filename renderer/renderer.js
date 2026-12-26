@@ -2234,7 +2234,10 @@ function applyChatFilter(scopeEl) {
   } else {
   (scopeEl && scopeEl.classList && scopeEl.classList.contains('msg') ? [scopeEl] : (scopeEl || box).querySelectorAll('.msg')).forEach((el) => {
     let show = true;
-    if (f === 'important') show = el.dataset.hl === 'strong' || el.dataset.hl === 'mid';
+    // 自己发的消息始终显示（2026-12-26 Kelly 报：开「只看重点」看不见自己
+    // 发的消息，误判被系统吞）。任何筛选下 mine 都不藏。
+    if (el.classList && el.classList.contains('mine')) show = true;
+    else if (f === 'important') show = el.dataset.hl === 'strong' || el.dataset.hl === 'mid';
     else if (f === 'mention') show = el.dataset.mention === '1';
     else if (f !== 'all') show = (el.dataset.types || '').split(',').includes(f);
     el.classList.toggle('msg-filtered', !show);
