@@ -24,7 +24,7 @@ const { NodeManager } = require('./lib/nodeManager');
 const { ServerResolver, PRIMARY_BASE, FALLBACK_BASE } = require('./lib/serverResolver');
 const { isAllowedBaseUrl } = require('./lib/urlPolicy');
 const { AppUpdater } = require('./lib/appUpdater');
-const { RendererPackStore, IPC_PROTOCOL, CAPABILITIES, negotiate } = require('./lib/rendererPack');
+const { RendererPackStore, IPC_PROTOCOL, CAPABILITIES, negotiate, selectRendererPack } = require('./lib/rendererPack');
 const { BugLog, installBugHandlers } = require('./lib/bugLog');
 const workspaceBinding = require('./lib/workspaceBinding');
 const { DevTools, CallLog, validateRoot } = require('./lib/devTools');
@@ -282,10 +282,7 @@ function logUpdate(type, version, notes) {
 }
 function currentRendererPack() {
   if (!rendererPacks) return null;
-  const cur = rendererPacks.current();
-  if (!cur) return null;
-  if (!negotiate(cur).ok) return null; // 协议高于主进程：不用，走内置等主进程更新
-  return cur;
+  return selectRendererPack(rendererPacks.current(), app.getVersion());
 }
 function rendererIndexPath() {
   const cur = currentRendererPack();
@@ -773,6 +770,7 @@ function registerIpc() {
       () => client.createPost(sessionToken(), { board, title, body, replyTo })));
   apiHandle('api:like-post', (_e, { id }) => client.likePost(sessionToken(), id));
   apiHandle('api:pin-post', (_e, { id, pinned }) => client.pinPost(sessionToken(), id, pinned));
+  apiHandle('api:post-thread', (_e, { id }) => client.getPostThread(sessionToken(), id));
   apiHandle('api:delete-post', (_e, { id }) => client.deletePost(sessionToken(), id));
   // v0.3.19：举报（与网页端同口径；人类会话 Bearer，节点 token 不走这条路）。
   // 400/409/429 经 httpCoded 编进消息头，渲染层按字典翻中文（v0.3.20 (7)）。
@@ -799,6 +797,7 @@ function registerIpc() {
   apiHandle('api:polls', (_e, { teamId } = {}) => client.getPolls(sessionToken(), teamId || null));
   apiHandle('api:poll-create', (_e, payload = {}) => client.createPoll(sessionToken(), payload));
   apiHandle('api:poll-vote', (_e, { id, optionIds } = {}) => client.votePoll(sessionToken(), id, optionIds || []));
+  apiHandle('api:poll-delete', (_e, { id } = {}) => client.deletePoll(sessionToken(), id));
   apiHandle('api:hot', (_e, { limit } = {}) => client.getHot(sessionToken(), limit || 10));
   apiHandle('api:topics', () => client.getTopics(sessionToken()));
   apiHandle('api:activity', (_e, { limit } = {}) => client.getActivity(sessionToken(), limit || 20));

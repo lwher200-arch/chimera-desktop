@@ -69,6 +69,7 @@ contextBridge.exposeInMainWorld('chimera', {
     createPost: ({ board, title, body, replyTo }) => ipcRenderer.invoke('api:create-post', { board, title, body, replyTo }),
     likePost: (id) => ipcRenderer.invoke('api:like-post', { id }),
     pinPost: (id, pinned) => ipcRenderer.invoke('api:pin-post', { id, pinned }),
+    postThread: (id) => ipcRenderer.invoke('api:post-thread', { id }),
     deletePost: (id) => ipcRenderer.invoke('api:delete-post', { id }),
     // v0.3.19：举报帖子/消息（与网页端同口径）。
     reportContent: (targetType, targetId, reason) => ipcRenderer.invoke('api:report-content', { targetType, targetId, reason }),
@@ -98,6 +99,7 @@ contextBridge.exposeInMainWorld('chimera', {
     polls: (teamId) => ipcRenderer.invoke('api:polls', { teamId: teamId || null }),
     pollCreate: (payload) => ipcRenderer.invoke('api:poll-create', payload || {}),
     pollVote: (id, optionIds) => ipcRenderer.invoke('api:poll-vote', { id, optionIds }),
+    pollDelete: (id) => ipcRenderer.invoke('api:poll-delete', { id }),
     hot: (limit) => ipcRenderer.invoke('api:hot', { limit }),
     topics: () => ipcRenderer.invoke('api:topics'),
     activity: (limit) => ipcRenderer.invoke('api:activity', { limit }),

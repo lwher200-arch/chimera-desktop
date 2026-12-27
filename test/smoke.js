@@ -3965,8 +3965,9 @@ async function main() {
     // profile-diy/prompts/hackathons）
     // + 7（v0.3.63：profile-lang/submissions 数据处理中心等）
     // + 2（v0.3.64：zone-chains/drift-nodes 五链桌面同步只读）。
-    assert.strictEqual(n, 138, `需 token 的 api 处理器应有 138 个（v0.3.64 +2）包进 guardApi，实际 ${n} 个`);
-    for (const ch of ['api:leaderboard', 'api:accounts', 'api:boards']) {
+    // + 1（讨论串，删除回复后核对可见数量）。
+    assert.strictEqual(n, 140, `需 token 的 api 处理器应有 140 个包进 guardApi，实际 ${n} 个`);
+    for (const ch of ['api:leaderboard', 'api:accounts', 'api:boards', 'api:post-thread']) {
       assert.ok(mainSrc18.includes(`apiHandle('${ch}'`), `${ch} 须包 guardApi、带 session token`);
       assert.ok(!mainSrc18.includes(`ipcMain.handle('${ch}'`), `${ch} 不应再是 plain ipcMain.handle`);
     }
@@ -3974,7 +3975,7 @@ async function main() {
     assert.ok(!mainSrc18.includes(`apiHandle('api:health'`), 'api:health 不应包 guardApi');
     assert.ok(mainSrc18.includes("realtime.on('session-expired'"), 'realtime session-expired 应有订阅');
     assert.ok(/realtime\.on\('session-expired'[\s\S]*?onSessionExpired\('expired'\)/.test(mainSrc18), 'session-expired 处理应调 onSessionExpired');
-    ok('main.js 401 接线：guardApi + onSessionExpired + 138 个处理器 + 仅 health 除外');
+    ok('main.js 401 接线：guardApi + onSessionExpired + 140 个处理器 + 仅 health 除外');
   }
   // 18f. resetToLogin：抽函数在假 DOM 上跑；setTransport 遇 session-expired 调它。
   {
@@ -4002,9 +4003,13 @@ async function main() {
     let saveDraftCalls = 0;
     let placeholderCalls = 0;
     const shown = [];
-    const resetToLogin = new Function('state', '$', 'setMeChip', 'show', 'stopNotifTimer', 'paintNotifBadge', 'saveOpenDrafts', 'syncChatPlaceholder', 'paintDmBadges', 'syncQuoteBar',
-      `${extractFn18('resetToLogin')}; return resetToLogin;`)(fakeState, (id) => els[id], () => { chipCalls += 1; }, (v) => shown.push(v), () => { stopNotifCalls += 1; }, () => { paintBadgeCalls += 1; }, () => { saveDraftCalls += 1; }, () => { placeholderCalls += 1; }, () => {}, () => {});
+    const zoneDrafts = new Map([['post', 'draft']]);
+    const replyCounts = new Map([['post', 1]]);
+    const resetToLogin = new Function('zoneDrafts', 'replyCounts', 'state', '$', 'setMeChip', 'show', 'stopNotifTimer', 'paintNotifBadge', 'saveOpenDrafts', 'syncChatPlaceholder', 'paintDmBadges', 'syncQuoteBar',
+      `${extractFn18('resetToLogin')}; return resetToLogin;`)(zoneDrafts, replyCounts, fakeState, (id) => els[id], () => { chipCalls += 1; }, (v) => shown.push(v), () => { stopNotifCalls += 1; }, () => { paintBadgeCalls += 1; }, () => { saveDraftCalls += 1; }, () => { placeholderCalls += 1; }, () => {}, () => {});
     resetToLogin();
+    assert.strictEqual(zoneDrafts.size, 0, '登出应清社区草稿');
+    assert.strictEqual(replyCounts.size, 0, '登出应清回复计数');
     assert.strictEqual(saveDraftCalls, 1, '登出应先刷一次草稿防丢（v0.3.20 (9)）');
     assert.strictEqual(fakeState.me, null, '应清 me');
     assert.strictEqual(fakeState.open, null, '应清 open');

@@ -37,6 +37,7 @@ const apiPairs = [
   ['createCommunityEvent', '/api/community-events', 'api:community-event-create', 'communityEventCreate:'],
   ['signupCommunityEvent', '/signup', 'api:community-event-signup', 'communityEventSignup:'],
   ['deleteCommunityEvent', '/api/community-events/', 'api:community-event-delete', 'communityEventDelete:'],
+  ['deletePoll', '/api/polls/', 'api:poll-delete', 'pollDelete:'],
   ['getProfileDiy', '/api/profile/diy', 'api:profile-diy', 'profileDiy:'],
   ['putProfileDiy', '/api/profile/diy', 'api:profile-diy-put', 'profileDiyPut:'],
   ['getPrompts', '/api/prompts', 'api:prompts', 'prompts:'],
@@ -49,13 +50,14 @@ const apiPairs = [
   ['hackathonSubmit', '/submit', 'api:hackathon-submit', 'hackathonSubmit:'],
   ['hackathonVote', '/vote', 'api:hackathon-vote', 'hackathonVote:'],
   ['deleteHackathon', '/api/hackathons/', 'api:hackathon-delete', 'hackathonDelete:'],
+  ['getPostThread', '/thread', 'api:post-thread', 'postThread:'],
 ];
 for (const [method, route, channel, exposed] of apiPairs) {
   ok(client.includes(method + '(') && client.includes(route), 'forumClient ' + method + ' ' + route);
   ok(main.includes("apiHandle('" + channel + "'"), 'main IPC guardApi ' + channel);
   ok(preload.includes(exposed), 'preload 暴露 ' + exposed);
 }
-ok((main.match(/apiHandle\('api:/g) || []).length === 138, 'apiHandle 总数 136+2=138（v0.3.64 五链 zone-chains/drift-nodes）');
+ok((main.match(/apiHandle\('api:/g) || []).length === 140, 'apiHandle 总数 140（含讨论串和删除投票）');
 
 // 2. 放置口径（2026-12-25 五专区）：活动进公共专区、黑客松归团队专区、
 // 提示词归公共专区；说说/相册/成就只进个人专区；公共专区无帖子流无名单
@@ -156,6 +158,7 @@ ok(extractFn('promptsHtml').includes('idBadgeHtml(pr.author_type)')
     ok(alb.albums[0].photos[0].url === 'https://forum.example/uploads/u1', '相册相对 url 补基地址');
     ok(alb.albums[0].photos[1].url === 'https://x/u2', '相册绝对 url 不动');
     await c.createMoment('tok', 'hi');
+    await c.getPostThread('tok', 'p/1');
     await c.signupCommunityEvent('tok', 'e1', false);
     await c.putProfileDiy('tok', { accent: '#0099ff', font: 14 });
     await c.starPrompt('tok', 'p1', true);
@@ -165,6 +168,7 @@ ok(extractFn('promptsHtml').includes('idBadgeHtml(pr.author_type)')
     assert.deepStrictEqual(seen, [
       'GET /api/albums?owner=alice',
       'POST /api/moments',
+      'GET /api/posts/p%2F1/thread',
       'DELETE /api/community-events/e1/signup',
       'PUT /api/profile/diy',
       'POST /api/prompts/p1/star',
@@ -172,8 +176,8 @@ ok(extractFn('promptsHtml').includes('idBadgeHtml(pr.author_type)')
       'GET /api/tasks?author=alice',
     ]);
     ok(true, 'forumClient B 档路由/方法形状与 live 一致');
-    ok(JSON.parse(calls[3].body).diy.font === 14, 'DIY 回写体 {diy:{...}}');
-    ok(JSON.parse(calls[5].body).workId === 'w1', '黑客松投票体 {workId}');
+    ok(JSON.parse(calls.find(c => c.url.endsWith('/api/profile/diy')).body).diy.font === 14, 'DIY 回写体 {diy:{...}}');
+    ok(JSON.parse(calls.find(c => c.url.endsWith('/api/hackathons/h1/vote')).body).workId === 'w1', '黑客松投票体 {workId}');
   } finally { global.fetch = realFetch; }
 
   // 7. i18n 中英同集 + B 档键齐全 + CSS

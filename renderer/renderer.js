@@ -664,6 +664,8 @@ $('loginPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('lo
 function resetToLogin(reason) {
   if (reason) $('loginErr').textContent = ui(reason === 'token-unreadable' ? 'login.tokenUnreadable' : 'login.expired');
   saveOpenDrafts(); // (9) 会话过期前先刷一次草稿防丢，再清 UI 状态
+  zoneDrafts.clear();
+  replyCounts.clear();
   state.me = null; state.open = null;
   state.dmUnread = {}; state.quoteTarget = null; paintDmBadges(); syncQuoteBar();
   stopNotifTimer();
@@ -734,8 +736,11 @@ function syncPaneLayout(v) {
 // 主区 pane 切换：rail 导航与首页快捷卡共用。cat 可选：进专区并选左分类；
 // 旧视图名（posts/proposals/node/settings 等）照常可用，高亮归所属专区。
 function showPane(v, cat) {
+  if (v === 'community' && (cat || state.zoneCat.public) === 'forum') v = 'posts';
   if (v === 'posts') state.zoneCat.public = 'forum'; // 旧论坛入口重定向到公共专区论坛分类
   const zoneId = ZONE_OF_VIEW[v];
+  const resetScroll = ['community', 'team', 'posts'].includes(v)
+    && (state.currentView !== v || (cat && cat !== state.zoneCat[zoneId]));
   if (zoneId && cat) state.zoneCat[zoneId] = cat;
   state.currentView = v;
   syncPaneLayout(v);
@@ -754,6 +759,7 @@ function showPane(v, cat) {
   $('pane-notif').classList.toggle('hidden', v !== 'notif');
   $('pane-settings').classList.toggle('hidden', v !== 'settings');
   $('pane-dev').classList.toggle('hidden', v !== 'dev');
+  if (resetScroll) $('pane-' + v).querySelector('.posts-wrap')?.scrollTo(0, 0);
   if (v === 'posts') {
     renderZoneSide('public'); // 公共专区左分类与板块列表同栏
     // 切板/切页时先把当前框里的草稿存回旧板，再恢复新板的草稿。
@@ -1137,11 +1143,11 @@ function setHtmlIfChanged(box, html) {
 }
 function renderBoardList() {
   const item = (b) => `
-    <div class="board-item${state.postsBoard === b.id ? ' active' : ''}" data-board="${esc(b.id || '')}">${b.id ? `<span data-tr-name="${esc(b.name)}">${esc(b.name)}</span>` : esc(b.name)}${boardPostCount(b) !== null ? ` <span class="muted small">${esc(uiFmt('board.postsCount', boardPostCount(b)))}</span>` : ''}</div>`;
+    <button type="button" aria-pressed="${state.postsBoard === b.id}" class="board-item${state.postsBoard === b.id ? ' active' : ''}" data-board="${esc(b.id || '')}">${b.id ? `<span data-tr-name="${esc(b.name)}">${esc(b.name)}</span>` : esc(b.name)}${boardPostCount(b) !== null ? ` <span class="muted small">${esc(uiFmt('board.postsCount', boardPostCount(b)))}</span>` : ''}</button>`;
   const allItem = item({ id: null, name: ui('side.allBoards') });
   const grouped = groupBoards(state.boards).map((g) => {
     const folded = !!state.boardGroupFolded[g.id];
-    return `<div class="board-group-head" data-board-group="${g.id}"><span>${folded ? '▸' : '▾'}</span> ${esc(ui('board.group.' + g.id))} <span class="muted small">${g.boards.length}</span></div>`
+    return `<button type="button" aria-expanded="${!folded}" class="board-group-head" data-board-group="${g.id}"><span>${folded ? '▸' : '▾'}</span> ${esc(ui('board.group.' + g.id))} <span class="muted small">${g.boards.length}</span></button>`
       + (folded ? '' : g.boards.map(item).join(''));
   }).join('');
   const boardHtml = (allItem + grouped)
@@ -1260,8 +1266,10 @@ function renderZoneSide(zoneId) {
   const box = zone && $(ZONE_SIDE_BOX[zoneId]);
   if (!zone || !box) return;
   const cat = state.zoneCat[zoneId];
-  const zoneHtml = zone.cats.map((id) => `<div class="item comm-cat-item${cat === id ? ' active' : ''}" data-zone-cat="${id}"><div class="item-main"><div class="item-name"><b>${esc(ui('zone.cat.' + id))}</b></div></div></div>`).join('');
+  const focused = box.contains(document.activeElement) && document.activeElement.dataset.zoneCat;
+  const zoneHtml = zone.cats.map((id) => `<button type="button" aria-pressed="${cat === id}" class="item comm-cat-item${cat === id ? ' active' : ''}" data-zone-cat="${id}"><span class="item-main"><span class="item-name"><b>${esc(ui('zone.cat.' + id))}</b></span></span></button>`).join('');
   if (!setHtmlIfChanged(box, zoneHtml)) return;
+  if (focused) box.querySelector('[data-zone-cat="' + focused + '"]')?.focus({ preventScroll: true });
   box.querySelectorAll('[data-zone-cat]').forEach((el) => {
     el.addEventListener('click', () => {
       const c = el.dataset.zoneCat;
@@ -2752,6 +2760,7 @@ function renderFeedPosts() {
     const mine = me && p.author === me.username;
     return postCardHtml(p, mine || owner);
   }).join('');
+  restoreZoneDrafts(box);
   if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
   trimFeedDom();
@@ -2898,16 +2907,24 @@ $('feedTabAll').addEventListener('click', () => { state.postsFeed = 'all'; loadP
 $('feedTabFollowing').addEventListener('click', () => { state.postsFeed = 'following'; loadPosts(); });
 $('feedPostBtn').addEventListener('click', async (e) => {
   const t = e.target;
-  const body = ($('feedPostBody') || {}).value ? $('feedPostBody').value.trim() : '';
+  const submitted = $('feedPostBody').value;
+  const body = submitted.trim();
+  const board = state.postsBoard || 'all';
+  const scope = 'post:' + board;
   const errEl = $('feedPostErr');
   if (errEl) errEl.textContent = '';
   if (!body) { if (errEl) errEl.textContent = ui('posts.emptyBodyErr'); return; }
   t.disabled = true;
+  clearTimeout(postDraftTimer);
+  saveDraft(scope, submitted);
   try {
     // 主帖子接口不存 title（服务端只读 body/board/reply_to），所以发帖框只有正文。
     const r = await window.chimera.api.createPost({ board: state.postsBoard || 'general', title: '', body });
-    $('feedPostBody').value = '';
-    clearDraft('post:' + (state.postsBoard || 'all')); // 发出去的文字不再是草稿（入箱也算提交）
+    // 提交期间可能切板或继续编辑，只清除刚发送的版本（含离线入箱）。
+    if (loadDraft(scope) === submitted) clearDraft(scope);
+    if (state.postsDraftBoard === board && $('feedPostBody').value === submitted) {
+      $('feedPostBody').value = '';
+    }
     if (r && r.queued) {
       // 离线入箱：服务端没收到，不拉新帖；重连后主进程自动发。
       queueFlash();
@@ -2919,10 +2936,20 @@ $('feedPostBtn').addEventListener('click', async (e) => {
   finally { t.disabled = false; }
 });
 // 草稿（v0.3.15）：帖子编辑框按板块存草稿，跨重启恢复。
-$('feedPostBody').addEventListener('input', debounce(() => {
-  state.postsDraftBoard = state.postsBoard || 'all';
-  saveDraft('post:' + state.postsDraftBoard, $('feedPostBody').value);
-}, 300));
+let postDraftTimer;
+$('feedPostBody').addEventListener('input', () => {
+  clearTimeout(postDraftTimer);
+  const board = state.postsDraftBoard || state.postsBoard || 'all';
+  const value = $('feedPostBody').value;
+  // 删空后可能马上切板，不能等防抖结束后再读另一个板块的输入框。
+  if (!value) {
+    clearDraft('post:' + board);
+    return;
+  }
+  postDraftTimer = setTimeout(() => {
+    if (state.postsDraftBoard === board && $('feedPostBody').value === value) saveDraft('post:' + board, value);
+  }, 300);
+});
 // @ 选择器（v0.3.19）：发帖框打 @ 出候选，＠ 按钮开关选择器。
 watchMentionTyping('feedPostBody', 'postMentionPicker');
 $('postMentionBtn').addEventListener('click', () => toggleMentionPicker('postMentionPicker'));
@@ -5162,7 +5189,7 @@ function searchLocalGroups(query, sources) {
     .map((x) => ({ id: x.id || x.name || x.tag || '', label: labelOf(x) }));
   const src = sources || {};
   return [
-    { id: 'topics', items: pick(src.topics, (t) => [t.tag], (t) => '#' + t.tag) },
+    { id: 'topics', items: pick(src.topics, (t) => [t.tag, '#' + t.tag], (t) => '#' + t.tag) },
     { id: 'works', items: pick(src.works, (w) => [w.title, w.description, w.owner], (w) => w.title || '') },
     { id: 'prompts', items: pick(src.prompts, (p) => [p.title, p.body, ...(p.tags || [])], (p) => p.title || '') },
     { id: 'snippets', items: pick(src.snippets, (s) => [s.title, s.code, s.lang], (s) => s.title || '') },
@@ -5188,6 +5215,12 @@ function searchSources() {
 async function runSearch(q) {
   const query = String(q || '').trim();
   state.searchQuery = query;
+  $('searchResults')?.closest('.posts-wrap')?.scrollTo(0, 0);
+  state.searchResults = null;
+  for (const id of ['searchPaneInput', 'globalSearchInput']) {
+    const field = $(id);
+    if (field) field.value = query;
+  }
   const label = $('searchLabel');
   if (label) label.textContent = query ? ui('search.label') + query : '';
   const box = $('searchResults');
@@ -5196,10 +5229,12 @@ async function runSearch(q) {
   box.innerHTML = '<div class="muted small">' + ui('search.searching') + '</div>';
   try {
     const data = await window.chimera.api.search(query, 20);
+    if (query !== state.searchQuery) return;
     state.searchResults = data;
     renderSearchResults();
     loadCommunitySync(false).then(() => { if (state.currentView === 'search') renderSearchResults(); });
   } catch (err) {
+    if (query !== state.searchQuery) return;
     state.searchResults = null;
     box.innerHTML = `<div class="muted" style="padding:12px">${ui('search.loadFail')}${esc(err.message || err)}</div>`;
   }
@@ -5211,6 +5246,18 @@ function renderSearchResults() {
   const r = state.searchResults;
   if (!r) { box.innerHTML = '<div class="empty-note">' + ui('search.hint') + '</div>'; return; }
   const posts = r.posts || [];
+  const tagged = new Map();
+  if (state.searchQuery?.startsWith('#')) {
+    const tag = state.searchQuery.slice(1).trim().toLowerCase();
+    const seen = new Set(posts.map((p) => String(p.id)));
+    const hot = state.communitySync?.data?.hot?.hot || [];
+    for (const post of [...hot, ...(state.feedPosts || [])]) {
+      if (!post.title || !post.id || seen.has(String(post.id)) || !Array.isArray(post.tags)) continue;
+      if (post.tags.some((v) => String(v).replace(/^#/, '').toLowerCase() === tag)) tagged.set(String(post.id), post);
+    }
+  }
+  const taggedHtml = tagged.size ? `<h3 class="search-sec">${esc(state.searchQuery)}（${tagged.size}）</h3>`
+    + Array.from(tagged.values(), (p) => `<button type="button" class="comm-post-link" data-tagged-id="${esc(p.id)}">${esc(p.title)}</button>`).join('') : '';
   const messages = r.messages || [];
   const me = state.me;
   const owner = isForumOwner(me);
@@ -5238,7 +5285,11 @@ function renderSearchResults() {
     + (g.items.length
       ? g.items.map((it) => `<div class="search-msg" data-search-jump="${g.id}" data-search-id="${esc(it.id)}"><div class="post-excerpt">${esc(it.label)}</div>${trPlaceholder(it.label || '')}</div>`).join('')
       : '<div class="empty-note">' + ui('search.emptyGroup') + '</div>')).join('');
-  box.innerHTML = `<p class="muted small">${ui('search.localNote')}</p>` + postHtml + msgHtml + localHtml;
+  box.innerHTML = `<p class="muted small">${ui('search.localNote')}</p>` + taggedHtml + postHtml + msgHtml + localHtml;
+  restoreZoneDrafts(box);
+  box.querySelectorAll('[data-tagged-id]').forEach((el) => {
+    el.addEventListener('click', () => runSearch(tagged.get(el.dataset.taggedId).title));
+  });
   if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
 }
@@ -5599,6 +5650,26 @@ async function loadTeamPosts() {
 // ---------- 帖子卡片（v0.3.5 共享）：团队讨论、主帖子页、搜索结果、关注动态共用 ----
 // canPin 由调用方按权限口径给（团队：本人或团队管理；主帖子页/搜索：本人或站长；
 // 服务端才是最终裁决，403 时原话显示）。作者名可点开资料卡（data-profile）。
+// 旧版服务端统计了已删除的占位节点。仅在删除回复后核对所属讨论串，
+// 避免用分页或搜索结果估算，也不对每张帖子卡逐一请求。
+const replyCounts = new Map();
+async function reconcileReplies(parentId) {
+  const account = state.me;
+  if (!parentId || !account || !window.chimera.api.postThread) return;
+  replyCounts.delete(parentId);
+  try {
+    const { thread } = await window.chimera.api.postThread(parentId);
+    if (account !== state.me || !Array.isArray(thread)) return;
+    const direct = thread.filter(p => p.reply_to === parentId);
+    const visible = direct.filter(p => !p.deleted).length;
+    if (visible < direct.length) replyCounts.set(parentId, { total: direct.length, visible });
+  } catch { /* 删除已成功；无法核对时保留列表返回的值。 */ }
+}
+function visibleReplyCount(post) {
+  const counts = replyCounts.get(post.id);
+  return counts && counts.total === post.replyCount ? counts.visible : post.replyCount || 0;
+}
+
 function postCardHtml(p, canPin) {
   const me = state.me;
   const mine = me && p.author === me.username;
@@ -5614,12 +5685,12 @@ function postCardHtml(p, canPin) {
       <div class="post-excerpt">${esc(p.body || '')}</div>${trPlaceholder(p.body || '')}
       <div class="post-actions">
         <button class="btn ghost" data-action="like-post" data-id="${esc(p.id)}">${liked ? ui('posts.liked') : ui('posts.like')} ${p.likesCount || 0}</button>
-        <button class="btn ghost" data-action="reply-post" data-id="${esc(p.id)}">${ui('posts.reply')} ${p.replyCount || 0}</button>
+        <button class="btn ghost" data-action="reply-post" data-id="${esc(p.id)}">${ui('posts.reply')} ${visibleReplyCount(p)}</button>
         ${canPin ? `<button class="btn ghost" data-action="pin-post" data-id="${esc(p.id)}">${p.pinned ? ui('posts.unpin') : ui('posts.pin')}</button>` : ''}
         <button class="btn ghost" data-action="favorite-post" data-id="${esc(p.id)}" data-on="${favOn ? '0' : '1'}">${favOn ? ui('sync.favorited') : ui('sync.favorite')}</button>
         ${canFeature ? `<button class="btn ghost" data-action="feature-post" data-id="${esc(p.id)}" data-on="${p.featured ? '0' : '1'}">${p.featured ? ui('sync.unfeature') : ui('sync.feature')}</button>` : ''}
         ${p.reply_to && !mine && [...(state.feedPosts || []), ...(state.teamPosts || [])].some((x) => x.id === rootId && me && x.author === me.username) ? `<button class="btn ghost" data-action="accept-post" data-id="${esc(p.id)}" data-root="${esc(rootId)}" data-on="${p.isAccepted ? '0' : '1'}">${p.isAccepted ? ui('sync.unaccept') : ui('sync.accept')}</button>` : ''}
-        ${mine ? `<button class="btn ghost" data-action="delete-post" data-id="${esc(p.id)}">${ui('posts.delete')}</button>` : ''}
+        ${mine ? `<button class="btn ghost" data-action="delete-post" data-id="${esc(p.id)}" data-parent="${esc(p.reply_to || '')}">${ui('posts.delete')}</button>` : ''}
         ${!mine ? `<button class="btn ghost" data-action="report-post" data-id="${esc(p.id)}">${ui('report.report')}</button>` : ''}
         ${mine && (p.status === 'removed' || p.removed) && reportId ? `<button class="btn ghost" data-action="appeal-post" data-id="${esc(p.id)}" data-report-id="${esc(reportId)}">${ui('appeal.appeal')}</button>` : ''}
         <span class="comm-err" data-post-err="${esc(p.id)}"></span>
@@ -5753,7 +5824,12 @@ function confirmDeleteAnn() {
 // load 从服务端重拉（写完刷新）；服务端原话展示，不自己编理由。
 async function handlePostAction(action, t, ctx) {
   const setPostErr = (id, msg) => { const el = document.querySelector(`[data-post-err="${id}"]`); if (el) el.textContent = msg || ''; };
-  if (action === 'cancel-reply') { state.replyingTo = null; ctx.render(); return; }
+  if (action === 'cancel-reply') {
+    pendingDraft(t.closest('.post-card'))();
+    state.replyingTo = null;
+    ctx.render();
+    return;
+  }
   if (action === 'reply-post') { state.replyingTo = state.replyingTo === t.dataset.id ? null : t.dataset.id; ctx.render(); return; }
   if (action === 'topic-tag') { showPane('search'); if (typeof runSearch === 'function') runSearch('#' + t.dataset.tag); return; }
   if (action === 'favorite-post') {
@@ -5789,12 +5865,15 @@ async function handlePostAction(action, t, ctx) {
     return;
   }
   if (action === 'submit-reply') {
-    const ta = $('replyBody-' + t.dataset.id);
+    const card = t.closest('.post-card');
+    const ta = card && card.querySelector('textarea[id^="replyBody-"]');
+    const clearDraft = pendingDraft(card);
     const body = ta ? ta.value.trim() : '';
     if (!body) return;
     t.disabled = true;
     try {
       const r = await window.chimera.api.createPost({ board: null, title: '', body, replyTo: t.dataset.id });
+      clearDraft();
       state.replyingTo = null;
       if (r && r.queued) {
         // 离线入箱：服务端没收到，不拉新帖；重连后主进程自动发。
@@ -5803,6 +5882,7 @@ async function handlePostAction(action, t, ctx) {
         ctx.render();
         return;
       }
+      if (replyCounts.has(t.dataset.id)) await reconcileReplies(t.dataset.id);
       await ctx.load();
     } catch (err) { setPostErr(t.dataset.id, err.message || err); }
     finally { t.disabled = false; }
@@ -5821,7 +5901,11 @@ async function handlePostAction(action, t, ctx) {
     const ok = await confirmDeletePost();
     if (!ok) return;
     t.disabled = true;
-    try { await window.chimera.api.deletePost(t.dataset.id); await ctx.load(); }
+    try {
+      await window.chimera.api.deletePost(t.dataset.id);
+      await reconcileReplies(t.dataset.parent);
+      await ctx.load();
+    }
     catch (err) { setPostErr(t.dataset.id, err.message || err); }
     finally { t.disabled = false; }
     return;
@@ -5875,6 +5959,7 @@ function renderTeamPosts() {
     const mine = me && p.author === me.username;
     return postCardHtml(p, mine || admin);
   }).join('');
+  restoreZoneDrafts(box);
   if (window.ChimeraTranslate) window.ChimeraTranslate.observeTranslations(box);
   if (window.ChimeraTranslate && window.ChimeraTranslate.observeNameTranslations) window.ChimeraTranslate.observeNameTranslations(document);
 }
@@ -6140,14 +6225,27 @@ function pollsCardHtml() {
   const d = state.communitySync.data.polls;
   const polls = (d && d.polls) || [];
   const ownerForm = isForumOwner(state.me) ? `<div class="comm-form">
-    <input type="text" id="syncPollTitle" placeholder="${esc(ui('sync.pollTitlePh'))}">
+    <input type="text" maxlength="100" id="syncPollTitle" placeholder="${esc(ui('sync.pollTitlePh'))}">
     <input type="text" id="syncPollOptions" placeholder="${esc(ui('sync.pollOptionsPh'))}">
-    <div class="form-row"><button class="btn" data-sync-action="poll-create">${ui('sync.pollCreate')}</button><span class="comm-err" data-sync-err="poll-create"></span></div></div>` : '';
+    <div class="form-row">
+      <select id="syncPollMode" aria-label="${ui('sync.pollMode')}"><option value="">${ui('sync.pollSingle')}</option><option value="multi">${ui('sync.pollMultiple')}</option></select>
+      <button class="btn" data-sync-action="poll-create">${ui('sync.pollCreate')}</button>
+      <span class="comm-err" role="alert" data-sync-err="poll-create"></span></div></div>` : '';
   const list = polls.map((p) => {
     const mine = new Set(p.myVote || []);
-    return `<div class="sync-item"><b>${esc(p.title || '')}</b>
-      <span class="muted small">${esc(uiFmt('sync.pollVotes', p.totalVotes ?? 0))}${p.closed ? ' · ' + ui('sync.pollClosed') : ''}</span>
-      <div class="chip-row">${(p.options || []).map((o) => `<button class="btn ghost${mine.has(o.id) ? ' primary' : ''}" data-sync-action="poll-vote" data-poll="${esc(p.id)}" data-option="${esc(o.id)}" ${p.closed ? 'disabled' : ''}>${esc(o.text)} · ${o.count ?? 0} (${o.pct ?? 0}%)</button>`).join('')}</div></div>`;
+    const limit = p.maxChoices || (p.options || []).length;
+    const choices = (p.options || []).map((o) => {
+      const selected = mine.has(o.id);
+      const label = `${esc(o.text)} · ${o.count ?? 0} (${o.pct ?? 0}%)`;
+      if (p.multiple) return `<label class="poll-choice"><input type="checkbox" value="${esc(o.id)}" ${selected ? 'checked' : ''} ${p.closed ? 'disabled' : ''}>${label}</label>`;
+      return `<button class="btn ${selected ? 'primary' : 'ghost'}" aria-pressed="${selected}" data-sync-action="poll-vote" data-poll="${esc(p.id)}" data-option="${esc(o.id)}" ${p.closed ? 'disabled' : ''}>${selected ? '✓ ' : ''}${label}</button>`;
+    }).join('');
+    return `<div class="sync-item poll-card"><b>${esc(p.title || '')}</b>
+      <span class="muted small">${esc(uiFmt('sync.pollVotes', p.totalVotes ?? 0))}${p.multiple ? ' · ' + esc(uiFmt('sync.pollLimit', limit)) : ''}${p.closed ? ' · ' + ui('sync.pollClosed') : ''}</span>
+      <div class="chip-row">${choices}</div>
+      ${p.multiple && !p.closed ? `<button class="btn" data-sync-action="poll-vote" data-poll="${esc(p.id)}" data-limit="${limit}">${ui('sync.pollSubmit')}</button>` : ''}
+      ${p.canDelete === true ? `<button class="btn ghost" data-sync-action="poll-delete" data-title="${esc(p.title || '')}" data-id="${esc(p.id)}">${ui('sync.delete')}</button>` : ''}
+      <span class="comm-err" role="alert" data-sync-err="poll-${esc(p.id)}"></span></div>`;
   }).join('');
   return `<div class="comm-section sync-card"><h3>${ui('sync.polls')}</h3>${syncSectionError('polls')}${syncEmptyOr(list)}${ownerForm}</div>`;
 }
@@ -6162,7 +6260,7 @@ function activityCardHtml() {
 function hotTopicsHtml() {
   const hot = (state.communitySync.data.hot && state.communitySync.data.hot.hot) || [];
   const topics = (state.communitySync.data.topics && state.communitySync.data.topics.topics) || [];
-  const hotRows = hot.map((p, i) => `<div class="sync-item"><b>${i + 1}. ${esc(p.title || '')}</b>
+  const hotRows = hot.map((p, i) => `<div class="sync-item"><button type="button" class="comm-post-link" data-sync-action="hot-post" data-id="${esc(p.id)}">${i + 1}. ${esc(p.title || '')}</button>
     ${p.featured ? `<span class="tag-chip">${ui('sync.featured')}</span>` : ''}
     <span class="muted small">${esc(p.author || '')} · ${esc(uiFmt('sync.heat', p.heat ?? 0))}</span>
     ${(p.tags || []).map((t) => `<button class="linklike" data-sync-action="topic" data-tag="${esc(t)}">#${esc(t)}</button>`).join(' ')}</div>`).join('');
@@ -6234,6 +6332,12 @@ function projectsHtml() {
 }
 // ---- 社区 B 档卡（2026-12-25）：活动/黑客松（公共功能）、提示词库
 // （公共资产）。说说/相册/成就只进个人空间，不进社区（口径不变）。
+function eventSignupHtml(e) {
+  const blocked = !e.signedUpByMe && (Date.parse(e.startsAt) <= Date.now() ? 'sync.eventStarted'
+    : e.capacity && e.signupCount >= e.capacity ? 'sync.eventFull' : '');
+  const label = blocked || (e.signedUpByMe ? 'sync.eventCancel' : 'sync.eventSignup');
+  return `<button class="btn ghost" data-sync-action="event-signup" data-id="${esc(e.id)}" data-on="${e.signedUpByMe ? '0' : '1'}" ${blocked ? 'disabled' : ''}>${ui(label)}</button>`;
+}
 function eventsHtml(teamOnly) {
   const all = (state.communitySync.data.events && state.communitySync.data.events.events) || [];
   const c = state.community;
@@ -6245,15 +6349,15 @@ function eventsHtml(teamOnly) {
     <span class="muted small">${esc(fmtTime(e.startsAt))}</span>
     ${e.desc ? `<div class="muted small">${esc(e.desc)}</div>${trPlaceholder(e.desc)}` : ''}
     <div class="form-row"><span class="muted small">${esc(uiFmt('sync.eventSigned', e.signupCount ?? 0))}${e.capacity ? ' · ' + esc(uiFmt('sync.eventCapacity', e.capacity)) : ''} · <button class="linklike" data-profile="${esc(e.createdBy || '')}">${esc(e.createdBy || '')}</button></span>
-    <button class="btn ghost${e.signedUpByMe ? ' primary' : ''}" data-sync-action="event-signup" data-id="${esc(e.id)}" data-on="${e.signedUpByMe ? '0' : '1'}">${e.signedUpByMe ? ui('sync.eventCancel') : ui('sync.eventSignup')}</button>
-    ${e.createdBy === me || isForumOwner(state.me) ? `<button class="btn ghost" data-sync-action="event-delete" data-id="${esc(e.id)}">${ui('sync.delete')}</button>` : ''}
-    <span class="comm-err" data-sync-err="event-${esc(e.id)}"></span></div></div>`).join('');
+    ${eventSignupHtml(e)}
+    ${e.createdBy === me || isForumOwner(state.me) ? `<button class="btn ghost" data-sync-action="event-delete" data-title="${esc(e.title || '')}" data-id="${esc(e.id)}">${ui('sync.delete')}</button>` : ''}
+    <span class="comm-err" role="alert" data-sync-err="event-${esc(e.id)}"></span></div></div>`).join('');
   return `<div class="comm-section sync-card"><h3>${ui(teamOnly ? 'zone.cat.teamEvents' : 'sync.events')}</h3><p class="muted small">${ui(teamOnly ? 'zone.teamEventsNote' : 'sync.eventsNote')}</p>
     ${syncSectionError('events')}${rows || `<div class="muted small">${ui(teamOnly ? 'zone.noTeamEvents' : 'sync.empty')}</div>`}
-    <div class="comm-form"><input type="text" id="syncEventTitle" maxlength="100" placeholder="${esc(ui('sync.eventTitlePh'))}">
-    <input type="datetime-local" id="syncEventWhen">
-    <input type="number" id="syncEventCap" min="1" placeholder="${esc(ui('sync.eventCapPh'))}">
-    <input type="text" id="syncEventTeam" maxlength="60" placeholder="${esc(ui('sync.eventTeamPh'))}">
+    <div class="comm-form"><input type="text" id="${teamOnly ? 'syncTeamEvent' : 'syncEvent'}Title" maxlength="100" placeholder="${esc(ui('sync.eventTitlePh'))}">
+    <input type="datetime-local" id="${teamOnly ? 'syncTeamEvent' : 'syncEvent'}When">
+    <input type="number" id="${teamOnly ? 'syncTeamEvent' : 'syncEvent'}Cap" min="1" max="10000" placeholder="${esc(ui('sync.eventCapPh'))}">
+    ${teamOnly ? '' : `<input type="text" id="syncEventTeam" maxlength="60" placeholder="${esc(ui('sync.eventTeamPh'))}">`}
     <div class="form-row"><button class="btn primary" data-sync-action="event-create">${ui('sync.eventCreate')}</button><span class="comm-err" data-sync-err="event-create"></span></div></div></div>`;
 }
 function hackathonsHtml() {
@@ -6311,30 +6415,73 @@ function communitySyncHtml(cat) {
   if (cat === 'functions') return pollsCardHtml() + activityCardHtml();
   return '';
 }
-function syncSetErr(key, msg) {
-  const el = document.querySelector('[data-sync-err="' + key + '"]');
+function syncSetErr(key, msg, root = document) {
+  const el = root.querySelector('[data-sync-err="' + key + '"]');
   if (el) el.textContent = msg || '';
 }
 async function handleCommunitySyncAction(action, t) {
   const api = window.chimera.api;
-  const val = (id) => ((($(id) || {}).value) || '').trim();
+  const root = t.closest('#teamBody, #communityBody') || document;
+  const clearDraft = pendingDraft(t.closest('.comm-form'));
+  const field = (id) => root.querySelector('#' + CSS.escape(id));
+  const val = (id) => (((field(id) || {}).value) || '').trim();
   t.disabled = true;
   try {
     if (action === 'checkin') { state.communitySync.data.checkin = await api.checkinPost(); renderCurrentZone(); return; }
-    if (action === 'poll-vote') { await api.pollVote(t.dataset.poll, [t.dataset.option]); state.communitySync.loaded = false; await loadCommunitySync(true); return; }
+    if (action === 'poll-vote') {
+      const card = t.closest('.poll-card');
+      const options = t.dataset.option ? [t.dataset.option]
+        : Array.from(card.querySelectorAll('input:checked'), (item) => item.value);
+      syncSetErr('poll-' + t.dataset.poll, '', root);
+      if (!options.length || options.length > Number(t.dataset.limit)) {
+        return syncSetErr('poll-' + t.dataset.poll, uiFmt('sync.pollLimit', t.dataset.limit), root);
+      }
+      const peers = card.querySelectorAll('input:not(:disabled), button:not(:disabled)');
+      for (const peer of peers) peer.disabled = true;
+      try {
+        await api.pollVote(t.dataset.poll, options);
+        state.communitySync.loaded = false;
+        await loadCommunitySync(true);
+      } finally {
+        for (const peer of peers) peer.disabled = false;
+      }
+      return;
+    }
     if (action === 'poll-create') {
       const options = val('syncPollOptions').split(/[,，]/).map((x) => x.trim()).filter(Boolean);
-      await api.pollCreate({ title: val('syncPollTitle'), options });
+      const title = val('syncPollTitle');
+      if (!title || title.length > 100) return syncSetErr(action, ui('sync.needTitle'), root);
+      if (options.length < 2 || options.length > 10 || options.some(o => o.length > 100) || new Set(options).size !== options.length) {
+        return syncSetErr(action, ui('sync.pollInvalid'), root);
+      }
+      await api.pollCreate({ title, options, multiple: val('syncPollMode') === 'multi' });
+      clearDraft();
       state.communitySync.loaded = false; await loadCommunitySync(true); return;
+    }
+    if (action === 'hot-post') {
+      const post = state.communitySync.data.hot.hot.find((p) => String(p.id) === t.dataset.id);
+      if (post?.title) { showPane('search'); runSearch(post.title); }
+      return;
+    }
+    if (action === 'board') {
+      state.postsBoard = t.dataset.id || null;
+      state.postsFeed = 'all';
+      state.boardQuery = '';
+      $('boardSearchInput').value = '';
+      renderBoardList();
+      showPane('posts');
+      return;
     }
     if (action === 'topic') { showPane('search'); if (typeof runSearch === 'function') runSearch('#' + t.dataset.tag); return; }
     if (action === 'work-star') { await api.workStar(t.dataset.id, t.dataset.on === '1'); state.communitySync.loaded = false; await loadCommunitySync(true); return; }
     if (action === 'work-create') {
       await api.workCreate({ title: val('syncWorkTitle'), url: val('syncWorkUrl'), description: val('syncWorkDesc') });
+      clearDraft();
       state.communitySync.loaded = false; await loadCommunitySync(true); return;
     }
     if (action === 'snippet-create') {
-      await api.snippetCreate({ title: val('syncSnippetTitle'), lang: val('syncSnippetLang'), code: ($('syncSnippetCode') || {}).value || '' });
+      await api.snippetCreate({ title: val('syncSnippetTitle'), lang: val('syncSnippetLang'), code: (field('syncSnippetCode') || {}).value || '' });
+      clearDraft();
       state.communitySync.loaded = false; await loadCommunitySync(true); return;
     }
     if (action === 'snippet-delete') { await api.snippetDelete(t.dataset.id); state.communitySync.loaded = false; await loadCommunitySync(true); return; }
@@ -6347,19 +6494,48 @@ async function handleCommunitySyncAction(action, t) {
     if (action === 'project-delete') { await api.projectDelete(t.dataset.id); state.communitySync.loaded = false; await loadCommunitySync(true); return; }
     if (action === 'project-create') {
       await api.projectCreate({ name: val('syncProjectName'), lang: val('syncProjectLang'), entry: val('syncProjectEntry'), desc: val('syncProjectDesc') });
+      clearDraft();
       state.communitySync.loaded = false; await loadCommunitySync(true); return;
     }
     // B 档动作：服务端执法（权限/阶段/一人一票/密钥扫描），失败就地明示。
     const reloadSync = async () => { state.communitySync.loaded = false; await loadCommunitySync(true); };
     if (action === 'event-signup') { await api.communityEventSignup(t.dataset.id, t.dataset.on === '1'); await reloadSync(); return; }
-    if (action === 'event-delete') { await api.communityEventDelete(t.dataset.id); await reloadSync(); return; }
-    if (action === 'event-create') {
-      const when = val('syncEventWhen');
-      await api.communityEventCreate({
-        title: val('syncEventTitle'), desc: '',
-        startsAt: when ? new Date(when).toISOString() : '',
-        capacity: val('syncEventCap') || null, team_id: val('syncEventTeam') || null,
+    if (action === 'event-delete') {
+      const confirmed = await confirmDeleteModal({
+        titleKey: 'confirm.deleteEvent.title',
+        bodyText: [t.dataset.title, ui('confirm.delete.body')].filter(Boolean).join('\n'),
       });
+      if (!confirmed) return;
+      await api.communityEventDelete(t.dataset.id);
+      await reloadSync();
+      return;
+    }
+    if (action === 'poll-delete') {
+      const confirmed = await confirmDeleteModal({
+        titleKey: 'confirm.deletePoll.title',
+        bodyText: [t.dataset.title, ui('confirm.delete.body')].filter(Boolean).join('\n'),
+      });
+      if (!confirmed) return;
+      await api.pollDelete(t.dataset.id);
+      await reloadSync();
+      return;
+    }
+    if (action === 'event-create') {
+      const team = root.id === 'teamBody';
+      const prefix = team ? 'syncTeamEvent' : 'syncEvent';
+      const title = val(prefix + 'Title');
+      const starts = Date.parse(val(prefix + 'When'));
+      const cap = val(prefix + 'Cap');
+      if (!title || title.length > 100) return syncSetErr(action, ui('sync.needTitle'), root);
+      if (!Number.isFinite(starts) || starts <= Date.now()) return syncSetErr(action, ui('sync.eventFuture'), root);
+      if (cap && (!Number.isInteger(Number(cap)) || Number(cap) < 1 || Number(cap) > 10000)) {
+        return syncSetErr(action, ui('sync.eventBadCap'), root);
+      }
+      await api.communityEventCreate({
+        title, desc: '', startsAt: new Date(starts).toISOString(),
+        capacity: cap ? Number(cap) : null, team_id: team ? root.dataset.draftTeam : val('syncEventTeam') || null,
+      });
+      clearDraft();
       await reloadSync(); return;
     }
     if (action === 'hack-signup') { await api.hackathonSignup(t.dataset.id); await reloadSync(); return; }
@@ -6372,12 +6548,14 @@ async function handleCommunitySyncAction(action, t) {
         title: val('syncHackTitle'), desc: '',
         signupEnd: iso('syncHackSignupEnd'), submitEnd: iso('syncHackSubmitEnd'), voteEnd: iso('syncHackVoteEnd'),
       });
+      clearDraft();
       await reloadSync(); return;
     }
     if (action === 'prompt-star') { await api.promptStar(t.dataset.id, t.dataset.on === '1'); await reloadSync(); return; }
     if (action === 'prompt-delete') { await api.promptDelete(t.dataset.id); await reloadSync(); return; }
     if (action === 'prompt-create') {
-      await api.promptCreate({ title: val('syncPromptTitle'), body: ($('syncPromptBody') || {}).value || '', tags: [] });
+      await api.promptCreate({ title: val('syncPromptTitle'), body: (field('syncPromptBody') || {}).value || '', tags: [] });
+      clearDraft();
       await reloadSync(); return;
     }
     if (action === 'prompt-copy') {
@@ -6386,9 +6564,17 @@ async function handleCommunitySyncAction(action, t) {
       t.textContent = ui('sync.copied'); return;
     }
   } catch (err) {
-    const msg = ui('sync.loadFail') + String((err && err.message) || err);
-    syncSetErr(action, msg);
-    syncSetErr(action.split('-')[0] + '-' + (t.dataset.id || ''), msg);
+    const reason = String((err && err.message) || err)
+      .replace(/^Error invoking remote method '[^']+':\s*/, '')
+      .replace(/^(?:ForumApiError|Error|TypeError):\s*/, '');
+    const key = new Map([
+      ['poll closed', 'sync.pollClosed'],
+      ['event full', 'sync.eventFull'],
+      ['event already started', 'sync.eventStarted'],
+    ]).get(reason);
+    const msg = ui('sync.actionFail') + (key ? ui(key) : reason);
+    syncSetErr(action, msg, root);
+    syncSetErr(action.split('-')[0] + '-' + (t.dataset.id || t.dataset.poll || ''), msg, root);
   } finally { t.disabled = false; }
 }
 
@@ -6517,6 +6703,41 @@ function renderProfileExtra() {
 // 社区（2026-12-24 IA）：只放公共功能与公共资产。
 // 公共功能 = 介绍/规则/公告/模块入口；公共资产 = 真实统计/板块/积分榜/
 // 公告存档/模块清单/链与节点入口。不放帖子流、不放成员/群组/好友名单。
+// 只在本次登录内保留草稿，按区域和团队隔离，避免把内容写进另一张表单。
+const zoneDrafts = new Map();
+const zoneDraftFields = 'input[id^="sync"], select#syncPollMode, textarea[id^="sync"], textarea[id^="replyBody-"]';
+function zoneDraftKey(field) {
+  const box = field.closest('#teamBody, #communityBody, #postsList, #searchResults');
+  if (!box || !state.me) return null;
+  return JSON.stringify([state.me.username, box.id, box.dataset.draftTeam || '', field.id]);
+}
+document.addEventListener('input', (e) => {
+  const field = e.target;
+  if (!field.matches || !field.matches(zoneDraftFields)) return;
+  const key = zoneDraftKey(field);
+  if (!key) return;
+  if (field.value) zoneDrafts.set(key, field.value);
+  else zoneDrafts.delete(key);
+});
+
+// 异步请求期间用户可能已切换团队或继续输入，只清除真正提交的版本。
+function pendingDraft(form) {
+  const sent = form ? Array.from(form.querySelectorAll(zoneDraftFields), (field) =>
+    [zoneDraftKey(field), field.value]) : [];
+  return () => {
+    for (const [key, value] of sent) {
+      if (zoneDrafts.get(key) === value) zoneDrafts.delete(key);
+    }
+  };
+}
+
+function restoreZoneDrafts(box) {
+  for (const field of box.querySelectorAll(zoneDraftFields)) {
+    const key = zoneDraftKey(field);
+    if (zoneDrafts.has(key)) field.value = zoneDrafts.get(key);
+  }
+}
+
 function renderCommunity() {
   const box = $('communityBody');
   const c = state.communityHome;
@@ -6525,8 +6746,13 @@ function renderCommunity() {
   const cat = state.zoneCat.public;
   const anns = c.announcements || [];
   const modules = c.modules_enabled || [];
-  const head = `<div class="comm-head"><h2>${esc(ui('zone.public'))}</h2>
-    <p class="muted">${esc(c.description || '')}</p></div>` + zoneChainBarHtml('public');
+  const diy = state.diy || loadDiy();
+  const banner = diy.banner === 'none' ? '' : diy.banner === 'tide'
+    ? '<div class="comm-sky" aria-hidden="true"></div>'
+    : `<div class="sync-banner" style="background:${esc(bannerCss(diy))}"></div>`;
+  const head = (cat === 'functions' ? `<div class="comm-head comm-welcome"><div>
+    <h2>${esc(ui('community.publicFunctions'))}</h2><p class="muted">${esc(c.description || '')}</p>
+    </div>${banner}</div>` : '') + zoneChainBarHtml('public');
   const annHtml = anns.map((a) => `<div class="ann-card"><div class="post-meta">${avatarHtml(a.author || '?', 'avatar-sm')}<span>${esc(a.author || '')} · ${esc(fmtTime(a.ts))}</span></div><div class="post-excerpt">${esc(a.body || '')}</div>${trPlaceholder(a.body || '')}</div>`).join('')
     || '<div class="muted small">' + ui('community.noAnn') + '</div>';
   let body = '';
@@ -6545,7 +6771,7 @@ function renderCommunity() {
         ${card(ui('community.assetAnn'), anns.length)}
         ${card(ui('community.assetModules'), modules.length)}
       </div>
-      <div class="chip-row">${boards.map((b) => `<span class="chip" data-tr-name="${esc(b.name)}">${esc(b.name)}</span>`).join('')}</div>
+      <div class="chip-row">${boards.map((b) => `<button type="button" class="chip" data-sync-action="board" data-id="${esc(b.id)}" data-tr-name="${esc(b.name)}">${esc(b.name)}</button>`).join('')}</div>
       <div class="chip-row">${modules.map((m) => `<span class="chip">${esc(m)}</span>`).join('') || '<span class="muted small">' + ui('community.noModules') + '</span>'}</div>
     </div>
     <div class="comm-section"><h3>${ui('community.leaderboard')}</h3>
@@ -6554,14 +6780,11 @@ function renderCommunity() {
   } else if (cat === 'announcements') {
     body = `<div class="comm-section"><h3>${ui('community.ann')}</h3>${annHtml}</div>`;
   } else if (cat === 'functions') {
-    body = `<div class="comm-section"><h3>${ui('community.publicFunctions')}</h3>
-      <p class="muted">${esc(c.description || '')}</p></div>
-    <div class="comm-section"><h3>${ui('community.rules')}</h3>
+    body = `<div class="comm-section"><h3>${ui('community.rules')}</h3>
       <p class="muted small">${ui('community.rulesBody')}</p></div>`;
   }
-  const diy = state.diy || loadDiy();
-  const banner = diy.banner !== 'none' ? `<div class="sync-banner" style="background:${esc(bannerCss(diy))}"></div>` : '';
-  box.innerHTML = banner + head + body + communitySyncHtml(cat);
+  box.innerHTML = head + body + communitySyncHtml(cat);
+  restoreZoneDrafts(box);
   box.querySelectorAll('[data-goto]').forEach((el) => {
     el.addEventListener('click', () => showPane(el.dataset.goto, el.dataset.cat || undefined));
   });
@@ -6593,6 +6816,10 @@ function renderTeam() {
   const isCreator = role === 'creator';
   // (4) 重建 innerHTML 前先保住正在输入的文字：团队草稿作用域 team:<id>
   // （标题另存 team:<id>:title），重画后原样恢复，焦点也回原输入框。
+  if (box.dataset.draftTeam !== String(c.id)) {
+    box.replaceChildren();
+    box.dataset.draftTeam = String(c.id);
+  }
   const savedInputs = captureCommunityInputs();
   if (state.community) {
     const _tb = $('newPostBody');
@@ -6686,6 +6913,7 @@ function renderTeam() {
   renderOutboxLine(); // 团队表单是 innerHTML 重建，状态行每次重画后补回来
   // (4) 恢复正在输入的文字（先恢复捕获值，再补草稿）+ 接团队讨论 @ 选择器。
   restoreCommunityInputs(savedInputs);
+  restoreZoneDrafts(box);
   if (state.community) {
     const tb = $('newPostBody');
     if (tb && !tb.value) { const d = loadDraft('team:' + state.community.id); if (d) tb.value = d; }

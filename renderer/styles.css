@@ -533,6 +533,12 @@ select {
 /* 社区 / 团队（v0.3.1 只读 v1；v0.3.4 可交互） */
 .comm-head h2 { margin: 2px 0 4px; font-size: 20px; }
 .chip-row { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 12px; }
+.poll-card, .poll-card .btn, .poll-choice { overflow-wrap: anywhere; }
+.poll-card .btn { max-width: 100%; white-space: normal; }
+.poll-choice { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.poll-choice input { width: auto; margin: 0; }
+.poll-choice:has(:checked) { border-color: var(--cyan); }
+.poll-choice:has(:disabled) { cursor: default; }
 .ann-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 14px; margin-bottom: 10px; }
 .member-list, .group-list { display: flex; flex-direction: column; gap: 2px; margin-bottom: 12px; }
 .member-item { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: var(--r-md); }
@@ -895,7 +901,7 @@ html[lang="en"] .nav-btn { font-size: 9px; letter-spacing: -0.3px; white-space: 
 html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
 
 /* ---------- 分类改造（2026-12-24）：列表栏/在线栏跟模块走 ----------
-   showPane 切 #layout 的 pane-*/layout-* class：
+   showPane 切换 #layout 的视图和布局类：
    conv=会话分类+在线栏，posts=板块（无在线栏），community=成员与群组+在线栏，
    其余模块 layout-full：列表栏与在线栏都隐藏、主区占满，不占用其他模块。 */
 #layout.layout-list { grid-template-columns: 348px minmax(0, 1fr); }
@@ -1058,6 +1064,106 @@ html[lang="en"] .nav-btn[data-view="dev"] { font-size: 8.5px; }
 #topbar { backdrop-filter: none; }
 .tab { transition: background 0.15s, color 0.15s, border-color 0.15s; }
 .msg .thumb { background: var(--surface-2); }
+/* 社区、论坛与团队没有右栏，宽度优先留给阅读与编辑。 */
+#layout:is(.pane-community, .pane-posts, .pane-team) {
+  grid-template-columns: clamp(210px, 21vw, 290px) minmax(0, 1fr);
+}
+:is(#pane-community, #pane-team, #pane-posts) .posts-wrap {
+  padding: 18px clamp(16px, 3vw, 44px) 36px;
+  scrollbar-gutter: stable;
+}
+:is(#communityBody, #teamBody, #postsList) {
+  max-width: 960px;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+:where(button.comm-cat-item, button.board-item, button.board-group-head) {
+  display: block;
+  background: transparent;
+  border: none;
+  color: var(--text-2);
+  width: 100%;
+  text-align: start;
+}
+button.comm-cat-item { min-height: 38px; padding-inline: 14px; contain-intrinsic-size: auto 38px; }
+.comm-cat-item.active .item-name { color: var(--blue); }
+button.board-item { width: calc(100% - 12px); }
+button.board-group-head { min-height: 32px; }
+.nav-btn[data-view="tide"] { font-size: 10px; padding-inline: 1px; }
+:is(#pane-posts, #pane-community, #pane-team) .posts-wrap > :is(.list-head, .search-pane-input, .feed-tabs, .comm-form) {
+  width: 100%;
+  max-width: 960px;
+  margin-inline: auto;
+  padding-inline: 0;
+}
+#teamBody .ledger-body { font-size: 14px; line-height: 1.7; padding-inline-end: 0.5em; overflow-wrap: anywhere; }
+:is(#pane-posts, #pane-community, #pane-team) :is(.btn.primary, .feed-tab.active),
+.nav-btn:is([data-view="community"], [data-view="team"]).active {
+  background: color-mix(in srgb, var(--blue) 70%, #102342);
+  color: white;
+}
+:is(#pane-posts, #pane-community, #pane-team) .btn.primary:hover {
+  background: color-mix(in srgb, var(--blue) 56%, #102342);
+}
+[data-theme="light"] :is(.comm-cat-item.active .item-name, .board-item.active) { color: #095ca7; }
+:is(.comm-cat-item, .board-item, .board-group-head, .comm-post-link, button.chip):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.comm-welcome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--r-md);
+}
+.comm-welcome > :first-child { padding: 18px 22px; }
+.comm-welcome p { margin: 6px 0 0; font-size: 14px; line-height: 1.65; }
+.comm-welcome :is(.comm-sky, .sync-banner) {
+  flex: 0 0 45%;
+  align-self: stretch;
+  min-height: 106px;
+  height: auto;
+  margin: 0;
+  border-radius: 0;
+  mask-image: linear-gradient(to right, transparent, black 35%);
+}
+.comm-sky { background: url('./assets/community-sky.svg') 65% center / cover no-repeat; }
+:is(#communityBody, #teamBody) .comm-section { margin: 22px 0 8px; }
+:is(#communityBody, #teamBody) .comm-section > h3 { margin-bottom: 12px; font-size: 16px; }
+:is(#communityBody, #teamBody) .comm-section > p { line-height: 1.75; }
+#communityBody .asset-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#communityBody button.chip { cursor: pointer; }
+#communityBody button.chip:hover { background: var(--active-bg); color: var(--blue); }
+.comm-post-link {
+  display: block;
+  cursor: pointer;
+  text-align: start;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.6;
+  padding: 5px 0;
+  overflow-wrap: anywhere;
+}
+.comm-post-link:hover { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+:is(#communityBody, #teamBody) .comm-form :is(input, textarea) { min-width: 0; font: inherit; font-size: 14px; }
+.comm-form :is(input[type="number"], input[type="datetime-local"]) {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--input-bg);
+  padding: 9px 12px;
+}
+@media (max-width: 880px) {
+  .comm-welcome :is(.comm-sky, .sync-banner) { flex-basis: 32%; }
+  #communityBody .asset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
