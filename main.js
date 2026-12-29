@@ -967,7 +967,7 @@ function registerIpc() {
     if (!updater) return { ok: false, error: 'updater-not-ready' };
     if (!updater.hasPendingUpdate()) return { ok: false, error: 'no-pending' };
     if (!updater.applyPendingUpdate({ manual: true })) return { ok: false, error: 'apply-failed' };
-    app.relaunch();
+    if (!updater.swapScheduled) app.relaunch();
     app.quit();
     return { ok: true };
   });
@@ -1587,8 +1587,11 @@ if (!gotSingleInstanceLock) {
     resolver,
     enabled: (store.state.updater && store.state.updater.autoUpdate) !== false, // 开关默认开（v0.3.27）
   });
-  if (updater.applyPendingUpdate()) {
-    app.relaunch();
+  if (process.env.CHIMERA_SWAP_FAILED === '1') {
+    delete process.env.CHIMERA_SWAP_FAILED;
+    bugLog.error('updater', '上次退出后换版失败，保留旧版及暂存以便重试', {});
+  } else if (updater.applyPendingUpdate()) {
+    if (!updater.swapScheduled) app.relaunch();
     app.quit();
     return;
   }
@@ -1648,7 +1651,7 @@ if (!gotSingleInstanceLock) {
 
 // 退出时把暂存的新 asar 换上去（下次启动即新版）；换不上也不阻塞退出。
 app.on('before-quit', () => {
-  try { if (updater) updater.applyPendingUpdate(); } catch { /* 换不上就算了 */ }
+  try { if (updater) updater.applyPendingUpdate({ quitting: true }); } catch { /* 换不上就算了 */ }
 });
 
 app.on('window-all-closed', () => {

@@ -71,6 +71,60 @@ function temp(t) {
   return dir;
 }
 
+function lockedUpdate(t, code = 'EPERM') {
+  const userDataDir = temp(t), jobs = [];
+  const appAsarPath = path.join(userDataDir, 'app.asar');
+  fs.writeFileSync(appAsarPath, 'old');
+  const { updater } = setup(timeout, {
+    userDataDir, appAsarPath,
+    fsOrig: { ...fs, renameSync() { throw Object.assign(new Error('locked'), { code }); } },
+    scheduleSwap(job) { jobs.push(job); return true; },
+  });
+  fs.mkdirSync(updater.updatesDir, { recursive: true });
+  fs.writeFileSync(updater.pendingManifest, JSON.stringify({ ...manifest, sha256: sha256Hex('new') }));
+  fs.writeFileSync(updater.pendingAsar, 'new');
+  return { updater, jobs, appAsarPath };
+}
+
+test('Windows 正常退出只安排一次换版，保留备份并且不重开', async t => {
+  const { updater, jobs, appAsarPath } = lockedUpdate(t);
+  assert.equal(updater.applyPendingUpdate({ quitting: true }), true);
+  assert.equal(updater.applyPendingUpdate({ quitting: true }), true);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].args, null);
+  assert.equal(jobs[0].parent, process.pid);
+  assert.equal(fs.readFileSync(appAsarPath, 'utf8'), 'old');
+  assert.equal(await require('../lib/winAsarSwap').swapAfterExit({ ...jobs[0], parent: 0 }), true);
+  assert.equal(fs.readFileSync(appAsarPath, 'utf8'), 'new');
+  assert.equal(fs.readFileSync(appAsarPath + '.bak', 'utf8'), 'old');
+  assert.equal(fs.existsSync(updater.pendingAsar) || fs.existsSync(updater.pendingManifest), false);
+});
+
+test('Windows 手动重启保留启动参数，关闭自动更新时不会在退出时自动换版', t => {
+  for (const code of ['EBUSY', 'EACCES', 'EXDEV']) {
+    const { updater, jobs } = lockedUpdate(t, code);
+    updater.enabled = false;
+    assert.equal(updater.applyPendingUpdate({ quitting: true }), false);
+    assert.equal(updater.applyPendingUpdate({ manual: true }), true);
+    updater.applyPendingUpdate({ quitting: true });
+    assert.equal(jobs.length, 1);
+    assert.deepEqual(jobs[0].args, process.argv.slice(1));
+  }
+});
+
+test('Windows 等待退出期间安装包、备份、暂存或清单变动均中止换版', async t => {
+  for (const key of ['target', 'backup', 'pending', 'manifest']) {
+    const { updater, jobs, appAsarPath } = lockedUpdate(t);
+    updater.applyPendingUpdate({ quitting: true });
+    const file = key === 'backup' ? appAsarPath + '.bak' : jobs[0][key];
+    fs.writeFileSync(file, key === 'manifest' ? JSON.stringify(manifest) : 'changed');
+    assert.equal(await require('../lib/winAsarSwap').swapAfterExit({ ...jobs[0], parent: 0 }), false);
+    assert.equal(fs.readFileSync(appAsarPath, 'utf8'), key === 'target' ? 'changed' : 'old');
+    assert.equal(updater.hasPendingUpdate(), true);
+    assert.equal(fs.readdirSync(path.dirname(appAsarPath)).some(x => x.endsWith('.tmp')), false);
+  }
+});
+
 test('设置页三个接口只显示磁盘上存在的新版，禁止同版覆盖和降级', t => {
   const userDataDir = temp(t);
   const appAsarPath = path.join(userDataDir, 'app.asar');
