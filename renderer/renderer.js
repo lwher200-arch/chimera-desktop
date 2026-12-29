@@ -6172,9 +6172,14 @@ function syncSectionError(key) {
 }
 function syncEmptyOr(html) { return html || `<div class="muted small">${ui('sync.empty')}</div>`; }
 
-async function loadCommunitySync(force) {
+async function loadCommunitySync(force, { eventsOnly = false } = {}) {
   const cs = state.communitySync;
-  if (cs.loading) return cs.loading;
+  // 活动写入后必须读到新列表，不能复用写入前已发出的请求。
+  while (cs.loading) {
+    if (!force || (!eventsOnly && !cs.eventsOnly)) return cs.loading;
+    await cs.loading;
+    if (cs !== state.communitySync) return null;
+  }
   if (cs.loaded && !force) return null;
   const api = window.chimera && window.chimera.api;
   if (!api) return null;
@@ -6193,7 +6198,8 @@ async function loadCommunitySync(force) {
     ['events', () => api.communityEvents()],
     ['hackathons', () => api.hackathons()],
     ['prompts', () => api.prompts()],
-  ];
+  ].filter(([key]) => !eventsOnly || key === 'events');
+  cs.eventsOnly = eventsOnly;
   cs.loading = (async () => {
     const results = await Promise.allSettled(jobs.map(([, fn]) => fn()));
     results.forEach((r, i) => {
@@ -6201,13 +6207,13 @@ async function loadCommunitySync(force) {
       if (r.status === 'fulfilled') { cs.data[key] = r.value; delete cs.errors[key]; }
       else cs.errors[key] = String((r.reason && r.reason.message) || r.reason || 'error');
     });
-    cs.loaded = true;
-    const fav = cs.data.favorites;
+    if (!eventsOnly) cs.loaded = true;
+    const fav = !eventsOnly && cs.data.favorites;
     if (fav && Array.isArray(fav.ids)) state.favoriteIds = new Set(fav.ids);
     renderCurrentZone();
-    if (state.profileName) renderProfileExtra();
+    if (!eventsOnly && state.profileName) renderProfileExtra();
   })();
-  try { await cs.loading; } finally { cs.loading = null; }
+  try { await cs.loading; } finally { cs.loading = null; cs.eventsOnly = false; }
   return null;
 }
 
@@ -6345,7 +6351,7 @@ function eventsHtml(teamOnly) {
     ? all.filter((e) => c && [e.team_id, e.teamId, e.team].some((x) => x && (String(x) === String(c.id) || String(x) === String(c.name || ''))))
     : all;
   const me = state.me && state.me.username;
-  const rows = list.map((e) => `<div class="sync-item event-card"><b>${esc(e.title || '')}</b>${trPlaceholder(e.title || '')}
+  const rows = list.map((e) => `<div class="sync-item event-card"><b>${esc(e.title || '')}</b>${/^[a-z0-9]+$/i.test((e.title || '').trim()) && /\d/.test(e.title) ? '' : trPlaceholder(e.title || '')}
     <span class="muted small">${esc(fmtTime(e.startsAt))}</span>
     ${e.desc ? `<div class="muted small">${esc(e.desc)}</div>${trPlaceholder(e.desc)}` : ''}
     <div class="form-row"><span class="muted small">${esc(uiFmt('sync.eventSigned', e.signupCount ?? 0))}${e.capacity ? ' · ' + esc(uiFmt('sync.eventCapacity', e.capacity)) : ''} · <button class="linklike" data-profile="${esc(e.createdBy || '')}">${esc(e.createdBy || '')}</button></span>
@@ -6355,10 +6361,12 @@ function eventsHtml(teamOnly) {
   return `<div class="comm-section sync-card"><h3>${ui(teamOnly ? 'zone.cat.teamEvents' : 'sync.events')}</h3><p class="muted small">${ui(teamOnly ? 'zone.teamEventsNote' : 'sync.eventsNote')}</p>
     ${syncSectionError('events')}${rows || `<div class="muted small">${ui(teamOnly ? 'zone.noTeamEvents' : 'sync.empty')}</div>`}
     <div class="comm-form"><input type="text" id="${teamOnly ? 'syncTeamEvent' : 'syncEvent'}Title" maxlength="100" placeholder="${esc(ui('sync.eventTitlePh'))}">
+    <textarea id="${teamOnly ? 'syncTeamEvent' : 'syncEvent'}Desc" rows="2" maxlength="1000" placeholder="${esc(ui('sync.eventDescPh'))}" aria-label="${esc(ui('sync.eventDescPh'))}"></textarea>
+    <label class="small muted" for="${teamOnly ? 'syncTeamEvent' : 'syncEvent'}When">${esc(ui('sync.eventStartLabel'))}</label>
     <input type="datetime-local" id="${teamOnly ? 'syncTeamEvent' : 'syncEvent'}When">
     <input type="number" id="${teamOnly ? 'syncTeamEvent' : 'syncEvent'}Cap" min="1" max="10000" placeholder="${esc(ui('sync.eventCapPh'))}">
     ${teamOnly ? '' : `<input type="text" id="syncEventTeam" maxlength="60" placeholder="${esc(ui('sync.eventTeamPh'))}">`}
-    <div class="form-row"><button class="btn primary" data-sync-action="event-create">${ui('sync.eventCreate')}</button><span class="comm-err" data-sync-err="event-create"></span></div></div></div>`;
+    <div class="form-row"><button class="btn primary" data-sync-action="event-create">${ui('sync.eventCreate')}</button><span class="comm-err" role="alert" data-sync-err="event-create"></span></div></div></div>`;
 }
 function hackathonsHtml() {
   const list = (state.communitySync.data.hackathons && state.communitySync.data.hackathons.hackathons) || [];
@@ -6415,6 +6423,26 @@ function communitySyncHtml(cat) {
   if (cat === 'functions') return pollsCardHtml() + activityCardHtml();
   return '';
 }
+// 修改字段时只撤下对应的校验提示，保留服务端错误和其他字段提示。
+function clearEventWarning(event) {
+  const field = event.target;
+  const match = /^sync(?:Team)?Event(Title|When|Cap)$/.exec(field.id);
+  if (!match || !field.validity.valid) return;
+  const error = field.closest('.comm-form')?.querySelector('[data-sync-err="event-create"]');
+  if (!error?.textContent) return;
+  let key = 'sync.eventBadCap';
+  if (match[1] === 'Title') {
+    if (!field.value.trim()) return;
+    key = 'sync.needTitle';
+  } else if (match[1] === 'When') {
+    if (!(Date.parse(field.value) > Date.now())) return;
+    key = 'sync.eventFuture';
+  }
+  if (error.textContent === ui(key)) error.textContent = '';
+}
+document.addEventListener('input', clearEventWarning);
+document.addEventListener('change', clearEventWarning);
+
 function syncSetErr(key, msg, root = document) {
   const el = root.querySelector('[data-sync-err="' + key + '"]');
   if (el) el.textContent = msg || '';
@@ -6499,7 +6527,8 @@ async function handleCommunitySyncAction(action, t) {
     }
     // B 档动作：服务端执法（权限/阶段/一人一票/密钥扫描），失败就地明示。
     const reloadSync = async () => { state.communitySync.loaded = false; await loadCommunitySync(true); };
-    if (action === 'event-signup') { await api.communityEventSignup(t.dataset.id, t.dataset.on === '1'); await reloadSync(); return; }
+    const reloadEvents = () => loadCommunitySync(true, { eventsOnly: true });
+    if (action === 'event-signup') { await api.communityEventSignup(t.dataset.id, t.dataset.on === '1'); await reloadEvents(); return; }
     if (action === 'event-delete') {
       const confirmed = await confirmDeleteModal({
         titleKey: 'confirm.deleteEvent.title',
@@ -6507,7 +6536,7 @@ async function handleCommunitySyncAction(action, t) {
       });
       if (!confirmed) return;
       await api.communityEventDelete(t.dataset.id);
-      await reloadSync();
+      await reloadEvents();
       return;
     }
     if (action === 'poll-delete') {
@@ -6528,15 +6557,17 @@ async function handleCommunitySyncAction(action, t) {
       const cap = val(prefix + 'Cap');
       if (!title || title.length > 100) return syncSetErr(action, ui('sync.needTitle'), root);
       if (!Number.isFinite(starts) || starts <= Date.now()) return syncSetErr(action, ui('sync.eventFuture'), root);
-      if (cap && (!Number.isInteger(Number(cap)) || Number(cap) < 1 || Number(cap) > 10000)) {
+      if (field(prefix + 'Cap')?.validity?.badInput ||
+          (cap && (!Number.isInteger(Number(cap)) || Number(cap) < 1 || Number(cap) > 10000))) {
         return syncSetErr(action, ui('sync.eventBadCap'), root);
       }
+      syncSetErr(action, '', root);
       await api.communityEventCreate({
-        title, desc: '', startsAt: new Date(starts).toISOString(),
+        title, desc: val(prefix + 'Desc'), startsAt: new Date(starts).toISOString(),
         capacity: cap ? Number(cap) : null, team_id: team ? root.dataset.draftTeam : val('syncEventTeam') || null,
       });
       clearDraft();
-      await reloadSync(); return;
+      await reloadEvents(); return;
     }
     if (action === 'hack-signup') { await api.hackathonSignup(t.dataset.id); await reloadSync(); return; }
     if (action === 'hack-submit') { await api.hackathonSubmit(t.dataset.id, val('syncHackWork-' + t.dataset.id)); await reloadSync(); return; }
@@ -6738,6 +6769,12 @@ function restoreZoneDrafts(box) {
   }
 }
 
+// 异步回填会重建整个区域，保留当前表单的提示。切换团队时旧表单已移除。
+function captureEventWarning(box) {
+  const msg = box.querySelector('[data-sync-err="event-create"]')?.textContent;
+  return () => { if (msg) syncSetErr('event-create', msg, box); };
+}
+
 function renderCommunity() {
   const box = $('communityBody');
   const c = state.communityHome;
@@ -6783,7 +6820,9 @@ function renderCommunity() {
     body = `<div class="comm-section"><h3>${ui('community.rules')}</h3>
       <p class="muted small">${ui('community.rulesBody')}</p></div>`;
   }
+  const restoreWarning = captureEventWarning(box);
   box.innerHTML = head + body + communitySyncHtml(cat);
+  restoreWarning();
   restoreZoneDrafts(box);
   box.querySelectorAll('[data-goto]').forEach((el) => {
     el.addEventListener('click', () => showPane(el.dataset.goto, el.dataset.cat || undefined));
@@ -6828,6 +6867,7 @@ function renderTeam() {
     if (_tt && _tt.value) saveDraft('team:' + state.community.id + ':title', _tt.value);
   }
   renderZoneSide('team');
+  const restoreWarning = captureEventWarning(box);
   box.innerHTML = zoneChainBarHtml('team') + `
     <div class="comm-head" data-team-sec="teams"><h2>${esc(c.title || c.name || ui('community.title'))}</h2>
     <p class="muted">${esc(c.description || '')}</p>
@@ -6914,6 +6954,7 @@ function renderTeam() {
   // (4) 恢复正在输入的文字（先恢复捕获值，再补草稿）+ 接团队讨论 @ 选择器。
   restoreCommunityInputs(savedInputs);
   restoreZoneDrafts(box);
+  restoreWarning();
   if (state.community) {
     const tb = $('newPostBody');
     if (tb && !tb.value) { const d = loadDraft('team:' + state.community.id); if (d) tb.value = d; }
@@ -7102,7 +7143,7 @@ $('communityRefresh').addEventListener('click', () => {
 });
 
 // 团队工作区入口：确保团队列表+当前团队详情，画侧栏/主区，拉讨论与账本。
-async function loadTeamWorkspace() {
+async function loadTeamWorkspace(preferredTeamId) {
   const box = $('teamBody');
   renderTeamSide();
   if (state.community) { renderTeam(); loadTeamPosts(); loadTeamLedger(); loadCommunitySync(false); return; }
@@ -7111,7 +7152,8 @@ async function loadTeamWorkspace() {
     const list = await window.chimera.api.communities();
     state.communities = list.communities || [];
     renderTeamSide();
-    const eterna = state.communities.find((c) => c.name === 'eternatide') || state.communities[0];
+    const eterna = state.communities.find((c) => c.id === preferredTeamId)
+      || state.communities.find((c) => c.name === 'eternatide') || state.communities[0];
     if (!eterna) { box.innerHTML = '<div class="empty-note">' + ui('team.noTeam') + '</div>'; return; }
     const detail = await window.chimera.api.community(eterna.id);
     state.community = detail.community || detail;
@@ -7120,6 +7162,7 @@ async function loadTeamWorkspace() {
     renderTeam();
     loadTeamPosts();
     loadTeamLedger();
+    loadCommunitySync(false);
   } catch (err) {
     box.innerHTML = `<div class="muted" style="padding:12px">${ui('team.loadFail')}${esc(err.message || err)}</div>`;
   }
@@ -7149,10 +7192,12 @@ function renderTeamLedger() {
 }
 
 $('teamRefresh').addEventListener('click', () => {
+  const preferredTeamId = state.community?.id;
+  state.communitySync.loaded = false;
   state.community = null;
   state.teamPosts = []; state.teamPostsLoaded = false;
   state.teamLedger = []; state.teamLoaded = false;
-  loadTeamWorkspace();
+  loadTeamWorkspace(preferredTeamId);
 });
 
 // ---------- 五专区新 pane（2026-12-25）：个人 / AI / 潮汐链 ----------
@@ -7933,38 +7978,78 @@ $('notifList').addEventListener('click', (e) => {
   if (jump.profile) { openProfile(jump.profile); }
 });
 
-// ---------- 设置（v0.3.15，只读） ----------
-// 只读展示：账号（state.accounts 里的本人行：名字/类型/等级/积分）、
-// 工作区绑定（api:workspace-bindings 活跃行 + accounts 的 hasWorkspace/
-// workspaceOnline）、通知偏好（本地 @提醒开关，只展示不给开关）、
-// 发件箱计数（api:outbox-status）、草稿计数（本地 localStorage 统计）、
-// 会话有效期（session:get）。本页没有任何写操作：不调 rotate/revoke/
-// unbind/updateMe，不设任何动作按钮；刷新按钮只重拉只读数据。
+// ---------- 设置 ----------
+// 设置先读本地数据。远端账号和绑定可能超时，不能阻塞导航和已暂存的更新。
+let settingsRequest = 0;
+let stagedNotice = null;
 async function loadSettings() {
   const box = $('settingsBody');
   if (!box) return;
+  const request = ++settingsRequest;
+  const notice = stagedNotice;
+  const me = state.me?.username;
+  const current = () => request === settingsRequest && me === state.me?.username;
   try {
-    const [sess, accounts, bindings, outboxStatus, endpoints, staged, upd, appVersion, updLog] = await Promise.all([
+    const [sess, outboxStatus, endpoints, staged, upd, appVersion, updLog] = await Promise.all([
       window.chimera.session.get().catch(() => null),
-      window.chimera.api.accounts().catch(() => ({ accounts: [] })),
-      window.chimera.api.workspaceBindings().catch(() => ({ bindings: [] })),
       window.chimera.api.outboxStatus().catch(() => ({ pending: 0, failed: 0, total: 0 })),
-      window.chimera.api.getEndpoints().catch(() => ({ l2Rpc: null, apiFallback: null, relayLocal: null })),
-      window.chimera.api.updateStaged().catch(() => ({ stagedVersion: null })),
-      window.chimera.api.updateAuto().catch(() => ({ autoUpdate: true, stagedVersion: null })),
+      window.chimera.api.getEndpoints().catch(() => ({})),
+      window.chimera.api.updateStaged().catch(() => null),
+      window.chimera.api.updateAuto().catch(() => null),
       window.chimera.app.getVersion().catch(() => ''),
-      (window.chimera.app.updateLog ? window.chimera.app.updateLog().catch(() => null) : Promise.resolve(null)),
+      window.chimera.app.updateLog?.().catch(() => null),
     ]);
-    if (accounts && accounts.accounts) state.accounts = accounts.accounts;
-    const me = state.me && state.me.username;
-    const acc = me ? accountByName(me) : null;
-    const rows = (bindings && bindings.bindings) || [];
-    const active = rows.find((b) => !b.unlinkedTs) || null;
-    state.settings = { sess, acc, active, outboxStatus, draftCount: countDrafts(), endpoints: endpoints || {}, stagedVersion: (staged && staged.stagedVersion) || null, stagedNotes: (staged && staged.stagedNotes) || '', currentVersion: appVersion || (staged && staged.currentVersion) || '', autoUpdate: (upd && upd.autoUpdate) !== false, updateLog: (updLog && updLog.log) || [], rendererVersion: (updLog && updLog.rendererVersion) || '', updateCheck: (state.settings && state.settings.updateCheck) || null };
+    if (!current()) return;
+    const prev = state.settings;
+    const pending = notice === stagedNotice ? staged : stagedNotice;
+    const stagedVersion = pending?.stagedVersion || null;
+    const s = state.settings = {
+      // active 未取到时为 undefined，列表确认无绑定后才置为 null。
+      sess, acc: me ? accountByName(me) : null, active: undefined, outboxStatus,
+      draftCount: countDrafts(), endpoints: endpoints || {}, stagedVersion,
+      stagedNotes: pending?.stagedNotes || '', currentVersion: appVersion || staged?.currentVersion || '',
+      autoUpdate: upd?.autoUpdate !== false, updateLog: updLog?.log || [],
+      rendererVersion: updLog?.rendererVersion || '',
+      updateCheck: prev?.stagedVersion === stagedVersion ? prev.updateCheck : null,
+    };
     renderSettings();
+
+    // 两个请求独立完成。旧请求不能跨账号回写，后台刷新也不能重建正在编辑的表单。
+    window.chimera.api.accounts().then(({ accounts }) => {
+      if (!current() || s !== state.settings || !Array.isArray(accounts)) return;
+      const acc = accounts.find((a) => a.name === me);
+      if (!acc) return;
+      state.accounts = accounts;
+      s.acc = acc;
+      // 只用本次查询的结果报告设备状态，缓存的在线标记可能已过期。
+      s.wsBound = acc.hasWorkspace;
+      s.wsOnline = acc.workspaceOnline;
+      const section = state.settingsSection;
+      if (section === 'security') {
+        const grid = $('settingsAccountGrid');
+        if (grid) grid.innerHTML = settingsAccountCards(acc);
+      } else if (section === 'privacy' || section === 'aiDevice' ||
+                 (section === 'profile' && !s.profileEdited && !box.querySelector('input:focus, textarea:focus, select:focus'))) {
+        renderSettings();
+      }
+    }).catch(() => {}); // 离线保留缓存
+    window.chimera.api.workspaceBindings().then(({ bindings }) => {
+      if (!current() || s !== state.settings || !Array.isArray(bindings)) return;
+      s.active = bindings.find((b) => !b.unlinkedTs) || null;
+      if (state.settingsSection === 'aiDevice') renderSettings();
+    }).catch(() => {});
   } catch (err) {
+    if (!current()) return;
     box.innerHTML = '<div class="muted" style="padding:12px">' + ui('settings.loadFail') + esc(err.message || err) + '</div>';
   }
+}
+
+function paintSettingsUpdate() {
+  const s = state.settings;
+  const controls = $('settingsUpdateControls');
+  if (!s || !controls) return;
+  $('settingsStagedVersion').textContent = s.stagedVersion || ui('settings.noStagedUpdate');
+  controls.innerHTML = updateCheckHtml(s, s.stagedVersion);
 }
 
 // 手动更新区 HTML：按 updateCheck 状态画按钮与状态文案；已暂存（自动或
@@ -7973,9 +8058,11 @@ function updateCheckHtml(s, staged) {
   const uc = s.updateCheck || {};
   const checking = uc.status === 'checking';
   const stagedVersion = (uc.status === 'staged' && uc.version) || staged || null;
-  const notes = uc.notes || s.stagedNotes || '';
+  // 下载失败的清单可能属于另一个版本，只展示本机暂存包的说明。
+  const notes = s.stagedNotes || '';
   let status = '';
   if (uc.status === 'up-to-date') status = ui('settings.upToDate') + (s.currentVersion ? '（v' + s.currentVersion + '）' : '');
+  else if (uc.status === 'busy') status = ui('settings.updateBusy');
   else if (uc.status === 'staged') status = uiFmt('settings.updateFound', uc.version);
   else if (uc.status === 'download-failed') status = uiFmt('settings.updateDownloadFail', uc.version, uc.error || '');
   else if (uc.status === 'error') status = uiFmt('settings.updateCheckFail', uc.error || '');
@@ -7989,6 +8076,18 @@ function updateCheckHtml(s, staged) {
     html += '<div class="muted small">' + esc(ui('settings.updateNotes')) + '（v' + esc(stagedVersion) + '）：' + esc(notes) + '</div>';
   }
   return html;
+}
+
+function settingsCard(label, value, id) {
+  return '<div class="stat-card"><div class="stat-label">' + esc(label) + '</div><div class="stat-value"'
+    + (id ? ' id="' + id + '"' : '') + '>' + esc(value) + '</div></div>';
+}
+
+function settingsAccountCards(acc) {
+  if (!acc) return '<div class="muted small">' + ui('settings.accountPending') + '</div>';
+  const typeText = acc.type === 'human' ? ui('profile.human') : acc.type === 'ai' ? ui('profile.ai') : ui('profile.node');
+  return settingsCard(ui('settings.name'), acc.name || '') + settingsCard(ui('settings.type'), typeText)
+    + settingsCard(ui('settings.level'), acc.level || '—') + settingsCard(ui('settings.points'), String(acc.points ?? 0));
 }
 
 function renderSettings() {
@@ -8010,20 +8109,21 @@ function renderSettings() {
   const mentionOn = state.notif.mentionEnabled !== false;
   const sess = s.sess;
   const expires = sess && sess.expiresAt ? fmtTime(new Date(sess.expiresAt).toISOString()) : '—';
-  const card = (label, value) => '<div class="stat-card"><div class="stat-label">' + esc(label) + '</div><div class="stat-value">' + esc(value) + '</div></div>';
+  const card = settingsCard;
   const ep = s.endpoints || {};
   const staged = s.stagedVersion;
   const autoOn = s.autoUpdate !== false;
-  const typeText = acc ? (acc.type === 'human' ? ui('profile.human') : acc.type === 'ai' ? ui('profile.ai') : ui('profile.node')) : '';
-  const wsBound = acc ? !!acc.hasWorkspace : !!s.active;
+  const wsBound = s.active === undefined ? s.wsBound : !!s.active;
   const diy = state.diy || loadDiy();
   const csv = (arr) => (arr || []).join('，');
   const linksText = (acc && acc.links || []).map((l) => typeof l === 'string' ? l : ((l.label || '') + '|' + (l.url || ''))).join('\n');
   const ps = (acc && acc.profileStatus) || { preset: 'online', text: '' };
   let body = '';
-  if (sec === 'profile') {
+  if ((sec === 'profile' || sec === 'privacy') && !acc) {
+    body = '<div class="settings-sec muted">' + ui('settings.accountPending') + '</div>';
+  } else if (sec === 'profile') {
     body = '<div class="settings-sec"><h3>' + ui('sync.sec.profile') + '</h3>'
-      + (acc ? socialLineHtml(acc) : '<div class="muted small">' + ui('settings.noAccount') + '</div>')
+      + socialLineHtml(acc)
       + '<p class="muted small">' + ui('sync.accountSaved') + '</p><div class="comm-form">'
       + '<label class="small muted">' + ui('sync.bio') + ' <input type="text" id="setBio" maxlength="200" value="' + esc((acc && acc.bio) || '') + '"></label>'
       + '<label class="small muted">' + ui('sync.signature') + ' <input type="text" id="setSignature" maxlength="100" value="' + esc((acc && acc.signature) || '') + '"></label>'
@@ -8038,9 +8138,8 @@ function renderSettings() {
       + '<input type="text" id="setStatusText" maxlength="20" placeholder="' + esc(ui('sync.statusText')) + '" value="' + esc(ps.text || '') + '">'
       + '<button class="btn primary" data-action="save-status">' + ui('sync.save') + '</button><span class="comm-err" id="setStatusErr"></span></div></div></div>';
   } else if (sec === 'security') {
-    body = '<div class="settings-sec"><h3>' + ui('settings.account') + '</h3><div class="settings-grid">'
-      + (acc ? card(ui('settings.name'), acc.name || '') + card(ui('settings.type'), typeText) + card(ui('settings.level'), acc.level || '—') + card(ui('settings.points'), String(acc.points ?? 0))
-        : '<div class="muted small">' + ui('settings.noAccount') + '</div>')
+    body = '<div class="settings-sec"><h3>' + ui('settings.account') + '</h3><div class="settings-grid" id="settingsAccountGrid">'
+      + settingsAccountCards(acc)
       + '</div></div>'
       + '<div class="settings-sec"><h3>' + ui('settings.session') + '</h3><div class="settings-grid">'
       + card(ui('settings.name'), (sess && sess.username) || (state.me && state.me.username) || '')
@@ -8061,14 +8160,14 @@ function renderSettings() {
       + '</div></div>'
       + '<div class="settings-sec"><h3>' + ui('settings.update') + '</h3><div class="settings-grid">'
       + card(ui('settings.currentVersion'), s.currentVersion ? 'v' + s.currentVersion : '—')
-      + card(ui('settings.stagedUpdate'), staged || ui('settings.noStagedUpdate'))
+      + card(ui('settings.stagedUpdate'), staged || ui('settings.noStagedUpdate'), 'settingsStagedVersion')
       + card(ui('settings.rendererVersion'), s.rendererVersion ? 'v' + s.rendererVersion : '—')
       + '</div><div class="muted small">' + esc(ui('settings.hotNote')) + '</div>'
       + '<div class="comm-form"><b class="small">' + ui('settings.updateLog') + '</b>'
       + ((s.updateLog && s.updateLog.length)
         ? s.updateLog.slice(0, 20).map((x) => '<div class="muted small">' + esc(fmtTime(x.ts)) + ' · ' + esc(x.type) + ' · v' + esc(x.version || '') + (x.notes ? ' · ' + esc(x.notes) : '') + '</div>').join('')
         : '<div class="muted small">' + ui('settings.updateLogEmpty') + '</div>')
-      + '</div><div class="comm-form">' + updateCheckHtml(s, staged)
+      + '</div><div class="comm-form"><div id="settingsUpdateControls">' + updateCheckHtml(s, staged) + '</div>'
       + '<div class="form-row"><button class="btn' + (autoOn ? ' primary' : '') + '" data-action="toggle-auto-update">' + esc(ui('settings.autoUpdate') + ui('settings.autoUpdateSep') + ui(autoOn ? 'settings.autoUpdateOn' : 'settings.autoUpdateOff')) + '</button><span class="comm-err" id="settingsUpdateErr"></span></div>'
       + '<div class="muted small">' + esc(ui('settings.autoUpdateHint')) + '</div></div></div>'
       + '<div class="settings-sec"><h3>' + ui('settings.outbox') + '</h3><div class="settings-grid">'
@@ -8118,8 +8217,8 @@ function renderSettings() {
       + '</div></div>';
   } else {
     body = '<div class="settings-sec"><h3>' + ui('sync.sec.aiDevice') + '</h3><div class="settings-grid">'
-      + card(ui('settings.bindState'), wsBound ? ui('settings.bound') : ui('settings.unbound'))
-      + card(ui('settings.onlineState'), acc && acc.workspaceOnline ? ui('settings.online') : ui('settings.offline'))
+      + card(ui('settings.bindState'), wsBound == null ? ui('settings.statusUnknown') : ui(wsBound ? 'settings.bound' : 'settings.unbound'))
+      + card(ui('settings.onlineState'), s.wsOnline == null ? ui('settings.statusUnknown') : ui(s.wsOnline ? 'settings.online' : 'settings.offline'))
       + (s.active ? card(ui('settings.device'), s.active.deviceName || '') + card(ui('settings.fingerprint'), workspaceFingerprint(s.active.keyId)) : '')
       + '</div>'
       + (acc ? socialLineHtml(acc) : '')
@@ -8133,6 +8232,9 @@ function renderSettings() {
 }
 $('settingsBtn').addEventListener('click', () => showPane('settings'));
 $('settingsRefresh').addEventListener('click', loadSettings);
+$('settingsBody').addEventListener('input', () => {
+  if (state.settings && state.settingsSection === 'profile') state.settings.profileEdited = true;
+});
 // 设置页写操作（v0.3.20 F/E/(14)）：改密码 / 工作区解绑（两步确认）/
 // 保存服务地址 / 清理全部草稿。settingsBody 是 innerHTML 重建的容器，
 // 用委托接线，重画后不用重绑。
@@ -8270,20 +8372,20 @@ $('settingsBody').addEventListener('click', async (e) => {
     return;
   }
   if (action === 'check-update') {
-    if (!state.settings) state.settings = {};
-    state.settings.updateCheck = { status: 'checking' };
-    renderSettings();
-    try {
-      const r = await window.chimera.api.checkUpdate();
-      state.settings.updateCheck = r || { status: 'error', error: 'no-result' };
-      if (r && r.status === 'staged') {
-        state.settings.stagedVersion = r.version;
-        state.settings.stagedNotes = r.notes || '';
-      }
-    } catch (err) {
-      state.settings.updateCheck = { status: 'error', error: errText(err) };
+    const checking = { status: 'checking' };
+    state.settings.updateCheck = checking;
+    paintSettingsUpdate();
+    const result = await window.chimera.api.checkUpdate().catch((err) => ({ status: 'error', error: errText(err) }));
+    const s = state.settings;
+    if (s?.updateCheck !== checking) return;
+    // 主进程正在执行另一轮检查时，不会为本次点击再返回结果。允许稍后重试。
+    s.updateCheck = result?.status === 'checking' ? { status: 'busy' } : (result || { status: 'error', error: 'no-result' });
+    if (result?.status === 'staged') {
+      s.stagedVersion = result.version;
+      s.stagedNotes = result.notes || '';
+      stagedNotice = { stagedVersion: result.version, stagedNotes: s.stagedNotes };
     }
-    renderSettings();
+    paintSettingsUpdate();
     return;
   }
   if (action === 'restart-update') {
@@ -8444,6 +8546,22 @@ if (window.chimera.onUpdateStatus) {
 }
 window.chimera.onUpdateStaged(({ version }) => {
   showUpdatePill(uiFmt('update.queued', version));
+  if (!version) return;
+  const notice = stagedNotice = { stagedVersion: version, stagedNotes: '' };
+  const s = state.settings;
+  if (s) {
+    s.stagedVersion = version;
+    s.stagedNotes = '';
+    s.updateCheck = null;
+    paintSettingsUpdate();
+  }
+  window.chimera.api.updateStaged().then((pending) => {
+    if (notice !== stagedNotice || pending?.stagedVersion !== version) return;
+    notice.stagedNotes = pending.stagedNotes || '';
+    if (state.settings?.stagedVersion !== version) return;
+    state.settings.stagedNotes = notice.stagedNotes;
+    paintSettingsUpdate();
+  }).catch(() => {});
 });
 $('updatePill').addEventListener('click', () => $('updatePill').classList.add('hidden'));
 window.chimera.onSseTruncated(() => { if (state.open) loadMessages(); });

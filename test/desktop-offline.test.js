@@ -1,0 +1,241 @@
+'use strict';
+
+// Exercise the real preload, renderer and DOM with isolated IPC and no outgoing requests.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const root = path.join(__dirname, '..');
+
+if (!process.versions.electron) {
+  const { test } = require('node:test');
+  const { spawnSync } = require('node:child_process');
+  const noDisplay = process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+  test('isolated desktop window: offline settings, staged update and both event forms', {
+    skip: noDisplay && 'requires an Electron display',
+  }, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-ui-test-'));
+    try {
+      const result = spawnSync(require('electron'), ['--user-data-dir=' + dir, __filename], {
+        timeout: 35000, encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '' },
+      });
+      if (result.status !== 0) {
+        const failure = result.stderr.split('UI failure: ').at(-1).replace(/\s+/g, ' ');
+        throw Error(String(result.error || '') + result.stdout.slice(-160).trim().replace(/\s+/g,' ') + ' ' + failure.slice(-560));
+      }
+      assert.match(result.stdout, /desktop window passed/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+} else {
+  const { app, BrowserWindow, ipcMain, session } = require('electron');
+  app.disableHardwareAcceleration();
+  app.whenReady().then(run).then(() => {
+    console.log('desktop window passed');
+    app.exit(0);
+  }).catch((err) => {
+    console.error('UI failure: ' + err.stack);
+    app.exit(1);
+  });
+
+  async function run() {
+    session.defaultSession.webRequest.onBeforeRequest((req, done) => {
+      done({ cancel: /^(https?|wss?):/.test(req.url) });
+    });
+    session.defaultSession.enableNetworkEmulation({ offline: true });
+    const team = { id: 't', name: 'eternatide' };
+    const otherTeam = { id: 'other', name: 'another' };
+    const user = { name: 'tester', type: 'human', bio: 'cached' };
+    const events = [{ id: 'e1', team_id: 't', title: 'AB123', desc: 'Meet us here', startsAt: '2099-01-01' }];
+    const creates = [];
+    let releaseAccounts, releaseBindings, restarts = 0, eventLoads = 0, checkinLoads = 0;
+    const accounts = new Promise((resolve) => { releaseAccounts = resolve; });
+    const bindings = new Promise((resolve) => { releaseBindings = resolve; });
+    let checkResult = { status: 'error', error: 'offline' };
+    const handlers = {
+      'session:get': () => ({ authenticated: true, username: user.name }),
+      'api:groups': () => ({ groups: [] }),
+      'api:accounts': () => accounts,
+      'api:workspace-bindings': () => bindings,
+      'api:outbox-status': () => ({ pending: 0, failed: 0, total: 0 }),
+      'app:get-version': () => '0.3.72',
+      'app:update-log': () => ({ log: [] }),
+      'api:update-staged': () => ({ stagedVersion: '0.3.73', stagedNotes: 'Local package' }),
+      'api:update-auto': () => ({ autoUpdate: false }),
+      'api:update-check': () => checkResult,
+      'api:update-restart': () => { restarts++; return { ok: false, error: 'simulated' }; },
+      'api:communities': () => ({ communities: [team, otherTeam] }),
+      'api:community': ({ id }) => ({ community: id === otherTeam.id ? otherTeam : team }),
+      'api:checkin': () => { checkinLoads++; return {}; },
+      'api:community-events': () => { eventLoads++; return { events }; },
+      'api:community-event-create': (payload) => {
+        creates.push(payload);
+        const event = { ...payload, id: 'created' + creates.length };
+        events.push(event);
+        return { event };
+      },
+    };
+    const preload = path.join(root, 'preload.js');
+    const names = fs.readFileSync(preload, 'utf8').matchAll(/ipcRenderer\.invoke\(['"]([^'"]+)/g);
+    for (const name of new Set(Array.from(names, (match) => match[1]))) {
+      ipcMain.handle(name, (_, payload) => handlers[name]?.(payload) ?? {});
+    }
+    const win = new BrowserWindow({
+      width: 1180, height: 800, show: true,
+      webPreferences: { preload, contextIsolation: true, nodeIntegration: false },
+    });
+    const wc = win.webContents;
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.on('console-message', (_, details) => {
+      if (details.level === 'error') console.error(details.message, details.lineNumber);
+    });
+    await win.loadFile(path.join(root, 'renderer', 'index.html'));
+    console.log('loaded');
+    wc.debugger.attach();
+    await wc.debugger.sendCommand('Network.enable');
+    await wc.debugger.sendCommand('Network.emulateNetworkConditions', {
+      offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+    });
+    console.log('offline');
+    const js = async (code) => {
+      let timer;
+      try {
+        return await Promise.race([
+          wc.executeJavaScript(code),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Error('Renderer timeout: ' + code.slice(0, 100))), 4000);
+          }),
+        ]);
+      } finally { clearTimeout(timer); }
+    };
+    const wait = async (condition) => {
+      const until = Date.now() + 2400;
+      while (!(await js('Boolean(' + condition + ')'))) {
+        if (Date.now() > until) throw Error('Timed out waiting for ' + condition);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    };
+    const click = (sel) => js('document.querySelector(' + JSON.stringify(sel) + ').click()');
+    const fill = (id, value, type = 'input') => js(`(() => {
+      const field = document.getElementById(${JSON.stringify(id)});
+      field.value = ${JSON.stringify(value)};
+      field.dispatchEvent(new Event('${type}', { bubbles: true }));
+    })()`);
+
+    await wait("state.me?.username === 'tester'");
+    await click('#settingsBtn');
+    await wait("$('settingsBody').innerText.includes(ui('settings.accountPending'))");
+    assert.equal(await js("Boolean($('setBio'))"), false);
+    await click('[data-action="settings-section"][data-section="privacy"]');
+    assert.ok(await js("$('settingsBody').innerText.includes(ui('settings.accountPending'))"));
+    const device = '[data-action="settings-section"][data-section="aiDevice"]';
+    const statuses = "[...document.querySelectorAll('.settings-main .stat-value')].slice(0, 2).map(el => el.textContent)";
+    await click(device);
+    assert.deepEqual(await js(statuses), await js("[ui('settings.statusUnknown'), ui('settings.statusUnknown')]"));
+    await click('[data-action="settings-section"][data-section="security"]');
+    await wait("$('settingsStagedVersion')?.textContent === '0.3.73'");
+    await js('state.accounts = [' + JSON.stringify(user) + ']');
+    await click('[data-action="settings-section"][data-section="profile"]');
+    await click('#settingsRefresh');
+    await wait("$('setBio')?.value === 'cached'");
+    assert.equal(await js('navigator.onLine'), false);
+    console.log('profile');
+    await fill('setBio', 'local edit');
+    releaseAccounts({ accounts: [{ ...user, bio: 'server', workspaceOnline: false }] });
+    releaseBindings({ bindings: [] });
+    await wait("state.settings.acc?.bio === 'server'");
+    assert.equal(await js("$('setBio').value"), 'local edit');
+    await click(device);
+    assert.deepEqual(await js(statuses), await js("[ui('settings.unbound'), ui('settings.offline')]"));
+
+    await click('[data-action="settings-section"][data-section="security"]');
+    await wait("$('settingsStagedVersion')?.textContent === '0.3.73'");
+    assert.ok(await js("$('settingsUpdateControls').innerText.includes('Local package')"));
+    await fill('settingsApiFallback', 'https://edited.invalid');
+    await click('[data-action="check-update"]');
+    await wait("$('settingsUpdateStatus')?.textContent.includes('offline')");
+    checkResult = { status: 'checking', currentVersion: '0.3.72' };
+    await click('[data-action="check-update"]');
+    await wait("$('settingsUpdateStatus')?.textContent === ui('settings.updateBusy')");
+    assert.ok(await js(`document.querySelector('[data-action="check-update"]:enabled') !== null`));
+    checkResult = { status: 'download-failed', version: '0.3.74', notes: 'Failed package', error: 'download stopped' };
+    await click('[data-action="check-update"]');
+    await wait("$('settingsUpdateStatus')?.textContent.includes('download stopped')");
+    assert.ok(await js("$('settingsUpdateControls').innerText.includes('Local package')"));
+    assert.ok(!(await js("$('settingsUpdateControls').innerText.includes('Failed package')")));
+    await click('[data-action="restart-update"]');
+    await wait("$('settingsRestartErr')?.textContent.includes('simulated')");
+    assert.equal(restarts, 1);
+    assert.ok(await js(`document.querySelector('[data-action="restart-update"]:enabled') !== null`));
+    wc.send('update:staged', { version: '0.3.74' });
+    await wait("$('settingsStagedVersion')?.textContent === '0.3.74'");
+    assert.equal(await js("$('settingsApiFallback').value"), 'https://edited.invalid');
+    assert.ok(!(await js("$('settingsUpdateControls').innerText.includes('Local package')")));
+
+    console.log('security');
+    await js("showPane('team', 'teamEvents')");
+    await wait("document.querySelector('#teamBody .event-card b')?.textContent === 'AB123'");
+    assert.equal(eventLoads, 1);
+    const translated = await js(`(() => {
+      const saved = trPlaceholder, seen = [];
+      try {
+        trPlaceholder = (s) => { seen.push(s); return ''; };
+        eventsHtml(true);
+        return seen;
+      } finally { trPlaceholder = saved; }
+    })()`);
+    assert.ok(translated.includes('Meet us here') && !translated.includes('AB123'));
+    for (const isTeam of [true, false]) {
+      const prefix = isTeam ? 'syncTeamEvent' : 'syncEvent';
+      console.log(prefix);
+      const box = isTeam ? '#teamBody' : '#communityBody';
+      const submit = box + ' [data-sync-action="event-create"]';
+      const err = `document.querySelector('${box} [data-sync-err="event-create"]').textContent`;
+      const title = isTeam ? 'Team meetup' : 'Public meetup';
+      if (!isTeam) await js("showPane('community', 'events')");
+      await wait("$('" + prefix + "Desc') && !state.communitySync.loading");
+      await click(submit);
+      await wait(err + " === ui('sync.needTitle')");
+      await js('renderCurrentZone()');
+      assert.equal(await js(err), await js("ui('sync.needTitle')"));
+      await fill(prefix + 'Desc', 'Event details');
+      assert.ok(await js(err));
+      await fill(prefix + 'Title', title);
+      assert.equal(await js(err), '');
+      await click(submit);
+      await wait(err + " === ui('sync.eventFuture')");
+      await fill(prefix + 'When', '2099-10-10T12:05', 'change');
+      assert.equal(await js(err), '');
+      await fill(prefix + 'Cap', '10001');
+      await click(submit);
+      await wait(err + " === ui('sync.eventBadCap')");
+      await fill(prefix + 'Cap', '10');
+      const before = { eventLoads, checkinLoads };
+      assert.equal(await js(err), '');
+      await click(submit);
+      await wait(`document.querySelector('${box}').innerText.includes('${title}') && !$('${prefix}Desc').value`);
+      assert.equal(eventLoads, before.eventLoads + 1);
+      assert.equal(checkinLoads, before.checkinLoads);
+      const payload = creates.at(-1);
+      assert.equal(payload.title, title);
+      assert.equal(payload.desc, 'Event details');
+      assert.equal(payload.team_id, isTeam ? 't' : null);
+      assert.equal(payload.capacity, 10);
+      assert.equal(payload.startsAt, new Date('2099-10-10T12:05').toISOString());
+    }
+    assert.equal(creates.length, 2);
+    await js("showPane('team', 'teamEvents')");
+    await wait("state.community?.id === 't' && $('syncTeamEventDesc') && !state.communitySync.loading");
+    await fill('syncTeamEventDesc', 'draft for t');
+    await click('#teamSideList [data-team-id="other"]');
+    await wait("state.community?.id === 'other' && $('syncTeamEventDesc')?.value === ''");
+    await fill('syncTeamEventDesc', 'draft for other');
+    const beforeRefresh = eventLoads;
+    await click('#teamRefresh');
+    await wait("state.community?.id === 'other' && !state.communitySync.loading && $('syncTeamEventDesc')?.value === 'draft for other'");
+    assert.equal(eventLoads, beforeRefresh + 1);
+    await click('#teamSideList [data-team-id="t"]');
+    await wait("state.community?.id === 't' && $('syncTeamEventDesc')?.value === 'draft for t'");
+  }
+}
