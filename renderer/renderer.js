@@ -4029,8 +4029,11 @@ async function runDevOrder(action) {
   $('devOrderFields').disabled = $('devClose').disabled = true;
   $('devOrderSetup').disabled = $('devOrderWsl').disabled = $('devOrderRefresh').disabled = true;
   const started = Date.now();
-  const busyLabel = ui(action === 'setup-et' ? 'dev.settingUp' : 'dev.orderBusy');
+  let busyLabel = ui(action === 'setup-et' ? 'dev.settingUp' : 'dev.orderBusy');
   msg.textContent = busyLabel;
+  const unsubscribe = action === 'setup-et' ? window.chimera.dev.onSetupProgress?.(phase => {
+    if (epoch === devEpoch) msg.textContent = busyLabel = phase;
+  }) : null;
   const clock = window.setInterval?.(() => {
     if (epoch === devEpoch) msg.textContent = busyLabel + ' ' + Math.floor((Date.now() - started) / 1000) + ' s';
   }, 1000);
@@ -4039,6 +4042,7 @@ async function runDevOrder(action) {
     if (epoch !== devEpoch) return;
     if (r.cancelled) { msg.textContent = ui('dev.cancel'); return; }
     devClearReceipt();
+    if (r.restart) { devOrderConnection(r); msg.textContent = ui('dev.restartWsl'); return; }
     if (connect) {
       devOrderConnection(r);
       if (r.projectAuthorized) msg.textContent = ui(r.installed ? 'dev.installedEt' : 'dev.verifiedEt');
@@ -4066,12 +4070,13 @@ async function runDevOrder(action) {
       msg.textContent = (connect ? '' : id + ' · ') + (err.message || err);
     }
   } finally {
+    unsubscribe?.();
     window.clearInterval?.(clock);
     devOrderBusy = false;
     $('devOrderFields').disabled = !devHasCli;
     $('devOrderSetup').disabled = $('devOrderWsl').disabled = $('devOrderRefresh').disabled = false;
     devLog();
-    if (action === 'submit' && epoch === devEpoch) devGit();
+    if ((connect || action === 'submit') && epoch === devEpoch) devGit();
   }
 }
 // ---- EternaTide 完善（2026-12-25）：PTY 多会话 / 任务 / AI 收敛 /

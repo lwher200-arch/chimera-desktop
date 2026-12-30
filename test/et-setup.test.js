@@ -24,7 +24,7 @@ function fixture(opts = {}) {
         return opts.approve !== false;
       },
     },
-    platform: 'win32', exe,
+    platform: 'win32', exe, prepare: null,
     run: async (file, args, cwd) => {
       assert.equal(file, exe);
       assert.equal(cwd, root);

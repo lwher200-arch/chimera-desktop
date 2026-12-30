@@ -1194,7 +1194,10 @@ function registerIpc() {
   });
   const orders = new (require('./lib/etOrders').EtOrders)(devTools, {
     getToken: () => API_BASE === PRIMARY_BASE ? sessionToken() : null,
+    progress: message => sendToRenderer('dev:setup-progress', message),
+    preferred: store.state.dev?.wslDistro,
   });
+  devTools.getWsl = root => orders.wsl?.root === root ? orders.wsl : null;
   // AI 改码直写（2026-12-25）：本人 AI 经回环/收件箱目录提交改动
   // 包，待确认队列 diff 确认后落盘。身份以服务端 accounts 的
   // owner 绑定为准（60 秒缓存）；成员 AI 拒绝（P0 隔离）。回环
@@ -1351,7 +1354,40 @@ function registerIpc() {
     const selection = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
     return selection.canceled ? null : selection.filePaths[0];
   });
-  ipcMain.handle('dev:order', withProject((_e, payload) => orders.perform(payload)));
+  const performOrder = withProject(async (_e, payload) => {
+    const result = await orders.perform(payload);
+    if (process.platform === 'win32' && payload.action === 'setup-et' && !result.cancelled) {
+      store.update(s => {
+        s.dev ||= {};
+        if (result.restart) {
+          s.dev.pendingWsl = { root: payload.root, actor: currentSession().username || null, time: Date.now() };
+        } else {
+          delete s.dev.pendingWsl;
+          s.dev.wslDistro = result.wslDistro;
+        }
+      });
+    }
+    return result;
+  });
+  ipcMain.handle('dev:order', performOrder);
+  // A reboot never grants project access. Reconfirm once on the same account and root.
+  const pending = store.state.dev?.pendingWsl;
+  if (process.platform === 'win32' && pending) {
+    win.webContents.once('did-finish-load', async () => {
+      try {
+        if (Date.now() - os.uptime() * 1000 <= pending.time) return;
+        store.update(s => { delete s.dev.pendingWsl; });
+        if (Date.now() - pending.time > 7 * 86400000 || pending.root !== devTools.root()
+            || pending.actor !== (currentSession().username || null)) return;
+        const result = await performOrder(null, { action: 'setup-et', root: pending.root });
+        if (result.cancelled) return;
+        const message = result.restart ? 'Windows 仍需重启，重启后请重新打开奇美拉。' : 'et-dev 已就绪，已验证项目授权。';
+        await dialog.showMessageBox(win, { message, detail: pending.root });
+      } catch (e) {
+        if (win && !win.isDestroyed()) dialog.showMessageBox(win, { type: 'warning', message: 'et-dev 续装未完成', detail: e.message });
+      }
+    });
+  }
   // 真 PTY 多会话（2026-12-25）：id -> { session, lineBuf }，上限 4。
   const ptySessions = new Map();
   let ptySeq = 0;
@@ -1369,7 +1405,12 @@ function registerIpc() {
     if (devBusy || ptySessions.size) throw new Error('请先等待当前操作完成，并结束已打开的项目终端');
     const valid = validateRoot(root);
     orders.reset();
-    store.update((s) => { s.dev = { ...(s.dev || {}), root: valid }; });
+    orders.preferred = undefined;
+    store.update((s) => {
+      s.dev = { ...(s.dev || {}), root: valid };
+      delete s.dev.pendingWsl;
+      delete s.dev.wslDistro;
+    });
     return { root: devTools.root() };
   });
   ipcMain.handle('dev:list', (_e, { rel } = {}) => devTools.listDir(rel));

@@ -59,9 +59,11 @@ no build needed. Full documentation below is in Chinese.
 桌面端通过独立安装的 `et-dev` 命令行接口提交、查看和验收工单。
 工单面板只使用本地规则，不调用模型。客户端和公开更新包均不附带永汐引擎、独立安装包、密钥或私有配置。
 
-- Ubuntu 和 Windows（已安装 WSL 和 Ubuntu）可点「安装并授权」。请先安装 Git 并绑定可信的 Git 根目录。
-  Windows 盘符路径使用默认发行版，WSL 共享路径使用项目所在发行版。确认窗口会显示实际执行环境和项目路径。
-- 登录社区后，首次安装会从社区下载独立的 et-dev 工具包，从 npm 下载配套的 Node.js 运行时（共约 61 MiB）。请使用安装了 Git 的 Ubuntu x64，系统 Python 需为 3.12 或 3.14。Windows 需先有可用的 WSL Ubuntu。
+- 登录社区，绑定可信的 Git 仓库根目录，在工单页点「安装并授权」。
+- Windows x64 需要支持 WSL 2 和硬件虚拟化。确认后会按需启用 WSL，自动在 Ubuntu 中准备 Git、Python 和系统证书。Windows 提示管理员确认时请允许。若提示重启，请保存工作并重启，重新打开奇美拉后确认继续。桌面端不会自行重启电脑。
+  盘符路径优先复用有普通用户的 Ubuntu 24.04 或 26.04。缺少时从 Ubuntu 官方下载约 371 MiB 的 24.04 镜像，校验 SHA-256 后导入独立的 Chimera-Ubuntu-24.04 并创建普通用户。不会注销已有发行版。WSL 共享路径只使用项目所在的兼容发行版。
+  连接后，Git 面板和工单使用同一发行版，无需安装 Windows 版 Git 或 Python。原生 Ubuntu x64 需已有 Git 和 Python 3.12 或 3.14。
+- 首次安装从社区下载独立的 et-dev 工具包，从 npm 下载配套的 Node.js 运行时（共约 61 MiB）。
   桌面端和目标环境分别校验 SHA-256，安装到当前用户目录。桌面发布包不含永汐工具或源码，无需手动提供安装包。
   已安装的工具优先复用。Windows 的 `%LOCALAPPDATA%\EternaTide\` 和 Ubuntu 的 `~/.cache/EternaTide/` 会缓存已校验的文件，兼容旧版离线包。Windows 原生的 `~/.local/bin/et-dev.exe` 可继续使用。
 - 点「授权此项目」或「重新验证」即可检查本机项目访问权限。已有授权继续使用，缺少授权时创建仅允许当前仓库的独立本地配置。

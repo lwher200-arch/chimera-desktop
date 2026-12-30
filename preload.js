@@ -198,6 +198,11 @@ contextBridge.exposeInMainWorld('chimera', {
     root: () => ipcRenderer.invoke('dev:root'),
     pickRoot: () => ipcRenderer.invoke('dev:pick-root'),
     order: (payload) => ipcRenderer.invoke('dev:order', payload),
+    onSetupProgress: (fn) => {
+      const listener = (_event, message) => fn(message);
+      ipcRenderer.on('dev:setup-progress', listener);
+      return () => ipcRenderer.removeListener('dev:setup-progress', listener);
+    },
     setRoot: (root) => ipcRenderer.invoke('dev:set-root', { root }),
     list: (rel) => ipcRenderer.invoke('dev:list', { rel }),
     tree: (rel) => ipcRenderer.invoke('dev:tree', { rel }),
