@@ -5214,13 +5214,15 @@ async function main() {
 
   console.log('== 23. QQ rail 英文导航（2026-12-24）==');
   {
-    // 竖 rail 宽 68px、按钮 52px，英文标签 11px 换行显示，不再有横向溢出问题；
+    // 竖 rail 宽 68px，导航和工具按钮都要覆盖整行。
     // greedyNavFit 仍可测（纯函数保留）。
     const greedyNavFit23 = new Function(`${extractFn20('greedyNavFit')}; return greedyNavFit;`)();
     assert.deepStrictEqual(greedyNavFit23([60, 60], 200, 70), { visible: [0, 1], overflow: [] }, 'greedyNavFit 纯函数保留');
-    assert.ok(/\.nav-btn \{[^}]*width: 52px/.test(css20), 'rail 按钮宽 52px');
+    assert.ok(/\.nav-btn \{[^}]*width: 100%/.test(css20), '导航整行可点击');
+    assert.ok(/\.top-right \.btn\.ghost[^{]*\{[^}]*width: 100%/.test(css20), '工具按钮整行可点击');
+    assert.ok(css20.includes('#topbar .notif-badge { top: 0; right: 3px; }'), '角标不越过通知按钮');
     assert.ok(/\.nav-btn \{[^}]*font-size: 11px/.test(css20), 'rail 标签 11px');
-    ok('QQ rail 英文：52px 钮 + 11px 标签换行，无横向溢出');
+    ok('QQ rail：导航和工具按钮覆盖整行，角标留在通知按钮内');
   }
 
   console.log('== 24. v0.3.17 修复轮：macOS 原生菜单本地化 ==');

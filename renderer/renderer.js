@@ -745,6 +745,10 @@ function showPane(v, cat) {
   state.currentView = v;
   syncPaneLayout(v);
   document.querySelectorAll('.nav-btn').forEach((x) => x.classList.toggle('active', x.dataset.view === (RAIL_OF[v] || v)));
+  for (const [pane, id] of Object.entries({ search: 'searchOpenBtn', notif: 'notifBell', settings: 'settingsBtn' })) {
+    if (pane === v) $(id).setAttribute('aria-current', 'page');
+    else $(id).removeAttribute('aria-current');
+  }
   $('pane-home').classList.toggle('hidden', v !== 'home');
   $('pane-conv').classList.toggle('hidden', v !== 'conv');
   $('pane-posts').classList.toggle('hidden', v !== 'posts');
@@ -4042,7 +4046,7 @@ async function runDevOrder(action) {
     if (epoch !== devEpoch) return;
     if (r.cancelled) { msg.textContent = ui('dev.cancel'); return; }
     devClearReceipt();
-    if (r.restart) { devOrderConnection(r); msg.textContent = ui('dev.restartWsl'); return; }
+    if (r.restart) { devOrderConnection(r); msg.textContent = ui(r.reopen ? 'dev.reopenWsl' : 'dev.restartWsl'); return; }
     if (connect) {
       devOrderConnection(r);
       if (r.projectAuthorized) msg.textContent = ui(r.installed ? 'dev.installedEt' : 'dev.verifiedEt');

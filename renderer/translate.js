@@ -64,7 +64,9 @@
   function isUiLang(lang) {
     return SUPPORTED_LANGS.some(function (l) { return l.code === lang && l.ui; });
   }
+  var unsavedLang = null;
   function viewerLang() {
+    if (unsavedLang) return unsavedLang;
     try {
       var saved = (typeof localStorage !== 'undefined') ? localStorage.getItem('chimera_lang') : null;
       if (isUiLang(saved)) return saved;
@@ -82,7 +84,10 @@
   function setViewerLang(lang) {
     if (!isUiLang(lang)) return;
     var before = viewerLang();
-    try { localStorage.setItem('chimera_lang', lang); } catch (e) { /* 存不上就只当次生效 */ }
+    try {
+      localStorage.setItem('chimera_lang', lang);
+      unsavedLang = null;
+    } catch (e) { unsavedLang = lang; } // 内容翻译也跟随本窗口界面语言
     // 切语言：还在等节流重试的 job 立即按新目标重入队（在途 job 由完成时
     // 的 stale 检查重入队，队列中 job 由 flush 按新目标送），不留旧语言结果。
     if (lang !== before) {
@@ -734,6 +739,7 @@
       'dev.saveFirst': '请先保存当前文件',
       'dev.cliMissing': '请选择可信的 Git 项目，点击「安装并授权」。Windows 会自动准备 WSL、Ubuntu、Git 和 Python。',
       'dev.orderNote': '通过本机 et-dev 在可信 Git 项目中执行规则，不调用模型。试修仅在隔离副本中进行。',
+      'dev.reopenWsl': '请保存工作并重启 Windows。下次登录时奇美拉将自动打开一次，请确认续装。如未打开，请手动启动奇美拉。项目尚未授权。',
       'dev.restartWsl': '请保存工作并重启 Windows，重新打开奇美拉后将提示继续安装。尚未授权项目。',
       'dev.setupEt': '安装并授权',
       'dev.authorizeEt': '授权此项目',
@@ -2092,6 +2098,7 @@
       'dev.saveFirst': 'Save the current file first',
       'dev.cliMissing': 'Select a trusted Git project and click Install & authorize. Windows sets up WSL, Ubuntu, Git and Python automatically.',
       'dev.orderNote': 'Run local et-dev rules in a trusted Git project without a model. Trial repairs only run on isolated copies.',
+      'dev.reopenWsl': 'Save your work and restart Windows. Chimera will open once at sign-in to ask you to continue. If needed, open it manually. Project access is still pending.',
       'dev.restartWsl': 'Save your work, restart Windows, then reopen Chimera to continue. Project access is still pending.',
       'dev.setupEt': 'Install & authorize',
       'dev.authorizeEt': 'Authorize project',

@@ -100,7 +100,10 @@ function normalizeTheme(v) {
   return v === 'light' ? 'light' : 'dark';
 }
 
+// 写入失败后，本窗口的按钮、设置页和配色仍使用同一个值。
+let unsavedTheme = null;
 function currentTheme(storage) {
+  if (!storage && unsavedTheme) return unsavedTheme;
   try {
     const s = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
     return normalizeTheme(s && s.getItem ? s.getItem(THEME_KEY) : null);
@@ -108,10 +111,14 @@ function currentTheme(storage) {
 }
 
 function saveTheme(storage, name) {
+  const next = normalizeTheme(name);
+  if (!storage) unsavedTheme = next;
   try {
     const s = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
-    if (s && s.setItem) s.setItem(THEME_KEY, normalizeTheme(name));
-  } catch { /* 隐私模式等写不进时静默保持深色 */ }
+    if (!s || !s.setItem) return;
+    s.setItem(THEME_KEY, next);
+    if (!storage) unsavedTheme = null;
+  } catch { /* 本次窗口继续沿用手动选择 */ }
 }
 
 function applyTheme(doc, name) {

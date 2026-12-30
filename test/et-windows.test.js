@@ -39,6 +39,7 @@ function machine(opts = {}) {
         assert.equal(file, system + '\\WindowsPowerShell\\v1.0\\powershell.exe');
         assert.match(args.at(-1), /-Verb RunAs/);
         ready = true;
+        if (opts.enableResults) return opts.enableResults.shift();
         return out('', opts.uac || 0);
       }
       switch (args[0]) {
@@ -107,15 +108,41 @@ test('older WSL can configure a fresh Ubuntu but cannot append to an existing on
   assert.ok(!existing.calls.some(a => a.includes('/usr/bin/tee') || a.includes('--terminate')));
 });
 
-test('Windows stub, empty list, automatic import, default user, apt and post-check', async () => {
+test('Windows 11 WSL 3 can return success before the platform is usable: postpone import until restart', async () => {
   const m = machine({ stub: true, missing: true });
-  assert.equal((await m.start()).distro, managed);
+  assert.deepEqual(await m.start(), { restart: true });
+  assert.equal(m.calls.length, 3);
   assert.equal(m.prompts.length, 1);
   assert.match(m.calls[2].at(-1), /--install --no-distribution --web-download/);
+  assert.equal((await m.start()).distro, managed);
+  assert.equal(m.prompts.length, 2);
   for (const arg of ['--import', '--manage', '--terminate', '/usr/sbin/useradd', 'update', 'install']) {
     assert.equal(m.calls.filter(a => a.includes(arg)).length, 1, arg);
   }
   assert.equal(m.calls.filter(a => a.includes('/usr/bin/python3')).length, 2);
+});
+
+test('retry a failed direct WSL download once with the default Windows source', async () => {
+  const m = machine({ stub: true, enableResults: [out('', -1), out()] });
+  assert.deepEqual(await m.start(), { restart: true });
+  assert.equal(m.calls.length, 4);
+  assert.match(m.calls[2].at(-1), /--install --no-distribution --web-download/);
+  assert.match(m.calls[3].at(-1), /--install --no-distribution"/);
+  assert.doesNotMatch(m.calls[3].at(-1), /--web-download/);
+  const bad = machine({ stub: true, enableResults: [out('', 1), out('', 0x80072ee2 | 0)] });
+  await assert.rejects(bad.start(), /0x80072ee2/);
+  assert.equal(bad.calls.length, 4);
+});
+
+test('no second elevation on interrupted, denied or cancelled Windows setup', async () => {
+  for (const result of [{ ...out('', 1), interrupted: true }, out('', 5), out('', 0x80070005)]) {
+    const m = machine({ stub: true, enableResults: [result] });
+    await assert.rejects(m.start(), /超时|0x00000005|0x80070005/);
+    assert.equal(m.calls.length, 3);
+  }
+  const cancel = machine({ stub: true, uac: 0x800704c7 | 0 });
+  assert.deepEqual(await cancel.start(), { cancelled: true });
+  assert.equal(cancel.calls.length, 3);
 });
 
 test('denial, changed project and UAC cancellation have no provisioning side effects', async () => {

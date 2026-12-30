@@ -1354,18 +1354,24 @@ function registerIpc() {
     const selection = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
     return selection.canceled ? null : selection.filePaths[0];
   });
+  const { setResumeAtLogon, resumeAction } = require('./lib/etResume');
+  const reopenOnce = enabled => setResumeAtLogon(enabled, { packaged: app.isPackaged });
   const performOrder = withProject(async (_e, payload) => {
     const result = await orders.perform(payload);
-    if (process.platform === 'win32' && payload.action === 'setup-et' && !result.cancelled) {
+    if (process.platform === 'win32' && payload.action === 'setup-et') {
+      const wasPending = !!store.state.dev?.pendingWsl;
+      if (result.cancelled && !wasPending) return result;
       store.update(s => {
         s.dev ||= {};
         if (result.restart) {
           s.dev.pendingWsl = { root: payload.root, actor: currentSession().username || null, time: Date.now() };
         } else {
           delete s.dev.pendingWsl;
-          s.dev.wslDistro = result.wslDistro;
+          if (!result.cancelled) s.dev.wslDistro = result.wslDistro;
         }
       });
+      if (result.restart) result.reopen = await reopenOnce(true);
+      else if (wasPending) await reopenOnce(false);
     }
     return result;
   });
@@ -1375,13 +1381,15 @@ function registerIpc() {
   if (process.platform === 'win32' && pending) {
     win.webContents.once('did-finish-load', async () => {
       try {
-        if (Date.now() - os.uptime() * 1000 <= pending.time) return;
+        const action = resumeAction(pending, devTools.root(), currentSession().username || null, Date.now(), os.uptime());
+        if (action === 'wait') return;
         store.update(s => { delete s.dev.pendingWsl; });
-        if (Date.now() - pending.time > 7 * 86400000 || pending.root !== devTools.root()
-            || pending.actor !== (currentSession().username || null)) return;
+        await reopenOnce(false);
+        if (action !== 'confirm') return;
         const result = await performOrder(null, { action: 'setup-et', root: pending.root });
         if (result.cancelled) return;
-        const message = result.restart ? 'Windows 仍需重启，重启后请重新打开奇美拉。' : 'et-dev 已就绪，已验证项目授权。';
+        const message = !result.restart ? 'et-dev 已就绪，已验证项目授权。'
+          : result.reopen ? 'Windows 仍需重启，下次登录时奇美拉将自动打开一次。' : 'Windows 仍需重启，重启后请重新打开奇美拉。';
         await dialog.showMessageBox(win, { message, detail: pending.root });
       } catch (e) {
         if (win && !win.isDestroyed()) dialog.showMessageBox(win, { type: 'warning', message: 'et-dev 续装未完成', detail: e.message });
@@ -1404,6 +1412,7 @@ function registerIpc() {
     // 校验先行：非法/越界抛错不写 store，原绑定不变（负向项）。
     if (devBusy || ptySessions.size) throw new Error('请先等待当前操作完成，并结束已打开的项目终端');
     const valid = validateRoot(root);
+    const wasPending = !!store.state.dev?.pendingWsl;
     orders.reset();
     orders.preferred = undefined;
     store.update((s) => {
@@ -1411,6 +1420,7 @@ function registerIpc() {
       delete s.dev.pendingWsl;
       delete s.dev.wslDistro;
     });
+    if (wasPending) return reopenOnce(false).then(() => ({ root: devTools.root() }));
     return { root: devTools.root() };
   });
   ipcMain.handle('dev:list', (_e, { rel } = {}) => devTools.listDir(rel));
