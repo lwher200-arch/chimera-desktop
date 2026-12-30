@@ -5,6 +5,18 @@ const assert = require('node:assert/strict');
 const theme = require('../renderer/theme');
 const translate = require('../renderer/translate');
 
+test('侧栏功能文字及角标在各语言下的字号至少为 11px', () => {
+  const css = require('node:fs').readFileSync(require.resolve('../renderer/styles.css'), 'utf8');
+  const rail = /\.nav-btn\b|#(?:langToggle|themeToggle|logoutBtn)\b|\.top-right \.btn\.ghost\b|\.(?:node-badge|notif-badge|update-pill|whoami-chip)\b/;
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector]) => rail.test(selector));
+  assert.ok(rules.length);
+  for (const [, selector, body] of rules) {
+    for (const [, size] of body.matchAll(/font-size:\s*([\d.]+)px/g)) {
+      assert.ok(Number(size) >= 11, selector.trim() + ' 字号过小 ' + size + 'px');
+    }
+  }
+});
+
 test('侧栏偏好写入失败时仍可反复切换，恢复写入后保存新值', (t) => {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   t.after(() => {

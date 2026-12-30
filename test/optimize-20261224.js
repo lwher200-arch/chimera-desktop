@@ -143,7 +143,7 @@ function fakeStorage(avail) {
   ok(renderer.includes('function buildMessageCtx()'), 'messageHtml 上下文只算一次');
   ok(renderer.includes('class="avatar-btn" data-profile="${esc(a.name)}"'), '右资料栏头像可点开资料卡');
   ok(css.includes('@media (max-width: 960px)'), '列表 240 断点提至 960');
-  ok(css.includes('html[lang="en"] .nav-btn { font-size: 9px'), '英文 rail 字号 9px 不断词');
+  ok(/#topbar #langToggle\s*\{[^}]*padding-inline:\s*0;[^}]*white-space:\s*nowrap;/.test(css), '语言按钮留足单行宽度');
   ok(main.includes('isSessionExpiredError'), 'guardApi 用统一失效判定（含 403 login_required）');
   ok(main.includes("reason !== 'token-unreadable'"), '解密失败保留密文不删');
   ok(main.includes('armSessionExpiryTimer'), '本地到期定时器收口');
