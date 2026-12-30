@@ -61,9 +61,9 @@ no build needed. Full documentation below is in Chinese.
 
 - Ubuntu 和 Windows（已安装 WSL 和 Ubuntu）可点「安装并授权」。请先安装 Git 并绑定可信的 Git 根目录。
   Windows 盘符路径使用默认发行版，WSL 共享路径使用项目所在发行版。确认窗口会显示实际执行环境和项目路径。
-- 已安装的工具会优先复用。新装需要单独提供匹配版本的 `et-dev-linux-x64.pyz`，支持 Ubuntu x64 的系统 Python 3.12 或 3.14。
-  放在 Windows 的 `%LOCALAPPDATA%\EternaTide\` 或 Ubuntu 的 `~/.cache/EternaTide/` 即可自动读取，缺少时可从文件对话框选择。
-  桌面端校验 SHA-256 后安装到当前用户目录，不覆盖已有工具。Windows 原生的 `~/.local/bin/et-dev.exe` 可继续使用。
+- 登录社区后，首次安装会从社区下载独立的 et-dev 工具包，从 npm 下载配套的 Node.js 运行时（共约 61 MiB）。请使用安装了 Git 的 Ubuntu x64，系统 Python 需为 3.12 或 3.14。Windows 需先有可用的 WSL Ubuntu。
+  桌面端和目标环境分别校验 SHA-256，安装到当前用户目录。桌面发布包不含永汐工具或源码，无需手动提供安装包。
+  已安装的工具优先复用。Windows 的 `%LOCALAPPDATA%\EternaTide\` 和 Ubuntu 的 `~/.cache/EternaTide/` 会缓存已校验的文件，兼容旧版离线包。Windows 原生的 `~/.local/bin/et-dev.exe` 可继续使用。
 - 点「授权此项目」或「重新验证」即可检查本机项目访问权限。已有授权继续使用，缺少授权时创建仅允许当前仓库的独立本地配置。
   界面回读成功后显示「项目已授权」。此操作不申请云端权限。重新绑定或重启后可点「连接 WSL」复用工具和配置，或再次验证授权。
 - 保存编辑后，填写目标，筛选测试或按 Git 改动匹配。展开选项可设最低通过数、超时、unittest 或类型检查。

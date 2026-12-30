@@ -80,15 +80,15 @@ test('rejects broad and non-repository paths before confirmation', async () => {
 
 test('cancellation and project switches cannot trigger installation or authorization', async () => {
   for (const change of [false, true]) {
-    const f = fixture({ missing: !change, switch: change, approve: change });
-    f.session.pick = () => null;
+    const f = fixture({ missing: true, switch: change, approve: change });
+    f.session.getToken = () => assert.fail('unexpected download');
     if (change) await assert.rejects(f.start(), /已切换/);
     else assert.deepEqual(await f.start(), { cancelled: true });
     assert.ok(!f.calls.some(([cmd]) => /python|env$/.test(cmd) && !cmd.endsWith('printenv')));
   }
 });
 
-test('rejects tampered offline installer before starting Python', async t => {
+function emptyCache(t) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-setup-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   t.mock.method(os, 'homedir', () => temp);
@@ -97,12 +97,62 @@ test('rejects tampered offline installer before starting Python', async t => {
     process.env.LOCALAPPDATA = temp;
     t.after(() => { if (old) process.env.LOCALAPPDATA = old; else delete process.env.LOCALAPPDATA; });
   }
+  const dir = path.join(temp, ...(process.platform === 'win32' ? [] : ['.cache']), 'EternaTide');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+test('invalid cache triggers automatic download only after confirmation and login', async t => {
+  const dir = emptyCache(t);
+  fs.writeFileSync(path.join(dir, 'et-dev-linux-x64.pyz'), 'invalid');
   const f = fixture({ missing: true });
-  const file = path.join(temp, 'bad.pyz');
-  fs.writeFileSync(file, 'invalid');
-  f.session.pick = async () => file;
-  await assert.rejects(f.start(), /安装包校验失败/);
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    requests.push({ url, opts });
+    return new Response('expired', { status: 401 });
+  });
+  await assert.rejects(f.start(), /请登录/);
+  assert.equal(requests.length, 0);
+  f.session.getToken = () => 'test-only';
+  await assert.rejects(f.start(), /请登录/);
+  assert.equal(requests.length, 1);
+  const [{ url, opts }] = requests;
+  assert.match(url, /^https:\/\/forum\.coldhao\.win\/uploads\/[a-f0-9]{32}$/);
+  assert.equal(opts.redirect, 'error');
+  assert.equal(opts.credentials, 'omit');
+  assert.equal(opts.headers.Authorization, 'Bearer test-only');
+  assert.match(f.prompts[0].detail, /自动下载/);
   assert.ok(!f.calls.some(([cmd]) => cmd.includes('python')));
+});
+
+test('wrong content length, truncated body and network errors leave no partial files', async t => {
+  const dir = emptyCache(t);
+  const f = fixture({ missing: true });
+  f.session.getToken = () => 'test-only';
+  const responses = [
+    new Response('test', { headers: { 'content-length': '999999999' } }),
+    new Response('test'),
+    new Response('moved', { status: 302 }),
+  ];
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (!responses.length) throw Error('private details');
+    return responses.shift();
+  });
+  for (const msg of [/校验失败/, /校验失败/, /下载.*失败/, /下载.*失败/]) {
+    await assert.rejects(f.start(), msg);
+  }
+  assert.deepEqual(fs.readdirSync(dir), []);
+  assert.ok(!f.calls.some(([cmd]) => cmd.includes('python')));
+});
+
+test('hash and size checks reject truncated, oversized and modified streams', async () => {
+  const { verified } = require('../lib/etDownload');
+  const expected = { bytes: 3, digest: require('node:crypto').createHash('sha256').update('abc').digest('hex') };
+  const chunks = (...strings) => strings.map(s => Buffer.from(s));
+  assert.equal((await verified(chunks('a', 'bc'), expected)).toString(), 'abc');
+  for (const parts of [chunks('ab'), chunks('a', 'bcd'), chunks('xyz')]) {
+    await assert.rejects(verified(parts, expected), /校验失败/);
+  }
 });
 
 test('reuses existing authorization and preserves broken per-project config', async () => {

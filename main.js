@@ -1193,13 +1193,7 @@ function registerIpc() {
     },
   });
   const orders = new (require('./lib/etOrders').EtOrders)(devTools, {
-    pick: async filename => {
-      const selection = await dialog.showOpenDialog(win, {
-        title: '选择永汐独立安装包 ' + filename, properties: ['openFile'],
-        filters: [{ name: 'EternaTide · Linux x64', extensions: ['pyz'] }],
-      });
-      return selection.canceled ? null : selection.filePaths[0];
-    },
+    getToken: () => API_BASE === PRIMARY_BASE ? sessionToken() : null,
   });
   // AI 改码直写（2026-12-25）：本人 AI 经回环/收件箱目录提交改动
   // 包，待确认队列 diff 确认后落盘。身份以服务端 accounts 的
