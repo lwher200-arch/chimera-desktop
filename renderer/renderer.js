@@ -3882,10 +3882,13 @@ function devOrderConnection(r) {
     devWslDistro = r.wslDistro || '';
     devRestoreOrder();
   }
+  $('devOrderSetup').classList.toggle('hidden', !r.canSetupEt);
+  $('devOrderSetup').textContent = ui(r.projectAuthorized ? 'dev.recheckAuth'
+    : (!devHasCli || (r.canConnectWsl && !devWslDistro)) ? 'dev.setupEt' : 'dev.authorizeEt');
   $('devOrderWsl').classList.toggle('hidden', !r.canConnectWsl && !devWslDistro);
   $('devOrderWsl').textContent = ui(devWslDistro ? 'dev.wslDisconnect' : 'dev.wslConnect');
   $('devOrderLink').textContent = (devWslDistro ? 'WSL · ' + devWslDistro : 'et-dev')
-    + ' · ' + ui(devHasCli ? 'dev.cliReady' : 'dev.cliOffline');
+    + ' · ' + ui(r.projectAuthorized ? 'dev.authorized' : devHasCli ? 'dev.cliReady' : 'dev.cliOffline');
   $('devOrderLink').classList.toggle('real', devHasCli);
   $('devOrderFields').disabled = !devHasCli || devOrderBusy;
   if (!devHasCli) {
@@ -3986,7 +3989,7 @@ function devOrderStats(stats) {
     + esc(ui('dev.count' + label)) + ' ' + esc(String(value ?? '–')) + '</span>').join('');
 }
 async function runDevOrder(action) {
-  const connect = action === 'connect-wsl' || action === 'disconnect-wsl';
+  const connect = action === 'setup-et' || action === 'connect-wsl' || action === 'disconnect-wsl';
   if (!devProject || (!devHasCli && !connect) || devOrderBusy || devSwitching) return;
   const msg = $('devOrderMsg'), field = $('devOrderId'), epoch = devEpoch;
   const root = devProject;
@@ -4024,18 +4027,23 @@ async function runDevOrder(action) {
   }
   devOrderBusy = true;
   $('devOrderFields').disabled = $('devClose').disabled = true;
-  $('devOrderWsl').disabled = $('devOrderRefresh').disabled = true;
+  $('devOrderSetup').disabled = $('devOrderWsl').disabled = $('devOrderRefresh').disabled = true;
   const started = Date.now();
-  msg.textContent = ui('dev.orderBusy');
+  const busyLabel = ui(action === 'setup-et' ? 'dev.settingUp' : 'dev.orderBusy');
+  msg.textContent = busyLabel;
   const clock = window.setInterval?.(() => {
-    if (epoch === devEpoch) msg.textContent = ui('dev.orderBusy') + ' ' + Math.floor((Date.now() - started) / 1000) + ' s';
+    if (epoch === devEpoch) msg.textContent = busyLabel + ' ' + Math.floor((Date.now() - started) / 1000) + ' s';
   }, 1000);
   try {
     const r = await window.chimera.dev.order(payload);
     if (epoch !== devEpoch) return;
     if (r.cancelled) { msg.textContent = ui('dev.cancel'); return; }
     devClearReceipt();
-    if (connect) { devOrderConnection(r); return; }
+    if (connect) {
+      devOrderConnection(r);
+      if (r.projectAuthorized) msg.textContent = ui(r.installed ? 'dev.installedEt' : 'dev.verifiedEt');
+      return;
+    }
     $('devOrderOut').textContent = r.output;
     devOrderStats(r.stats);
     if (r.state === 'terminal_required') { msg.textContent = ui('dev.terminalRequired'); return; }
@@ -4050,13 +4058,18 @@ async function runDevOrder(action) {
   } catch (err) {
     if (epoch === devEpoch) {
       devClearReceipt();
+      if (action === 'setup-et') {
+        const status = await window.chimera.dev.root().catch(() => null);
+        if (epoch !== devEpoch) return;
+        if (status?.root === root) devOrderConnection(status);
+      }
       msg.textContent = (connect ? '' : id + ' · ') + (err.message || err);
     }
   } finally {
     window.clearInterval?.(clock);
     devOrderBusy = false;
     $('devOrderFields').disabled = !devHasCli;
-    $('devOrderWsl').disabled = $('devOrderRefresh').disabled = false;
+    $('devOrderSetup').disabled = $('devOrderWsl').disabled = $('devOrderRefresh').disabled = false;
     devLog();
     if (action === 'submit' && epoch === devEpoch) devGit();
   }
@@ -5048,6 +5061,7 @@ function renderLocalNodeCard(local) {
       return;
     }
     if (id === 'devOrderRefresh') { await refreshDevTools(); return; }
+    if (id === 'devOrderSetup') { await runDevOrder('setup-et'); return; }
     if (id === 'devOrderWsl') { await runDevOrder(devWslDistro ? 'disconnect-wsl' : 'connect-wsl'); return; }
     if (id === 'devPickTests') { await devPickTests(); return; }
     if (id === 'devAddTests' && devTestIndex) { devChooseTests(devMatchedTests()); return; }
