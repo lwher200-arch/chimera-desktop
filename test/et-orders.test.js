@@ -375,7 +375,8 @@ test('patch previews, partial batches, interruptions and stale orders always req
 });
 
 test('WSL startup warnings stay out of probe and receipt data, stderr-only failures remain visible', async t => {
-  const { root, orders } = fixture(t);
+  const { root, dev } = fixture(t);
+  const orders = new EtOrders(dev);
   const probe = await orders.run(process.execPath, ['-e',
     "console.error('wsl: Failed to translate a path'); console.log('/home/dev\\nUbuntu')"], root);
   assert.equal(probe.output, '/home/dev\nUbuntu');
