@@ -3369,6 +3369,7 @@ async function refreshEternaSections(epoch) {
 }
 // Device probes never select a local execution directory.
 let devTreeRel = '.', devEditRel = null, devEditSha = null, devOriginal = '';
+let devOrderV2 = false, devWslDistro = '', devTestIndex = null, devLogRequest = 0;
 let devProject = null, devTab = 'files', devHasCli = false;
 let devEpoch = 0, rootRequest = 0, fileRequest = 0, listRequest = 0, gitRequest = 0;
 let devSaving = false, devSwitching = false, devOrderBusy = false;
@@ -3543,7 +3544,8 @@ function resetDevProject(root) {
   devEpoch++;
   devTreeRel = '.';
   devSetFile(null, '', null);
-  for (const id of ['NewPath', 'SearchInput', 'CommitMsg', 'CmdInput', 'PtyInput', 'Goal', 'Tests', 'Repair', 'OrderId']) {
+  for (const id of ['NewPath', 'SearchInput', 'CommitMsg', 'CmdInput', 'PtyInput', 'Goal', 'Tests',
+    'Repair', 'AlsoRepair', 'RepairContext', 'Contract', 'OrderId']) {
     $('dev' + id).value = '';
   }
   for (const id of ['Tree', 'TreePath', 'SearchResults', 'GitOut', 'Branch', 'CommitFiles',
@@ -3555,9 +3557,16 @@ function resetDevProject(root) {
     'TaskCustom', 'TaskOut', 'TaskLocations', 'CmdLocations', 'TreeMeta']) {
     const el = $('dev' + id); if (el) el.innerHTML = '';
   }
-  if (root) {
-    try { $('devOrderId').value = localStorage.getItem('chimera_order:' + root) || ''; } catch {}
-  }
+  devWslDistro = '';
+  devTestIndex = null;
+  $('devTestFilter').value = '';
+  $('devTestPicker').classList.add('hidden');
+  $('devTestChoices').textContent = $('devTestCount').textContent = '';
+  $('devMinPass').value = '1';
+  $('devTimeout').value = '90';
+  for (const id of ['Changed', 'Unittest', 'Typecheck', 'Reason', 'Steps']) $('dev' + id).checked = false;
+  $('devOrderOptions').open = false;
+  devRestoreOrder();
 }
 async function refreshDevTools() {
   if (!window.chimera.dev) return;
@@ -3566,7 +3575,7 @@ async function refreshDevTools() {
     const r = await window.chimera.dev.root();
     if (request !== rootRequest) return;
     if (r.root !== devProject) resetDevProject(r.root);
-    devHasCli = !!r.hasCli;
+    devOrderConnection(r);
     devPtyState(!!r.ptyRunning);
     if (Array.isArray(r.ptySessions)) {
       for (const id of r.ptySessions) {
@@ -3580,9 +3589,6 @@ async function refreshDevTools() {
       $(prefix + 'RootMsg').textContent = r.error || '';
     }
     $('devCurrentRoot').textContent = devProject || '—';
-    $('devOrderFields').disabled = !devHasCli || devOrderBusy;
-    if (!devHasCli) $('devOrderMsg').textContent = ui('dev.cliMissing');
-    else if ($('devOrderMsg').textContent === ui('dev.cliMissing')) $('devOrderMsg').textContent = '';
     showDevTab(devTab);
     await Promise.all([devLog(), ...(devProject ? [devList(devTreeRel), devGit()] : [])]);
   } catch (err) {
@@ -3769,8 +3775,11 @@ function devRenderLocations(boxId, output) {
 async function devLog() {
   const box = $('devCallLog'); if (!box) return;
   try {
-    const rows = await window.chimera.dev.callLog(50);
-    const html = rows.map((r) =>
+    const request = ++devLogRequest, epoch = devEpoch;
+    const rows = await window.chimera.dev.callLog(devTab === 'order' ? 500 : 50);
+    if (request !== devLogRequest || epoch !== devEpoch) return;
+    if (devTab === 'order') devOrderHistory(rows);
+    const html = rows.slice(0, 50).map((r) =>
       '<div>' + esc(r.ts || '') + ' <b>' + esc(r.kind || '') + '</b> '
       + esc(r.rel || r.order || r.command || r.query || '') + ' '
       + esc(r.decision || '') + ' ' + esc(r.result || '')
@@ -3853,50 +3862,201 @@ async function devSendPty() {
     $('devPtySend').disabled = input.disabled;
   }
 }
+function devOrderStorageKey() {
+  return 'chimera_order:' + (devWslDistro ? 'wsl:' + devWslDistro + ':' : '') + devProject;
+}
+function devRestoreOrder() {
+  devClearReceipt();
+  $('devOrderId').value = '';
+  try { $('devOrderId').value = localStorage.getItem(devOrderStorageKey()) || ''; } catch {}
+  $('devOrderHistory').textContent = '';
+}
+function devClearReceipt() {
+  $('devClose').disabled = true;
+  $('devOrderOut').textContent = $('devOrderStats').textContent = $('devOrderMsg').textContent = '';
+}
+function devOrderConnection(r) {
+  devHasCli = !!r.hasCli;
+  devOrderV2 = r.orderProtocol >= 2;
+  if (devWslDistro !== (r.wslDistro || '')) {
+    devWslDistro = r.wslDistro || '';
+    devRestoreOrder();
+  }
+  $('devOrderWsl').classList.toggle('hidden', !r.canConnectWsl && !devWslDistro);
+  $('devOrderWsl').textContent = ui(devWslDistro ? 'dev.wslDisconnect' : 'dev.wslConnect');
+  $('devOrderLink').textContent = (devWslDistro ? 'WSL · ' + devWslDistro : 'et-dev')
+    + ' · ' + ui(devHasCli ? 'dev.cliReady' : 'dev.cliOffline');
+  $('devOrderLink').classList.toggle('real', devHasCli);
+  $('devOrderFields').disabled = !devHasCli || devOrderBusy;
+  if (!devHasCli) {
+    devClearReceipt();
+    $('devOrderMsg').textContent = ui('dev.cliMissing');
+  } else if ($('devOrderMsg').textContent === ui('dev.cliMissing')) $('devOrderMsg').textContent = '';
+  devOrderPlan();
+}
+function devOrderPlan() {
+  const changed = devOrderV2 && $('devChanged').checked;
+  const repair = !changed && !!$('devRepair').value.trim();
+  $('devChangedLabel').classList.toggle('hidden', !devOrderV2);
+  $('devCheckOptions').classList.toggle('hidden', !devOrderV2);
+  $('devOrderFiles').classList.toggle('hidden', !!changed);
+  $('devRepairOptions').classList.toggle('hidden', !!changed);
+  $('devRepairDepth').classList.toggle('hidden', !repair || !devOrderV2);
+  $('devTypecheck').disabled = repair;
+  $('devReason').disabled = !!$('devSteps').checked;
+  if ($('devSteps').checked) $('devReason').checked = true;
+  const count = devTestPaths().length;
+  $('devOrderPlan').textContent = changed ? ui('dev.changed') : ui('dev.countFiles') + ' ' + count + (repair ? ' / 8' : ' / 32');
+}
 function devTestPaths() {
-  return $('devTests').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  return [...new Set($('devTests').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean))];
+}
+function devMatchedTests() {
+  const q = $('devTestFilter').value.trim().toLowerCase();
+  return devTestIndex.files.filter(path => path.toLowerCase().includes(q));
+}
+function devRenderTestPicker() {
+  if (!devTestIndex) return;
+  const files = devMatchedTests(), selected = new Set(devTestPaths());
+  $('devTestChoices').innerHTML = files.slice(0, 100).map(path =>
+    '<button type="button" class="dev-order-item" data-dev-test="' + esc(path) + '" aria-pressed="' + selected.has(path)
+      + '"><span>' + (selected.has(path) ? '✓' : '+') + '</span><code>' + esc(path) + '</code></button>').join('');
+  $('devTestCount').textContent = ui('dev.countFiles') + ' ' + files.length
+    + (devTestIndex.truncated || files.length > 100 ? ' · ' + ui('dev.truncated') : '');
+  $('devAddTests').disabled = !files.length;
+}
+async function devPickTests() {
+  const epoch = devEpoch, button = $('devPickTests');
+  if (devTestIndex) {
+    devTestIndex = null;
+    $('devTestPicker').classList.add('hidden');
+    return;
+  }
+  button.disabled = true;
+  try {
+    const data = await window.chimera.dev.fileIndex();
+    if (epoch !== devEpoch || data.root !== devProject) return;
+    devTestIndex = {
+      files: data.files.filter(path => /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]*\.py$|_test\.py$)/i.test(path)
+        && !/[\x00-\x1f]/.test(path)),
+      truncated: data.truncated,
+    };
+    $('devTestPicker').classList.remove('hidden');
+    devRenderTestPicker();
+  } catch (e) {
+    if (epoch === devEpoch) $('devOrderMsg').textContent = devErr(e);
+  } finally { button.disabled = false; }
+}
+function devChooseTests(paths, toggle = false) {
+  const selected = new Set(devTestPaths());
+  for (const path of paths) {
+    if (toggle && selected.has(path)) selected.delete(path);
+    else selected.add(path);
+  }
+  if (selected.size > 32) { $('devOrderMsg').textContent = ui('dev.maxFiles'); return; }
+  $('devTests').value = [...selected].join('\n');
+  devOrderPlan();
+  devRenderTestPicker();
+}
+function devOrderHistory(rows) {
+  const orders = new Map();
+  for (const r of rows) {
+    if (r.root !== devProject || (r.wslDistro || '') !== devWslDistro || r.decision === 'cancelled'
+      || !['et-submit', 'et-explain', 'et-close'].includes(r.kind) || r.known === false
+      || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(r.order || '') || orders.has(r.order)) continue;
+    orders.set(r.order, r);
+    if (orders.size === 12) break;
+  }
+  $('devOrderHistory').innerHTML = [...orders.values()].map(r => {
+    const label = r.result === 'closed' ? 'done' : r.result === 'candidate' ? 'pendingPatch'
+      : ['checks_passed', 'submitted'].includes(r.result) ? 'pendingReview' : 'hold';
+    return '<button type="button" class="dev-order-item" data-dev-order="' + esc(r.order) + '"><code>'
+      + esc(r.order) + '</code><span>' + esc(ui('dev.' + label)) + '</span></button>';
+  }).join('') || '<span class="muted small">' + esc(ui('dev.noOrders')) + '</span>';
+}
+function devOrderStats(stats) {
+  const box = $('devOrderStats');
+  if (!stats) { box.textContent = ''; return; }
+  const metrics = [['Files', stats.tests], ['Batches', (stats.ran ?? '–') + '/' + stats.batches],
+    ['Passed', stats.passed], ['Failed', stats.failed, stats.failed], ['Pending', stats.unresolved, stats.unresolved],
+    ['Unmapped', stats.unmapped, stats.unmapped]];
+  if (stats.partial) metrics.push(['Partial', '', true]);
+  if (stats.drift) metrics.push(['Drift', '', true]);
+  box.innerHTML = metrics.map(([label, value, warn]) => '<span class="' + (warn ? 'warning' : '') + '">'
+    + esc(ui('dev.count' + label)) + ' ' + esc(String(value ?? '–')) + '</span>').join('');
 }
 async function runDevOrder(action) {
-  if (!devProject || !devHasCli || devOrderBusy || devSwitching) return;
+  const connect = action === 'connect-wsl' || action === 'disconnect-wsl';
+  if (!devProject || (!devHasCli && !connect) || devOrderBusy || devSwitching) return;
   const msg = $('devOrderMsg'), field = $('devOrderId'), epoch = devEpoch;
   const root = devProject;
-  if (action === 'submit' && devDirty()) { msg.textContent = ui('dev.saveFirst'); return; }
+  if (action === 'submit' && (devAnyDirty() || devSaving)) { msg.textContent = ui('dev.saveFirst'); return; }
   const id = action === 'submit' ? 'chimera-' + crypto.randomUUID() : field.value.trim();
+  if (!id && !connect) { msg.textContent = ui('dev.checkId'); return; }
   const payload = { action, root, id };
   if (action === 'submit') {
-    Object.assign(payload, { files: devTestPaths(), goal: $('devGoal').value.trim(), repair: $('devRepair').value.trim() });
+    const changed = devOrderV2 && !!$('devChanged').checked;
+    const repair = changed ? '' : $('devRepair').value.trim();
+    Object.assign(payload, { files: changed ? [] : devTestPaths(), goal: $('devGoal').value.trim(), repair });
+    if (!payload.goal) { msg.textContent = ui('dev.checkGoal'); return; }
+    if (!changed && !payload.files.length) { msg.textContent = ui('dev.checkFiles'); return; }
+    if (devOrderV2) {
+      const minPass = Number($('devMinPass').value), timeout = Number($('devTimeout').value);
+      if (!Number.isInteger(minPass) || minPass < 1 || minPass > 1000000 ||
+          !Number.isInteger(timeout) || timeout < 5 || timeout > 300) {
+        $('devOrderOptions').open = true;
+        msg.textContent = ui('dev.checkLimits');
+        return;
+      }
+      if (repair) {
+        const context = $('devRepairContext').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+        if (context.length > 5 || payload.files.length > 8) {
+          $('devOrderOptions').open = true;
+          msg.textContent = ui('dev.repairLimits');
+          return;
+        }
+        Object.assign(payload, { context, alsoRepair: $('devAlsoRepair').value.trim(), contract: $('devContract').value.trim() });
+      }
+      Object.assign(payload, { changed, minPass, timeout, unittest: !!$('devUnittest').checked,
+        typecheck: !repair && !!$('devTypecheck').checked, reason: !!repair && !!$('devReason').checked,
+        steps: !!repair && !!$('devSteps').checked });
+    }
   }
   devOrderBusy = true;
   $('devOrderFields').disabled = $('devClose').disabled = true;
+  $('devOrderWsl').disabled = $('devOrderRefresh').disabled = true;
+  const started = Date.now();
   msg.textContent = ui('dev.orderBusy');
-  const previous = $('devOrderOut').textContent;
-  $('devOrderOut').textContent = '';
+  const clock = window.setInterval?.(() => {
+    if (epoch === devEpoch) msg.textContent = ui('dev.orderBusy') + ' ' + Math.floor((Date.now() - started) / 1000) + ' s';
+  }, 1000);
   try {
     const r = await window.chimera.dev.order(payload);
     if (epoch !== devEpoch) return;
-    if (r.cancelled) {
-      $('devOrderOut').textContent = previous;
-      msg.textContent = ui('dev.cancel');
-      return;
-    }
+    if (r.cancelled) { msg.textContent = ui('dev.cancel'); return; }
+    devClearReceipt();
+    if (connect) { devOrderConnection(r); return; }
     $('devOrderOut').textContent = r.output;
-    if (r.state === 'terminal_required') {
-      msg.textContent = ui('dev.terminalRequired');
-      return;
-    }
+    devOrderStats(r.stats);
+    if (r.state === 'terminal_required') { msg.textContent = ui('dev.terminalRequired'); return; }
     field.value = r.id;
-    if (r.known) {
-      try { localStorage.setItem('chimera_order:' + root, r.id); } catch {}
+    if (r.known || r.state === 'interrupted') {
+      try { localStorage.setItem(devOrderStorageKey(), r.id); } catch {}
     }
-    msg.textContent = ui(r.state === 'submitted' ? 'dev.submitted' : r.state === 'closed' ?
-      'dev.closed' : r.state === 'checks_passed' ? 'dev.passed' :
-      r.state === 'unverified' ? 'dev.unverified' : 'dev.review');
-    $('devClose').disabled = !r.canClose;
+    const label = { submitted: 'submitted', closed: 'closed', checks_passed: 'passed', unverified: 'unverified',
+      candidate: 'candidate', stale: 'stale', interrupted: 'interrupted' }[r.state] || 'review';
+    msg.textContent = ui('dev.' + label);
+    $('devClose').disabled = !(action === 'explain' && r.canClose && r.id === id);
   } catch (err) {
-    if (epoch === devEpoch) msg.textContent = id + ' · ' + (err.message || err);
+    if (epoch === devEpoch) {
+      devClearReceipt();
+      msg.textContent = (connect ? '' : id + ' · ') + (err.message || err);
+    }
   } finally {
+    window.clearInterval?.(clock);
     devOrderBusy = false;
     $('devOrderFields').disabled = !devHasCli;
+    $('devOrderWsl').disabled = $('devOrderRefresh').disabled = false;
     devLog();
     if (action === 'submit' && epoch === devEpoch) devGit();
   }
@@ -4549,18 +4709,29 @@ function renderLocalNodeCard(local) {
 }
 (function wireDevTools() {
   const pane = $('pane-dev'); if (!pane) return;
-  $('devOrderId').addEventListener('input', () => {
-    $('devClose').disabled = true;
-    $('devOrderOut').textContent = $('devOrderMsg').textContent = '';
+  $('devOrderId').addEventListener('input', devClearReceipt);
+  $('devTestFilter').addEventListener('input', devRenderTestPicker);
+  $('devOrderFields').addEventListener('input', e => {
+    devOrderPlan();
+    if (e.target.id === 'devTests') devRenderTestPicker();
   });
   pane.addEventListener('click', async (e) => {
+    const test = e.target.closest('[data-dev-test]');
+    if (test) { devChooseTests([test.dataset.devTest], true); return; }
+    const order = e.target.closest('[data-dev-order]');
+    if (order && !devOrderBusy) {
+      devClearReceipt();
+      $('devOrderId').value = order.dataset.devOrder;
+      await runDevOrder('explain');
+      return;
+    }
     const nav = e.target.closest('[data-et-nav]');
     if (nav) { showEtSection(nav.dataset.etNav); return; }
     const tab = e.target.closest('[data-dev-tab]');
     if (tab) {
       showDevTab(tab.dataset.devTab);
       if (devTab === 'git' && devProject) devGit();
-      if (devTab === 'log') devLog();
+      if (devTab === 'log' || devTab === 'order') devLog();
       return;
     }
     const id = e.target.id;
@@ -4876,11 +5047,14 @@ function renderLocalNodeCard(local) {
       $('devEditor').focus();
       return;
     }
+    if (id === 'devOrderRefresh') { await refreshDevTools(); return; }
+    if (id === 'devOrderWsl') { await runDevOrder(devWslDistro ? 'disconnect-wsl' : 'connect-wsl'); return; }
+    if (id === 'devPickTests') { await devPickTests(); return; }
+    if (id === 'devAddTests' && devTestIndex) { devChooseTests(devMatchedTests()); return; }
     if (id === 'devAddOpen') {
       const msg = $('devOrderMsg');
       if (!devEditRel || devDirty()) { msg.textContent = ui(devEditRel ? 'dev.saveFirst' : 'dev.noFile'); return; }
-      $('devTests').value = [...new Set([...devTestPaths(), devEditRel])].join('\n');
-      msg.textContent = '';
+      devChooseTests([devEditRel]);
       return;
     }
     if (id === 'devSubmit') { await runDevOrder('submit'); return; }

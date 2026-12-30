@@ -1355,9 +1355,10 @@ function registerIpc() {
   let ptySeq = 0;
   ipcMain.handle('dev:root', () => {
     try {
+      const root = devTools.root();
       return {
-        root: devTools.root(), ptyRunning: ptySessions.size > 0,
-        ptySessions: [...ptySessions.keys()], hasCli: !!orders.locate(),
+        root, ptyRunning: ptySessions.size > 0,
+        ptySessions: [...ptySessions.keys()], ...orders.status(root),
       };
     } catch (e) { return { root: null, error: e.message, ptySessions: [...ptySessions.keys()] }; }
   });
@@ -1365,7 +1366,7 @@ function registerIpc() {
     // 校验先行：非法/越界抛错不写 store，原绑定不变（负向项）。
     if (devBusy || ptySessions.size) throw new Error('请先等待当前操作完成，并结束已打开的项目终端');
     const valid = validateRoot(root);
-    orders.reviewed = null;
+    orders.reset();
     store.update((s) => { s.dev = { ...(s.dev || {}), root: valid }; });
     return { root: devTools.root() };
   });

@@ -302,3 +302,137 @@ test('orders use dev IPC and a reviewed receipt controls the close button', asyn
   await ctx.runDevOrder('submit');
   assert.equal(actions.length, 2);
 });
+
+test('typed submissions use only the selected local checks with a complete confirmation', async t => {
+  const { root, orders, order, calls, dev } = fixture(t);
+  const prompts = [];
+  dev.confirm = async p => { prompts.push(p.detail); return true; };
+  await orders.perform({ ...order, files: [], changed: true, minPass: 7, timeout: 300, typecheck: true });
+  assert.deepEqual(calls[0].args, ['submit', order.id, '--goal', order.goal, '--timeout', '300',
+    '--changed', '--typecheck', '--min-pass', '7']);
+  assert.deepEqual(prompts[0].split('\n').slice(0, 4), ['/cli', root, order.id, order.goal]);
+  assert.match(prompts[0], /--timeout 300 --changed --typecheck --min-pass 7/);
+  for (const p of ['demo.py', 'test_demo.py']) fs.writeFileSync(path.join(root, p), '');
+  const repair = { ...order, files: ['test_demo.py'], repair: 'demo.py', steps: true, unittest: true };
+  await orders.perform(repair);
+  assert.deepEqual(calls[1].args.slice(-7), ['--unittest', '--repair', 'demo.py', '--reason', '--steps', '--min-pass', '1']);
+  assert.match(prompts[1], /隔离副本试修：demo.py/);
+  fs.writeFileSync(path.join(root, '.env'), 'private');
+  for (const invalid of [{ timeout: 0 }, { timeout: '5' }, { timeout: 301 }, { minPass: 1.1 },
+    { minPass: 0 }, { changed: true }, { changed: 'yes' }, { unittest: [] }, { files: ['.env'] },
+    { files: [123] }, { steps: true }, { goal: '--help' }, { ...repair, typecheck: true }]) {
+    await assert.rejects(orders.perform({ ...order, ...invalid }));
+  }
+  assert.equal(calls.length, 2);
+  assert.equal(prompts.length, 2);
+});
+
+test('repair targets, read-only helpers and examples stay distinct and project-local', async t => {
+  const { root, orders, order, calls } = fixture(t);
+  for (const p of ['test_demo.py', 'demo.py', 'other.py', 'dep.py', 'cases.json', 'credentials.json']) {
+    fs.writeFileSync(path.join(root, p), '');
+  }
+  const params = { ...order, files: ['test_demo.py'], repair: 'demo.py', reason: true,
+    alsoRepair: 'other.py', context: ['dep.py'], contract: 'cases.json' };
+  await orders.perform(params);
+  assert.deepEqual(calls[0].args.slice(-8), ['--also-repair', 'other.py', '--context', 'dep.py',
+    '--contract', 'cases.json', '--min-pass', '1']);
+  for (const invalid of [{ repair: '' }, { context: ['demo.py'] }, { context: ['other.py'] },
+    { context: ['test_demo.py'] }, { context: 'dep.py' }, { context: Array(6).fill('dep.py') },
+    { contract: 'credentials.json' }, { contract: 'other.py' }, { alsoRepair: '../outside.py' },
+    { alsoRepair: 'demo.py' }, { alsoRepair: 'cases.json' }]) {
+    await assert.rejects(orders.perform({ ...params, ...invalid }));
+  }
+  assert.equal(calls.length, 1);
+});
+
+test('patch previews, partial batches, interruptions and stale orders always require review', async t => {
+  const { orders, order, evidence, record } = fixture(t);
+  const inspect = async (result) => {
+    orders.run = async () => result;
+    const r = await orders.perform({ ...order, action: 'explain' });
+    assert.equal(r.canClose, false);
+    await assert.rejects(orders.perform({ ...order, action: 'close' }));
+    return r;
+  };
+  const diff = '--- a/demo.py\n+++ b/demo.py\n+pass\nReview before applying this exact patch: ' + 'c'.repeat(64) + '\n';
+  const good = receipt(order.id, 'checks_passed', evidence);
+  const patch = await inspect({ code: 0, output: diff + receipt(order.id, 'candidate').replace('passed=4', 'passed=-') });
+  assert.equal(patch.state, 'candidate');
+  assert.match(patch.output, /\+pass/);
+  for (const output of [diff + good, good + '\n' + good, good + '\nEvidence ' + evidence]) {
+    await inspect({ code: 0, output });
+  }
+  assert.equal((await inspect({ code: 2, output: 'et-dev: Receipt stale. Check changes' })).state, 'stale');
+  assert.equal((await inspect({ code: 1, output: good, interrupted: true })).state, 'interrupted');
+  fs.writeFileSync(evidence, JSON.stringify({ ...record, spec: { ...record.spec, min_pass: 5 } }));
+  assert.equal((await inspect({ code: 0, output: good })).state, 'unverified');
+  fs.writeFileSync(evidence, JSON.stringify({ ...record, phase: 'review',
+    result: { ...record.result, failed: 2, unresolved: 1, partial: true, drift: true } }));
+  const partial = await inspect({ code: 2, output: receipt(order.id, 'review', evidence) });
+  assert.deepEqual(partial.stats, { tests: 1, batches: 1, ran: 1, passed: 4, failed: 2, unresolved: 1,
+    unmapped: 0, partial: true, drift: true });
+});
+
+test('WSL startup warnings stay out of probe and receipt data, stderr-only failures remain visible', async t => {
+  const { root, orders } = fixture(t);
+  const probe = await orders.run(process.execPath, ['-e',
+    "console.error('wsl: Failed to translate a path'); console.log('/home/dev\\nUbuntu')"], root);
+  assert.equal(probe.output, '/home/dev\nUbuntu');
+  const failure = await orders.run(process.execPath, ['-e',
+    "console.error('et-dev: Receipt stale'); process.exitCode = 1"], root);
+  assert.equal(failure.output, 'et-dev: Receipt stale');
+  assert.equal(failure.code, 1);
+});
+
+test('Windows uses an explicit WSL distribution, project and fixed executable without a shell', async t => {
+  const { connectWsl } = require('../lib/etWsl');
+  const { root, orders, order, calls } = fixture(t);
+  const exe = 'C:\\Windows\\System32\\wsl.exe', probes = [];
+  const probe = async (file, args) => {
+    assert.equal(file, exe);
+    probes.push(args);
+    return { code: 0, output: '/home/dev\nUbuntu' };
+  };
+  const unc = '\\\\wsl.localhost\\Ubuntu\\home\\dev\\桌面 app';
+  const wsl = await connectWsl(unc, probe, exe);
+  assert.deepEqual(probes[0], ['--distribution', 'Ubuntu', '--cd', '/home/dev/桌面 app', '--exec',
+    '/usr/bin/printenv', 'HOME', 'WSL_DISTRO_NAME']);
+  assert.equal(wsl.ordersDir.local, '\\\\wsl.localhost\\Ubuntu\\home\\dev\\.local\\state\\et-dev\\orders');
+  assert.equal(wsl.cli, '/home/dev/.local/bin/et-dev');
+  assert.equal(probes[1].at(-1), wsl.cli);
+  await assert.rejects(connectWsl('\\\\server\\share', probe, exe));
+  await assert.rejects(connectWsl('\\\\wsl$\\Other\\project', probe, exe));
+  await assert.rejects(connectWsl('C:\\git', async () => ({ code: 0, output: '/home/../../sys\nUbuntu' }), exe));
+  await assert.rejects(connectWsl('C:\\git', async () => ({ code: 1, output: '' }), exe));
+  const drive = await connectWsl('C:\\git repo', probe, exe);
+  assert.deepEqual(drive.prefix, ['--distribution', 'Ubuntu', '--cd', 'C:\\git repo', '--exec']);
+  orders.wsl = { ...drive, root };
+  await orders.perform(order);
+  assert.equal(calls[0].cli, exe);
+  assert.deepEqual(calls[0].args.slice(0, 7), [...drive.prefix, wsl.cli, 'submit']);
+  assert.equal(orders.status(root).wslDistro, 'Ubuntu');
+  orders.reset();
+  assert.equal(orders.status(root).wslDistro, undefined);
+});
+
+test('picker ignores stale projects and history isolates each project, transport and order', async () => {
+  const { ctx, dev, $ } = renderer();
+  ctx.resetDevProject('/work');
+  let done;
+  dev.fileIndex = () => new Promise(resolve => { done = resolve; });
+  const pending = ctx.devPickTests();
+  ctx.resetDevProject('/next');
+  done({ root: '/work', files: ['old.test.js'] });
+  await pending;
+  assert.ok(!$('devTestChoices').innerHTML);
+  const row = { root: '/next', kind: 'et-explain', order: 'latest', result: 'closed' };
+  ctx.devOrderHistory([row, { ...row, result: 'submitted' }, { ...row, order: 'old', root: '/work' },
+    { ...row, order: 'ignored', decision: 'cancelled' }, { ...row, order: 'other', wslDistro: 'Ubuntu' },
+    { ...row, order: 'typo', known: false }]);
+  assert.match($('devOrderHistory').innerHTML, /dev.done/);
+  assert.doesNotMatch($('devOrderHistory').innerHTML, /dev.pendingReview|old|ignored|other|typo/);
+  ctx.devChooseTests(Array.from({ length: 33 }, (_, i) => i + '.test.js'));
+  assert.equal($('devTests').value, '');
+  assert.equal($('devOrderMsg').textContent, 'dev.maxFiles');
+});

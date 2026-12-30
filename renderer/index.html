@@ -429,29 +429,91 @@
                   </div>
                 </div>
                 <div class="dev-panel hidden" data-dev-panel="order">
-                  <p class="muted small" data-i18n="dev.orderNote">用 et-dev 在本机按规则运行已保存的测试，不调用模型。可选填 Python 源文件，在隔离副本中试修。请核对回执，未匹配规则或缺少证据时需人工复核。</p>
+                  <div class="dev-tool-row">
+                    <b data-i18n="dev.title">永汐</b>
+                    <span class="et-badge" id="devOrderLink">et-dev</span>
+                    <span class="spacer"></span>
+                    <button class="btn ghost hidden" id="devOrderWsl" type="button">WSL</button>
+                    <button class="btn ghost" id="devOrderRefresh" type="button" data-i18n="dev.refresh">↻ 刷新</button>
+                  </div>
+                  <p class="muted small" data-i18n="dev.orderNote">通过本机 et-dev 在可信 Git 项目中执行规则，不调用模型。试修仅在隔离副本中进行。</p>
                   <fieldset id="devOrderFields" disabled>
-                    <label for="devGoal" data-i18n="dev.goal">本次验收目标</label>
-                    <input id="devGoal" class="dev-input" maxlength="500">
-                    <div class="dev-tool-row">
-                      <label for="devTests" data-i18n="dev.tests">测试文件（相对路径，每行一个）</label>
-                      <button id="devAddOpen" class="btn ghost" data-i18n="dev.addOpen">加入当前文件</button>
-                    </div>
-                    <textarea id="devTests" class="dev-input" rows="3" spellcheck="false"></textarea>
-                    <label for="devRepair" class="muted small" data-i18n="dev.repair">可选的 Python 试修文件</label>
-                    <div class="dev-tool-row">
-                      <input id="devRepair" class="dev-input" spellcheck="false">
-                      <button id="devSubmit" class="btn primary" data-i18n="dev.submit">提交新工单</button>
-                    </div>
-                    <div class="dev-tool-row">
-                      <label for="devOrderId" data-i18n="dev.orderId">工单号</label>
-                      <input id="devOrderId" class="dev-input" maxlength="63" spellcheck="false">
-                      <button id="devInspect" class="btn" data-i18n="dev.inspect">查看回执</button>
-                      <button id="devClose" class="btn" disabled data-i18n="dev.close">验收并关闭</button>
-                    </div>
+                    <section class="dev-order-card">
+                      <div class="dev-tool-row">
+                        <label for="devGoal"><b data-i18n="dev.goal">本次验收目标</b></label>
+                        <span class="spacer"></span>
+                        <label id="devChangedLabel" class="hidden"><input type="checkbox" id="devChanged"> <span data-i18n="dev.changed">按 Git 改动匹配测试</span></label>
+                      </div>
+                      <input id="devGoal" class="dev-input" maxlength="500" autocomplete="off">
+                      <div id="devOrderFiles">
+                        <div class="dev-tool-row">
+                          <label class="muted small" for="devTests" data-i18n="dev.tests">项目文件（相对路径，每行一个）</label>
+                          <span class="spacer"></span>
+                          <button id="devAddOpen" class="btn ghost" data-i18n="dev.addOpen">加入当前文件</button>
+                          <button id="devPickTests" class="btn ghost" data-i18n="dev.pickTests">选择测试</button>
+                        </div>
+                        <div id="devTestPicker" class="hidden">
+                          <div class="dev-tool-row">
+                            <input type="search" class="dev-input" id="devTestFilter" data-i18n-ph="dev.filterTests" placeholder="按路径筛选测试">
+                            <button id="devAddTests" class="btn ghost" data-i18n="dev.addTests">加入匹配项</button>
+                          </div>
+                          <div id="devTestChoices"></div>
+                          <div id="devTestCount" class="muted small"></div>
+                        </div>
+                        <textarea id="devTests" class="dev-input" rows="3" spellcheck="false"></textarea>
+                      </div>
+                      <details id="devOrderOptions">
+                        <summary data-i18n="dev.options">检查选项与 Python 试修</summary>
+                        <div id="devCheckOptions" class="hidden">
+                          <div class="dev-tool-row">
+                            <label for="devMinPass" data-i18n="dev.minPass">最低通过数</label>
+                            <input id="devMinPass" type="number" class="dev-input" min="1" max="1000000" value="1">
+                            <label for="devTimeout" data-i18n="dev.timeoutSec">超时（秒）</label>
+                            <input id="devTimeout" type="number" class="dev-input" min="5" max="300" value="90">
+                          </div>
+                          <div class="dev-tool-row">
+                            <label><input id="devUnittest" type="checkbox"> Python unittest</label>
+                            <label><input id="devTypecheck" type="checkbox"> <span data-i18n="dev.typecheck">类型检查</span></label>
+                          </div>
+                        </div>
+                        <div id="devRepairOptions">
+                          <label for="devRepair" class="muted small" data-i18n="dev.repair">可选的 Python 试修文件</label>
+                          <input id="devRepair" class="dev-input" spellcheck="false">
+                          <div id="devRepairDepth" class="hidden">
+                            <div class="dev-tool-row">
+                              <label><input type="checkbox" id="devReason"> <span data-i18n="dev.reason">分析本地依赖</span></label>
+                              <label><input type="checkbox" id="devSteps"> <span data-i18n="dev.steps">分步试修</span></label>
+                            </div>
+                            <label class="muted small" for="devAlsoRepair" data-i18n="dev.alsoRepair">关联试修文件（可选 .py）</label>
+                            <input id="devAlsoRepair" class="dev-input" spellcheck="false">
+                            <label class="muted small" for="devRepairContext" data-i18n="dev.repairContext">只读依赖（最多 5 个 .py，每行一个）</label>
+                            <textarea id="devRepairContext" class="dev-input" rows="2" spellcheck="false"></textarea>
+                            <label class="muted small" for="devContract" data-i18n="dev.contract">验收样例（可选 .json）</label>
+                            <input id="devContract" class="dev-input" spellcheck="false">
+                          </div>
+                        </div>
+                      </details>
+                      <div class="dev-tool-row">
+                        <span id="devOrderPlan" class="muted small"></span>
+                        <span class="spacer"></span>
+                        <button id="devSubmit" class="btn primary" data-i18n="dev.submit">提交新工单</button>
+                      </div>
+                    </section>
+                    <section class="dev-order-card">
+                      <div class="dev-tool-row">
+                        <label for="devOrderId"><b data-i18n="dev.orderId">工单号</b></label>
+                        <span class="spacer"></span>
+                        <button id="devInspect" class="btn" data-i18n="dev.inspect">查看回执</button>
+                        <button id="devClose" class="btn" disabled data-i18n="dev.close">验收并关闭</button>
+                      </div>
+                      <input id="devOrderId" class="dev-input" maxlength="63" spellcheck="false" autocomplete="off">
+                      <div id="devOrderMsg" role="status"></div>
+                      <div id="devOrderStats"></div>
+                      <pre id="devOrderOut" class="dev-out"></pre>
+                      <div class="muted small" data-i18n="dev.recent">本项目最近工单</div>
+                      <div id="devOrderHistory"></div>
+                    </section>
                   </fieldset>
-                  <div id="devOrderMsg" role="status"></div>
-                  <pre id="devOrderOut" class="dev-out"></pre>
                 </div>
                 <div class="dev-panel hidden" data-dev-panel="git">
                   <div class="dev-tool-head"><b data-i18n="dev.toolGit">③ git status / diff / 提交</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span>

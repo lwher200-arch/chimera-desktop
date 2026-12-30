@@ -11,7 +11,7 @@ if (!process.versions.electron) {
   const { test } = require('node:test');
   const { spawnSync } = require('node:child_process');
   const noDisplay = process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
-  test('isolated desktop window: offline settings, staged update and both event forms', {
+  test('isolated desktop window: offline settings, staged update, event forms and development orders', {
     skip: noDisplay && 'requires an Electron display',
   }, () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chimera-ui-test-'));
@@ -53,7 +53,21 @@ if (!process.versions.electron) {
     const accounts = new Promise((resolve) => { releaseAccounts = resolve; });
     const bindings = new Promise((resolve) => { releaseBindings = resolve; });
     let checkResult = { status: 'error', error: 'offline' };
+    const orderCalls = [], orderLog = [];
     const handlers = {
+      'dev:root': () => ({ root: '/project', hasCli: true, orderProtocol: 2 }),
+      'dev:list': () => ({ root: '/project', rel: '.', entries: [] }),
+      'dev:git-status': () => ({ code: 0, files: [] }),
+      'dev:git-diff': () => ({ code: 0, stdout: '' }),
+      'dev:file-index': () => ({ root: '/project', files: ['src/demo.js', 'test/a.test.js', 'test/b.test.js', 'test_hello.py'] }),
+      'dev:call-log': () => orderLog,
+      'dev:order': (p) => {
+        orderCalls.push(p);
+        const state = p.action === 'submit' ? 'submitted' : p.action === 'close' ? 'closed' : 'checks_passed';
+        orderLog.unshift({ order: p.id, kind: 'et-' + p.action, root: p.root, result: state });
+        return { id: p.id, state, known: true, output: '<test-output>', canClose: p.action === 'explain',
+          stats: { tests: 2, ran: 1, batches: 1, passed: 2, failed: 0, unresolved: 0, unmapped: 0 } };
+      },
       'session:get': () => ({ authenticated: true, username: user.name }),
       'api:groups': () => ({ groups: [] }),
       'api:accounts': () => accounts,
@@ -237,5 +251,52 @@ if (!process.versions.electron) {
     assert.equal(eventLoads, beforeRefresh + 1);
     await click('#teamSideList [data-team-id="t"]');
     await wait("state.community?.id === 't' && $('syncTeamEventDesc')?.value === 'draft for t'");
+    await click('.nav-btn[data-view="dev"]');
+    await click('[data-et-nav="et-sec-dev"]');
+    await click('[data-dev-tab="order"]');
+    await wait("!$('devOrderFields').disabled");
+    assert.ok(await js("$('devSubmit').getClientRects().length > 0"));
+    await fill('devGoal', 'Check the project');
+    await click('#devPickTests');
+    await wait("document.querySelectorAll('[data-dev-test]').length === 3");
+    await fill('devTestFilter', '.test.js');
+    await click('#devAddTests');
+    await click('#devAddTests');
+    await click('#devOrderOptions summary');
+    await fill('devMinPass', '2');
+    await click('#devSubmit');
+    await wait("document.querySelector('[data-dev-order]')");
+    assert.deepEqual(orderCalls[0].files, ['test/a.test.js', 'test/b.test.js']);
+    assert.equal(orderCalls[0].minPass, 2);
+    assert.equal(await js("$('devClose').disabled"), true);
+    await click('[data-dev-order]');
+    await wait("!$('devClose').disabled");
+    assert.equal(await js("$('devOrderStats').children.length"), 6);
+    assert.equal(await js("$('devOrderOut').textContent"), '<test-output>');
+    await click('#devClose');
+    await wait("$('devOrderMsg').textContent === ui('dev.closed')");
+    assert.deepEqual(orderCalls.map(p => p.action), ['submit', 'explain', 'close']);
+    assert.ok(orderCalls.every(p => p.id === orderCalls[0].id));
+    await fill('devTests', 'test_hello.py');
+    await fill('devRepair', 'hello.py');
+    await click('#devSteps');
+    assert.ok(await js("$('devReason').checked && $('devReason').disabled && $('devTypecheck').disabled"));
+    await fill('devAlsoRepair', 'other.py');
+    await fill('devRepairContext', 'dep.py\nmore.py');
+    await fill('devContract', 'cases.json');
+    await click('#devSubmit');
+    await wait("document.querySelectorAll('[data-dev-order]').length === 2");
+    assert.deepEqual(orderCalls[3].context, ['dep.py', 'more.py']);
+    assert.equal(orderCalls[3].alsoRepair, 'other.py');
+    assert.equal(orderCalls[3].contract, 'cases.json');
+    await click('#devChanged');
+    await click('#devSubmit');
+    await wait("document.querySelectorAll('[data-dev-order]').length === 3");
+    assert.equal(orderCalls[4].changed, true);
+    assert.deepEqual(orderCalls[4].files, []);
+    assert.equal(orderCalls[4].repair, '');
+    assert.equal(orderCalls[4].context, undefined);
+    assert.equal(orderCalls[4].steps, false);
+    assert.notEqual(orderCalls[4].id, orderCalls[0].id);
   }
 }

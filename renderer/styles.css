@@ -700,9 +700,33 @@ select {
 .et-staged-banner { margin: 10px 0; padding: 10px 14px; border: 2px solid #1a7f37; border-radius: 10px; font-weight: 600; }
 .et-section { margin: 18px 0; scroll-margin-top: 12px; border-radius: 10px; transition: outline-color .3s; outline: 2px solid transparent; outline-offset: 6px; }
 #devCurrentRoot, #devEditPath, #devOrderMsg { overflow-wrap: anywhere; }
-#devOrderFields { display: grid; gap: 8px; padding: 0; border: 0; margin: 0 0 12px; min-width: 0; }
-#devOrderFields .dev-input { box-sizing: border-box; min-width: 0; }
-#devTests { resize: vertical; font-family: monospace; }
+[data-dev-panel="order"] { container-type: inline-size; }
+#devOrderFields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0; border: 0; margin: 0 0 12px; min-width: 0; }
+@container (max-width: 810px) { #devOrderFields { grid-template-columns: minmax(0, 1fr); } }
+.dev-order-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); padding: 8px 14px; min-width: 0; }
+#devOrderFields .dev-input { box-sizing: border-box; min-width: 0; width: 100%; background: var(--surface); }
+#devOrderFields .dev-tool-row { margin: 6px 0 10px; }
+#devOrderFields input[type="number"] { flex: 1 1 68px; max-width: 95px; }
+#devOrderFields input[type="checkbox"] { accent-color: var(--cyan); vertical-align: middle; }
+#devTests, #devOrderId, #devRepairOptions .dev-input { font-family: monospace; font-size: 13px; }
+#devTests, #devRepairContext { resize: vertical; }
+#devOrderOptions { border-block: 1px solid var(--border); margin: 10px 0; padding: 10px 0; }
+#devOrderOptions summary { cursor: pointer; color: var(--text-2); }
+#devRepairOptions { margin-top: 8px; }
+#devRepairOptions .dev-input { display: block; margin: 4px 0 8px; }
+#devOrderMsg { margin: 10px 0; }
+#devOrderMsg:empty, #devOrderStats:empty, #devOrderOut:empty { display: none; }
+#devOrderStats { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+#devOrderStats span { font-size: 12px; padding: 4px 8px; border-radius: 6px; background: var(--surface); }
+#devOrderStats .warning { color: var(--red); }
+#devOrderOut { background: var(--surface); max-height: 360px; white-space: pre-wrap; user-select: text; }
+#devTestChoices, #devOrderHistory { max-height: 190px; overflow: auto; margin: 6px 0; }
+#devTestCount { margin: 4px 0; }
+.dev-order-item { display: flex; align-items: center; gap: 8px; padding: 7px; color: inherit; background: transparent; cursor: pointer; border: 0; border-radius: 6px; width: 100%; text-align: left; }
+.dev-order-item:hover, .dev-order-item[aria-pressed=true] { background: var(--surface-3); }
+.dev-order-item code { flex: 1; overflow-wrap: anywhere; min-width: 0; }
+.dev-order-item span { font-size: 12px; color: var(--text-2); }
+#devOrderFields:disabled .dev-order-item { cursor: default; }
 #devTabs { margin: 10px 0; }
 .dev-panel { min-width: 0; }
 .dev-panel .dev-tool-row, #devTabs { flex-wrap: wrap; }
