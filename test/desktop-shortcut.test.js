@@ -105,3 +105,90 @@ test('Ubuntu 修复缺失的社区图标，保留启动器和自选图片', t =>
   assert.equal(fs.statSync(file).ino, stat.ino);
   assert.equal(fs.statSync(file).mode, stat.mode);
 });
+
+function linuxSetup(t) {
+  const s = setup(t);
+  const dataHome = path.join(s.home, 'xdg-data');
+  const theme = path.join(dataHome, 'icons/hicolor');
+  const dir = path.join(theme, '256x256/apps');
+  const menu = path.join(dataHome, 'applications/chimera-desktop.desktop');
+  const desk = path.join(s.desktop, 'chimera-desktop.desktop');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.dirname(menu));
+  const icon = path.join(dir, 'chimera-community.png');
+  const legacy = path.join(dir, 'chimera-desktop.png');
+  function add(file, name, wm = 'chimera-desktop') {
+    fs.writeFileSync(file, '[Desktop Entry]\nType=Application\nName=奇美拉\nExec=chimera-desktop %U\nStartupWMClass=' + wm + '\nIcon=' + name + '\n', { mode: 0o755 });
+    fs.utimesSync(file, 1, 1);
+  }
+  return { ...s, theme, menu, desk, icon, legacy, add, run: () => syncLinux({ ...s, dataHome }) };
+}
+
+test('Ubuntu 桌面已是新版也要同步底栏，保留两个启动器和下次启动的缓存', t => {
+  const s = linuxSetup(t);
+  s.add(s.menu, 'chimera-desktop', 'Chimera 桌面端');
+  s.add(s.desk, s.icon);
+  fs.copyFileSync(PNG, s.icon);
+  const files = [s.desk, s.menu, s.icon];
+  const snapshot = () => files.map(file => {
+    const { ino, mode } = fs.statSync(file);
+    return [ino, mode, fs.readFileSync(file)];
+  });
+  const before = snapshot();
+  s.run();
+  assert.deepEqual(fs.readFileSync(s.legacy), fs.readFileSync(PNG));
+  assert.deepEqual(snapshot(), before);
+  const watched = [s.menu, s.desk, s.theme, path.dirname(s.theme)];
+  for (const file of watched) {
+    assert.ok(fs.statSync(file).mtimeMs > 1000);
+    fs.utimesSync(file, 1, 1);
+  }
+  s.run();
+  for (const file of watched) assert.equal(fs.statSync(file).mtimeMs, 1000);
+  fs.unlinkSync(s.legacy);
+  s.run();
+  assert.ok(fs.statSync(s.menu).mtimeMs > 1000);
+  assert.deepEqual(fs.readFileSync(s.legacy), fs.readFileSync(PNG));
+});
+
+test('Ubuntu 仅有固定的应用菜单时修复旧路径，不恢复用户已删除的桌面入口', t => {
+  const s = linuxSetup(t);
+  s.add(s.menu, s.legacy);
+  fs.rmdirSync(s.desktop);
+  s.run();
+  assert.deepEqual(fs.readFileSync(s.legacy), fs.readFileSync(PNG));
+  assert.equal(fs.existsSync(s.desktop), false);
+  assert.equal(fs.existsSync(path.join(s.home, '.local/share/icons')), false);
+});
+
+test('Ubuntu 图片已更新但缓存仍旧时，首次启动通知桌面与底栏重新读取', t => {
+  const s = linuxSetup(t);
+  s.add(s.desk, 'chimera-community');
+  s.add(s.menu, s.icon);
+  fs.copyFileSync(PNG, s.icon);
+  fs.copyFileSync(PNG, s.legacy);
+  for (const file of [s.theme, path.dirname(s.theme)]) fs.utimesSync(file, 1, 1);
+  s.run();
+  for (const file of [s.theme, path.dirname(s.theme), s.desk, s.menu]) {
+    assert.ok(fs.statSync(file).mtimeMs > 1000);
+  }
+});
+
+test('Ubuntu 不接管其他应用、个人图片或外部符号链接', { skip: process.platform === 'win32' }, t => {
+  const s = linuxSetup(t);
+  s.add(s.desk, s.icon, 'another-app');
+  s.add(s.menu, 'personal');
+  s.run();
+  assert.equal(fs.existsSync(s.icon), false);
+  assert.equal(fs.existsSync(s.legacy), false);
+  s.add(s.menu, 'chimera-community');
+  const external = path.join(s.home, 'personal.png');
+  fs.writeFileSync(external, 'external');
+  fs.symlinkSync(external, s.legacy);
+  fs.writeFileSync(s.icon, 'custom');
+  s.run();
+  assert.equal(fs.readFileSync(s.icon, 'utf8'), 'custom');
+  assert.equal(fs.readlinkSync(s.legacy), external);
+  assert.equal(fs.readFileSync(external, 'utf8'), 'external');
+  assert.equal(fs.statSync(s.menu).mtimeMs, 1000);
+});

@@ -1677,7 +1677,10 @@ if (!gotSingleInstanceLock) {
         }
         desktopShortcut.syncWindows({ shell, desktop: app.getPath('desktop'), userData: app.getPath('userData'), exe: process.execPath });
       } else if (process.platform === 'linux') {
-        desktopShortcut.syncLinux({ desktop: app.getPath('desktop'), home: app.getPath('home') });
+        desktopShortcut.syncLinux({
+          desktop: app.getPath('desktop'), home: app.getPath('home'),
+          dataHome: process.env.XDG_DATA_HOME, userData: app.getPath('userData'),
+        });
       }
     } catch (err) {
       bugLog.error('shortcut', '更新桌面图标失败', { message: err.message });
