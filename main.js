@@ -1661,6 +1661,20 @@ if (!gotSingleInstanceLock) {
     try {
       if (process.platform === 'win32') {
         app.setAppUserModelId(desktopShortcut.APP_ID);
+        // Old ASAR updaters only know how to deliver this code. Migrate their
+        // original launcher once, before showing a window, even after an offline update.
+        const restarted = process.env.CHIMERA_ICON_RESTART === '1';
+        delete process.env.CHIMERA_ICON_RESTART;
+        if (updater.enabled && !restarted && !updater.hasPendingUpdate()) {
+          try {
+            if (await require('./lib/winExeIcon').prepare(app)) {
+              app.quit();
+              return;
+            }
+          } catch (err) {
+            bugLog.error('updater', '更新程序图标失败，保留原程序', { message: err.message });
+          }
+        }
         desktopShortcut.syncWindows({ shell, desktop: app.getPath('desktop'), userData: app.getPath('userData'), exe: process.execPath });
       } else if (process.platform === 'linux') {
         desktopShortcut.syncLinux({ desktop: app.getPath('desktop'), home: app.getPath('home') });

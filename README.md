@@ -108,6 +108,13 @@ WS/SSE）共用同一个 resolver：
 
 ## 自动更新（无感更新，不用 electron-updater）
 
+自 0.3.91 起，Windows 便携版首次启动新版时会检查原 EXE。开启自动更新且
+文件与官方 0.3.72 或 0.3.82 到 0.3.90 的 x64 ZIP 完全一致时，程序用
+Windows 资源接口在同目录副本上更新图标，自动退出、替换并重开，保留
+`Chimera 桌面端.exe.pre-icon.bak`。请预留约 200 MiB 空间。无需另下 ZIP。
+未识别的程序、已有同名备份和不可写的目录会跳过，快捷方式仍可使用独立图标。
+发布时可用 `gjs scripts/build-community-icon.js` 重建 10 档图标。
+
 实现在 `lib/appUpdater.js`，流程：查清单 → 后台下载 → 校验 sha256
 → 暂存 → 下次启动/退出时换上。用户不用动手。
 
