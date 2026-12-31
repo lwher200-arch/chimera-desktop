@@ -1782,8 +1782,8 @@ $('chatOlderBtn').addEventListener('click', loadOlderMessages);
   if (devPane) devPane.addEventListener('click', (e) => {
     const ws = e.target.closest('[data-dev-ws]');
     if (ws) {
-      state.devWsId = ws.dataset.devWs;
-      try { localStorage.setItem('chimera_dev_ws', state.devWsId); } catch {}
+      state.devWsId = state.devWsId === ws.dataset.devWs ? null : ws.dataset.devWs;
+      try { localStorage.setItem('chimera_dev_ws', state.devWsId || ''); } catch {}
       refreshDevPane();
       return;
     }
@@ -3152,11 +3152,12 @@ async function refreshDevPane() {
     }
     let selected = null;
     try { selected = localStorage.getItem('chimera_dev_ws'); } catch {}
-    if (!bindings.some((b) => b.id === selected)) selected = bindings[0].id;
+    if (selected === null) selected = bindings[0].id;
+    if (!bindings.some((b) => b.id === selected)) selected = null;
     state.devWsId = selected;
     bar.innerHTML = bindings.map((b) => {
       const online = isWorkspaceOnline(b.lastSeenTs);
-      return `<button type="button" class="hl-filter${b.id === selected ? ' active' : ''}" data-dev-ws="${esc(b.id)}">${esc(b.deviceName || b.id)} · ${online ? ui('node.wsOnline') : ui('node.wsOffline')}</button>`;
+      return `<button type="button" class="hl-filter${b.id === selected ? ' active' : ''}" aria-pressed="${b.id === selected}" data-dev-ws="${esc(b.id)}">${esc(b.deviceName || b.id)} · ${online ? ui('node.wsOnline') : ui('node.wsOffline')}</button>`;
     }).join(' ');
   } catch (err) {
     if (epoch !== devPaneEpoch || !bar) return;
@@ -3681,6 +3682,72 @@ function resetDevProject(root) {
   $('devOrderOptions').open = false;
   devRestoreOrder();
 }
+let devBook;
+function renderDevWorkspaces(book) {
+  if (!book) return;
+  devBook = book;
+  const ws = book.items.find(item => item.id === book.selected);
+  for (const id of ['devWorkspaceRow', 'devWorkspaceEdit']) $(id).classList.remove('hidden');
+  const spaces = $('devWorkspace'), projects = $('devSavedProject');
+  spaces.replaceChildren(new Option(ui('dev.noWorkspace'), ''),
+    ...book.items.map(w => new Option(w.name || ui('dev.defaultWorkspace'), w.id)));
+  spaces.value = book.selected || '';
+  projects.replaceChildren(new Option(ui('dev.noProject'), ''),
+    ...(ws?.projects || []).map(p => new Option(p.root, p.root)));
+  projects.value = ws?.root || '';
+  projects.title = projects.value;
+  projects.disabled = !ws?.projects.length;
+  $('devRemoveWorkspace').disabled = !ws || ws.id === 'default';
+  $('devRemoveProject').disabled = !ws?.root;
+  $('devRootSet').disabled = $('devRootPick').disabled = !ws;
+  $('devWorkspaceName').setAttribute('aria-label', ui('dev.workspaceName'));
+}
+async function editDevWorkspace(action) {
+  renderDevWorkspaces(devBook);
+  if (devSwitching || devSaving || devOrderBusy || devActiveRunId) {
+    $('devRootMsg').textContent = ui('dev.workspaceBusy');
+    return;
+  }
+  devSwitching = true;
+  try {
+    if (action.type.startsWith('remove') && !window.confirm(ui('dev.forgetOnly'))) return;
+    if (!(await devMayDiscard())) return;
+    ++fileRequest;
+    ++rootRequest;
+    const r = await window.chimera.dev.workspace(action);
+    resetDevProject(r.root);
+    if (action.type === 'create') $('devWorkspaceName').value = '';
+    await refreshDevTools();
+  } catch (e) {
+    $('devRootMsg').textContent = ui('dev.openFail') + (e.message || e);
+  } finally { devSwitching = false; }
+}
+async function configureWindowsGit(enable) {
+  if (devActiveRunId || devOrderBusy || devSwitching) return;
+  const msg = $('devGitSetupMsg');
+  devSwitching = true;
+  $('devConfigureGit').disabled = $('devUndoGit').disabled = true;
+  if (enable) {
+    devActiveRunId = 'configure-git';
+    devActiveRunOut = $('devCmdOut');
+    devRunControls();
+  }
+  msg.textContent = ui('et.loading');
+  try {
+    const r = await window.chimera.dev.configureGit(enable);
+    msg.textContent = ui(r.cancelled ? 'dev.runCancelled' : enable ? 'dev.gitConfigured'
+      : r.status === 'unchanged' ? 'dev.gitNoChange' : 'dev.gitRemoved');
+    if (!r.cancelled) await devGit();
+  } catch (e) { msg.textContent = e.message || String(e); }
+  finally {
+    devSwitching = false;
+    if (enable) {
+      devActiveRunId = devActiveRunOut = null;
+      devRunControls();
+    }
+    $('devConfigureGit').disabled = $('devUndoGit').disabled = false;
+  }
+}
 async function refreshDevTools() {
   if (!window.chimera.dev) return;
   const request = ++rootRequest;
@@ -3688,6 +3755,8 @@ async function refreshDevTools() {
     const r = await window.chimera.dev.root();
     if (request !== rootRequest) return;
     if (r.root !== devProject) resetDevProject(r.root);
+    renderDevWorkspaces(r.workspaces);
+    if (r.windowsGit) $('devGitSetupRow').classList.remove('hidden');
     devOrderConnection(r);
     devPtyState(!!r.ptyRunning);
     if (Array.isArray(r.ptySessions)) {
@@ -3697,9 +3766,10 @@ async function refreshDevTools() {
       if (!devPtyActive && r.ptySessions.length) devPtyActive = r.ptySessions[0];
       devRenderPtyTabs();
     }
+    const unavailable = !devProject && r.workspaces?.items.find(w => w.id === r.workspaces.selected)?.root;
     for (const prefix of ['dev', 'et']) {
       $(prefix + 'RootInput').value = devProject || '';
-      $(prefix + 'RootMsg').textContent = r.error || '';
+      $(prefix + 'RootMsg').textContent = r.error || (unavailable ? ui('dev.unavailableProject') : '');
     }
     $('devCurrentRoot').textContent = devProject || '';
     $('devProjectName').textContent = devProject ? devProject.split(/[\\/]/).filter(Boolean).pop() || devProject : ui('dev.openProject');
@@ -4907,9 +4977,22 @@ function devNavigate(name) {
     devOrderPlan();
     if (e.target.id === 'devTests') devRenderTestPicker();
   });
+  $('devWorkspace').addEventListener('change', e => editDevWorkspace({ type: 'workspace', id: e.target.value }));
+  $('devSavedProject').addEventListener('change', e => editDevWorkspace(
+    e.target.value ? { type: 'project', root: e.target.value } : { type: 'clear' }));
+  $('devCreateWorkspace').addEventListener('click', () => editDevWorkspace({ type: 'create', name: $('devWorkspaceName').value }));
+  $('devRemoveWorkspace').addEventListener('click', () => editDevWorkspace({ type: 'removeWorkspace' }));
+  $('devRemoveProject').addEventListener('click', () => editDevWorkspace({ type: 'removeProject' }));
+  $('devConfigureGit').addEventListener('click', () => configureWindowsGit(true));
+  $('devUndoGit').addEventListener('click', () => configureWindowsGit(false));
   pane.addEventListener('click', async (e) => {
     const button = e.target.closest('button');
     const id = button?.id || e.target.id;
+    // Git 配置期间锁定项目切换，但保留取消下载的入口。
+    if (id === 'devRunCancelBtn' || id === 'devTaskCancel') {
+      if (devActiveRunId) await window.chimera.dev.runCancel(devActiveRunId).catch(() => {});
+      return;
+    }
     if (id === 'devProbeToggle' || id === 'devSwitchProject') {
       const open = button.getAttribute('aria-expanded') !== 'true';
       if (id === 'devSwitchProject') {
@@ -4973,10 +5056,6 @@ function devNavigate(name) {
     if (id === 'devSearchRetry') { $('devSearchBtn').click(); return; }
     if (id === 'devTasksRetry' || id === 'devTasksRefresh') { devLoadTasks(); return; }
     if (id === 'devAiRefresh') { devLoadAi(); return; }
-    if (id === 'devRunCancelBtn' || id === 'devTaskCancel') {
-      if (devActiveRunId) await window.chimera.dev.runCancel(devActiveRunId).catch(() => {});
-      return;
-    }
     if (id === 'etNodeRetry') { refreshDevPane(); return; }
     if (id === 'etNodeReconnect' || id === 'etNodeEnable') {
       const msg = $('etNodeMsg');
@@ -5551,7 +5630,7 @@ async function runDevProbes() {
   try {
     const data = await window.chimera.api.workspaceBindings();
     const bindings = ((data && data.bindings) || []).filter((b) => !b.unlinkedTs);
-    const cur = bindings.find((b) => b.id === state.devWsId) || bindings[0];
+    const cur = bindings.find((b) => b.id === state.devWsId);
     push('diff', ui('dev.cardDiff'), cur ? uiFmt('dev.diffOk', cur.deviceName || cur.id, bindings.length) : ui('dev.wsNone'),
       JSON.stringify(bindings.map((b) => ({ id: b.id, deviceName: b.deviceName, fingerprint: workspaceFingerprint(b.keyId), lastSeenTs: b.lastSeenTs })), null, 2));
   } catch (err) { push('diff', ui('dev.cardDiff'), ui('dev.probeFail') + (err.message || err), ''); }

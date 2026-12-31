@@ -1179,9 +1179,11 @@ function registerIpc() {
   // EternaTide 工具（v0.3.44，A 档）：只读自动；写/跑命令每次
   // 主进程弹确认（不记住选择），取消不落盘/不启动；确认/取消/结果
   // 进只追加日志 userData/dev-calls.jsonl。本地操作，不走会话守卫。
+  const { workspaces, changeWorkspace } = require('./lib/devWorkspaces');
+  const currentRoot = () => store.state.dev?.workspaces ? store.state.dev.root
+    : store.state.dev?.root || process.env.CHIMERA_DEV_ROOT;
   const devTools = new DevTools({
-    getRoot: () => (store.state.dev && store.state.dev.root)
-      || process.env.CHIMERA_DEV_ROOT,
+    getRoot: currentRoot,
     log: new CallLog(userDataFile('dev-calls.jsonl')),
     backupDir: userDataFile('dev-backups'),
     gitDir: userDataFile('git-tools'),
@@ -1421,29 +1423,29 @@ function registerIpc() {
   const ptySessions = new Map();
   let ptySeq = 0;
   ipcMain.handle('dev:root', () => {
+    const common = {
+      ptyRunning: ptySessions.size > 0, ptySessions: [...ptySessions.keys()],
+      workspaces: workspaces(store.state.dev, currentRoot()), windowsGit: !!devTools.windows,
+    };
+    if (!currentRoot()) return { ...common, root: null };
     try {
       const root = devTools.root();
-      return {
-        root, ptyRunning: ptySessions.size > 0,
-        ptySessions: [...ptySessions.keys()], ...orders.status(root),
-      };
-    } catch (e) { return { root: null, error: e.message, ptySessions: [...ptySessions.keys()] }; }
+      return { ...common, root, ...orders.status(root) };
+    } catch (e) { return { ...common, root: null, error: e.message }; }
   });
-  ipcMain.handle('dev:set-root', (_e, { root } = {}) => {
-    // 校验先行：非法/越界抛错不写 store，原绑定不变（负向项）。
-    if (devBusy || ptySessions.size) throw new Error('请先等待当前操作完成，并结束已打开的项目终端');
-    const valid = validateRoot(root);
-    const wasPending = !!store.state.dev?.pendingWsl;
+  const switchProject = withProject(async (_e, action) => {
+    if (ptySessions.size) throw new Error('请先结束已打开的项目终端');
+    const dev = store.state.dev;
+    const next = changeWorkspace(dev, currentRoot(), action, validateRoot);
+    if (dev?.pendingWsl) await reopenOnce(false);
+    store.update(s => { s.dev = next; });
     orders.reset();
-    orders.preferred = undefined;
-    store.update((s) => {
-      s.dev = { ...(s.dev || {}), root: valid };
-      delete s.dev.pendingWsl;
-      delete s.dev.wslDistro;
-    });
-    if (wasPending) return reopenOnce(false).then(() => ({ root: devTools.root() }));
-    return { root: devTools.root() };
+    orders.preferred = next.wslDistro;
+    return { root: next.root };
   });
+  ipcMain.handle('dev:set-root', (event, { root } = {}) => switchProject(event, { type: 'bind', root }));
+  ipcMain.handle('dev:workspace', switchProject);
+  ipcMain.handle('dev:configure-git', withProject((_e, enable) => devTools.configureGit(enable === true)));
   ipcMain.handle('dev:list', (_e, { rel } = {}) => devTools.listDir(rel));
   ipcMain.handle('dev:tree', (_e, { rel } = {}) => devTools.tree(rel));
   ipcMain.handle('dev:file-index', () => devTools.fileIndex());

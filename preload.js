@@ -196,6 +196,8 @@ contextBridge.exposeInMainWorld('chimera', {
   // EternaTide 工具（v0.3.44，A 档）：写/跑命令主进程弹确认。
   dev: {
     root: () => ipcRenderer.invoke('dev:root'),
+    workspace: action => ipcRenderer.invoke('dev:workspace', action),
+    configureGit: enable => ipcRenderer.invoke('dev:configure-git', enable),
     pickRoot: () => ipcRenderer.invoke('dev:pick-root'),
     order: (payload) => ipcRenderer.invoke('dev:order', payload),
     onSetupProgress: (fn) => {

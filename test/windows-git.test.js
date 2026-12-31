@@ -56,7 +56,8 @@ test('Git arguments stay separate, shell expressions stay in cmd', () => {
 
 function fixture(confirm) {
   const dev = new DevTools({ getRoot: () => __dirname, confirm, log: { append() {} }, gitDir: local, fetchGit: async () => {} });
-  dev.windows = { findGit: () => null, gitArgs, gitEnv };
+  dev.windows = { findGit: () => null, gitArgs, gitEnv,
+    portableExe: base => path.join(base, 'MinGit', 'cmd', 'git.exe'), configurePath: async () => 'changed' };
   return dev;
 }
 
@@ -99,4 +100,66 @@ test('a confirmed first run provisions Git once and resolves the installed path 
 test('incomplete or unsuccessful MinGit download fails before extraction', async () => {
   await assert.rejects(download(async () => ({ ok: false, status: 503 })), /503/);
   await assert.rejects(download(async () => ({ ok: true, body: [Buffer.from('bad')] })), /校验失败/);
+});
+
+test('cancelling the first Git command during download leaves PATH alone', async () => {
+  const dev = fixture(async () => true);
+  let ready;
+  const started = new Promise(resolve => { ready = resolve; });
+  dev.windows.installGit = (_base, _fetch, signal) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    ready();
+  });
+  dev.windows.configurePath = assert.fail;
+  const result = dev.runCommand('git --version', { runId: 'first' });
+  await started;
+  assert.ok(dev.cancelRun('first'));
+  assert.ok((await result).cancelled);
+  assert.equal(dev.cancelRun('first'), false);
+});
+
+test('undo only requests removal after confirmation and never installs Git', async () => {
+  let allow = false;
+  const dev = fixture(async r => { assert.equal(r.kind, 'undo-git'); return allow; });
+  dev.windows.installGit = assert.fail;
+  const calls = [];
+  dev.windows.configurePath = async (...args) => { calls.push(args); return 'changed'; };
+  assert.ok((await dev.configureGit(false)).cancelled);
+  assert.deepEqual(calls, []);
+  allow = true;
+  assert.equal((await dev.configureGit(false)).status, 'changed');
+  assert.deepEqual(calls, [[local, false]]);
+});
+
+test('rejects non-local paths and PATH separators before invoking Windows', async () => {
+  const { updatePath } = require('../lib/windowsGitPath');
+  for (const dir of ['relative', '\\\\host\\share', 'C:\\abc;D:\\def', 'C:\\%variable%', 'C:\\a\nb']) {
+    await assert.rejects(updatePath(dir, true), /不能加入 PATH/);
+  }
+});
+
+test('the setup button supports cancellation and releases its run ID', async () => {
+  const dev = fixture(async () => true);
+  dev.windows.configurePath = assert.fail;
+  dev.windows.installGit = async (_base, _fetch, signal) => {
+    assert.ok(dev.cancelRun('configure-git'));
+    signal.throwIfAborted();
+  };
+  assert.deepEqual(await dev.configureGit(true), { cancelled: true });
+  assert.equal(dev.cancelRun('configure-git'), false);
+});
+
+test('the terminal cancel click gets through while project controls are locked', async () => {
+  const renderer = require('node:fs').readFileSync(require.resolve('../renderer/renderer.js'), 'utf8');
+  const start = renderer.indexOf("pane.addEventListener('click', async", renderer.indexOf("$('devConfigureGit').addEventListener"));
+  const end = renderer.indexOf('\n  });', start);
+  const calls = [];
+  let click;
+  require('node:vm').runInNewContext(renderer.slice(start, end + 6), {
+    pane: { addEventListener(_type, fn) { click = fn; } },
+    devSwitching: true, devActiveRunId: 'configure-git',
+    window: { chimera: { dev: { runCancel: async id => calls.push(id) } } },
+  });
+  await click({ target: { closest() { return { id: 'devRunCancelBtn' }; } } });
+  assert.deepEqual(calls, ['configure-git']);
 });
