@@ -1184,6 +1184,8 @@ function registerIpc() {
       || process.env.CHIMERA_DEV_ROOT,
     log: new CallLog(userDataFile('dev-calls.jsonl')),
     backupDir: userDataFile('dev-backups'),
+    gitDir: userDataFile('git-tools'),
+    fetchGit: (url, opts) => require('electron').net.fetch(url, opts),
     chain: getDataChain(),
     getActor: () => currentSession().username || null,
     confirm: async (req) => {
@@ -1199,7 +1201,15 @@ function registerIpc() {
     progress: message => sendToRenderer('dev:setup-progress', message),
     preferred: store.state.dev?.wslDistro,
   });
-  devTools.getWsl = root => orders.wsl?.root === root ? orders.wsl : null;
+  devTools.getWsl = root => {
+    if (orders.wsl?.root === root) return orders.wsl;
+    // Restore only the Git transport. No et-dev connection or authorization is restored.
+    const dev = store.state.dev;
+    if (process.platform !== 'win32' || root !== dev?.root || !dev.wslDistro) return null;
+    const { wslExecutable, wslPrefix } = require('./lib/etWsl');
+    const exe = wslExecutable();
+    return exe ? { exe, prefix: wslPrefix(root, dev.wslDistro) } : null;
+  };
   // AI 改码直写（2026-12-25）：本人 AI 经回环/收件箱目录提交改动
   // 包，待确认队列 diff 确认后落盘。身份以服务端 accounts 的
   // owner 绑定为准（60 秒缓存）；成员 AI 拒绝（P0 隔离）。回环
@@ -1360,6 +1370,15 @@ function registerIpc() {
   const reopenOnce = enabled => setResumeAtLogon(enabled, { packaged: app.isPackaged });
   const performOrder = withProject(async (_e, payload) => {
     const result = await orders.perform(payload);
+    if (process.platform === 'win32' && !result.cancelled &&
+        ['connect-wsl', 'disconnect-wsl'].includes(payload.action)) {
+      orders.preferred = result.wslDistro;
+      store.update(s => {
+        if (s.dev?.root !== payload.root) return;
+        if (result.wslDistro) s.dev.wslDistro = result.wslDistro;
+        else delete s.dev.wslDistro;
+      });
+    }
     if (process.platform === 'win32' && payload.action === 'setup-et') {
       const wasPending = !!store.state.dev?.pendingWsl;
       if (result.cancelled && !wasPending) return result;
