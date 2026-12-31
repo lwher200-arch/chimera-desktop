@@ -383,6 +383,12 @@
                   <label for="devSavedProject" data-i18n="dev.savedProject">项目</label>
                   <select id="devSavedProject" class="dev-input"></select>
                 </div>
+                <div class="dev-tool-row hidden" id="devGitSetupRow">
+                  <button class="btn ghost" id="devConfigureGit" data-i18n="dev.configureGit">自动配置 Windows Git</button>
+                  <button class="btn ghost" id="devUndoGit" data-i18n="dev.undoGit">撤销 Git 路径配置</button>
+                  <button class="btn ghost hidden" id="devGitCancel" data-i18n="dev.termCancelRun">取消运行</button>
+                  <span class="muted small" role="status" id="devGitSetupMsg"></span>
+                </div>
                 <div id="devBinding">
                   <div class="dev-tool-row hidden" id="devWorkspaceEdit">
                     <input id="devWorkspaceName" class="dev-input" maxlength="60" placeholder="工作区名称" data-i18n-ph="dev.workspaceName">
@@ -621,11 +627,6 @@
                 <div class="dev-panel hidden" data-dev-panel="terminal">
                   <div class="dev-tool-head"><b data-i18n="dev.toolTerm">④ 终端 / ⑤ 测试·构建</b><span class="et-badge real" data-i18n="dev.realConfirm">实接 · 每次确认</span></div>
                   <p class="muted small" data-i18n="dev.termNote">等效通道：非交互 shell 捕获输出（非 PTY），工作目录为绑定项目根，超时 120 秒。</p>
-                  <div class="dev-tool-row hidden" id="devGitSetupRow">
-                    <button class="btn ghost" id="devConfigureGit" data-i18n="dev.configureGit">自动配置 Windows Git</button>
-                    <button class="btn ghost" id="devUndoGit" data-i18n="dev.undoGit">撤销 Git 路径配置</button>
-                    <span class="muted small" role="status" id="devGitSetupMsg"></span>
-                  </div>
                   <div class="dev-tool-row">
                     <input id="devCmdInput" class="dev-input dev-cmd" spellcheck="false" placeholder="npm test">
                     <button id="devRunBtn" class="btn" data-i18n="dev.run">运行（弹确认）</button>

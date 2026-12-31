@@ -1,7 +1,7 @@
 {
   "name": "chimera-desktop",
   "desktopName": "chimera-desktop.desktop",
-  "version": "0.3.97",
+  "version": "0.3.98",
   "description": "奇美拉社区桌面端（终端）：实时会话 / 群聊 / 好友客户端，对接 forum.coldhao.win",
   "author": "Chimera community",
   "license": "MIT",

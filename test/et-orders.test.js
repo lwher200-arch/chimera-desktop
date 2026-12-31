@@ -176,7 +176,7 @@ function renderer() {
 test('no device bindings or a failed request still starts local development and receipts', async () => {
   const { ctx, api, state, $ } = renderer();
   let tools = 0, sections = 0;
-  ctx.refreshDevTools = () => tools++;
+  ctx.refreshDevTools = async () => tools++;
   ctx.refreshEternaSections = () => sections++;
   state.devWsId = 'old';
   api.workspaceBindings = async () => ({ bindings: [{ id: 'old', unlinkedTs: 1 }] });
@@ -498,4 +498,21 @@ test('picker ignores stale projects and history isolates each project, transport
   ctx.devChooseTests(Array.from({ length: 33 }, (_, i) => i + '.test.js'));
   assert.equal($('devTests').value, '');
   assert.equal($('devOrderMsg').textContent, 'dev.maxFiles');
+});
+
+test('opening the development pane checks Windows Git once, even without a project', async () => {
+  const { ctx, api, dev, $ } = renderer();
+  let calls = 0;
+  ctx.refreshDevTools = async () => {};
+  ctx.refreshEternaSections = () => {};
+  api.workspaceBindings = async () => ({ bindings: [] });
+  dev.ensureWindowsGit = async () => { calls++; return { skipped: true }; };
+  $('devGitSetupRow').classList.contains = () => false;
+  ctx.configureWindowsGit = async (enable, auto) => {
+    assert.ok(enable && auto);
+    await dev.ensureWindowsGit();
+  };
+  await ctx.refreshDevPane();
+  await ctx.refreshDevPane();
+  assert.equal(calls, 1);
 });

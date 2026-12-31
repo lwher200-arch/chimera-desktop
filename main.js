@@ -1186,7 +1186,9 @@ function registerIpc() {
     getRoot: currentRoot,
     log: new CallLog(userDataFile('dev-calls.jsonl')),
     backupDir: userDataFile('dev-backups'),
-    gitDir: userDataFile('git-tools'),
+    gitDir: process.platform === 'win32' && process.env.LOCALAPPDATA &&
+      !fs.existsSync(require('./lib/windowsGit').portableExe(userDataFile('git-tools')))
+      ? path.join(process.env.LOCALAPPDATA, 'Programs', 'ChimeraGit', 'git-tools') : userDataFile('git-tools'),
     fetchGit: (url, opts) => require('electron').net.fetch(url, opts),
     chain: getDataChain(),
     getActor: () => currentSession().username || null,
@@ -1445,7 +1447,7 @@ function registerIpc() {
   });
   ipcMain.handle('dev:set-root', (event, { root } = {}) => switchProject(event, { type: 'bind', root }));
   ipcMain.handle('dev:workspace', switchProject);
-  ipcMain.handle('dev:configure-git', withProject((_e, enable) => devTools.configureGit(enable === true)));
+  ipcMain.handle('dev:configure-git', withProject((_e, enable) => devTools.configureGit(enable === true || enable === 'auto', undefined, enable === 'auto')));
   ipcMain.handle('dev:list', (_e, { rel } = {}) => devTools.listDir(rel));
   ipcMain.handle('dev:tree', (_e, { rel } = {}) => devTools.tree(rel));
   ipcMain.handle('dev:file-index', () => devTools.fileIndex());

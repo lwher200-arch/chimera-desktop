@@ -197,6 +197,7 @@ contextBridge.exposeInMainWorld('chimera', {
   dev: {
     root: () => ipcRenderer.invoke('dev:root'),
     workspace: action => ipcRenderer.invoke('dev:workspace', action),
+    ensureWindowsGit: () => ipcRenderer.invoke('dev:configure-git', 'auto'),
     configureGit: enable => ipcRenderer.invoke('dev:configure-git', enable),
     pickRoot: () => ipcRenderer.invoke('dev:pick-root'),
     order: (payload) => ipcRenderer.invoke('dev:order', payload),

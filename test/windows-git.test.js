@@ -56,7 +56,7 @@ test('Git arguments stay separate, shell expressions stay in cmd', () => {
 
 function fixture(confirm) {
   const dev = new DevTools({ getRoot: () => __dirname, confirm, log: { append() {} }, gitDir: local, fetchGit: async () => {} });
-  dev.windows = { findGit: () => null, gitArgs, gitEnv,
+  dev.windows = { inspectPath: async () => ({}), findGit: () => null, gitArgs, gitEnv,
     portableExe: base => path.join(base, 'MinGit', 'cmd', 'git.exe'), configurePath: async () => 'changed' };
   return dev;
 }
@@ -128,7 +128,7 @@ test('undo only requests removal after confirmation and never installs Git', asy
   assert.deepEqual(calls, []);
   allow = true;
   assert.equal((await dev.configureGit(false)).status, 'changed');
-  assert.deepEqual(calls, [[local, false]]);
+  assert.deepEqual(calls, [[local, false, {}]]);
 });
 
 test('rejects non-local paths and PATH separators before invoking Windows', async () => {
@@ -162,4 +162,50 @@ test('the terminal cancel click gets through while project controls are locked',
   });
   await click({ target: { closest() { return { id: 'devRunCancelBtn' }; } } });
   assert.deepEqual(calls, ['configure-git']);
+});
+
+test('automatic setup without a project repairs missing login Git despite a workbench fallback', async () => {
+  const calls = [];
+  const dev = fixture(async r => { assert.match(r.detail, /当前用户 PATH/); return true; });
+  dev.getRoot = () => null;
+  dev.windows.findGit = () => 'GitHubDesktop';
+  dev.windows.installGit = async base => calls.push(base);
+  dev.windows.configurePath = async (_, enable) => { calls.push(enable); return 'changed'; };
+  assert.equal((await dev.configureGit(true, undefined, true)).status, 'changed');
+  assert.deepEqual(calls, [local, true]);
+});
+
+test('existing login Git or a previous opt-out suppresses automatic provisioning', async () => {
+  const dev = fixture(assert.fail);
+  dev.windows.installGit = dev.windows.configurePath = assert.fail;
+  const file = path.join(local, 'Git', 'cmd', 'git.exe');
+  dev.windows.inspectPath = async () => ({ file });
+  dev.windows.findGit = () => file;
+  assert.deepEqual(await dev.configureGit(true, undefined, true), { file, status: 'present' });
+  dev.windows.inspectPath = async () => ({ disabled: true });
+  assert.deepEqual(await dev.configureGit(true, undefined, true), { skipped: true });
+});
+
+test('admin installs under Program Files and can relink an existing system Git without a download', async () => {
+  const dev = fixture(async r => { assert.match(r.detail, /所有用户/); return true; });
+  const plan = { machine: true, programs: 'C:\\Program Files' };
+  const base = path.join(plan.programs, 'ChimeraGit', 'git-tools');
+  dev.windows.inspectPath = async () => plan;
+  dev.windows.installGit = async dir => assert.equal(dir, base);
+  dev.windows.configurePath = async (dir, enable, p) => {
+    assert.equal(dir, base);
+    assert.ok(enable && p.machine);
+    return 'changed';
+  };
+  assert.equal((await dev.configureGit(true)).file, dev.windows.portableExe(base));
+  plan.installed = path.join(plan.programs, 'Git', 'cmd', 'git.exe');
+  dev.windows.installGit = assert.fail;
+  assert.equal((await dev.configureGit(true)).file, plan.installed);
+});
+
+test('limited account cannot undo an all-users PATH change', async () => {
+  const dev = fixture(assert.fail);
+  dev.windows.inspectPath = async () => ({ needsAdmin: true });
+  dev.windows.configurePath = assert.fail;
+  await assert.rejects(dev.configureGit(false), /管理员/);
 });

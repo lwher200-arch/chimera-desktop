@@ -3108,9 +3108,15 @@ function renderDevCards(cards) {
   box.innerHTML = cards.map((c) => devCardHtml(c.id, c.title, c.conclusion, c.detail)).join('');
 }
 let devPaneEpoch = 0;
+let checkedWindowsGit = false;
 async function refreshDevPane() {
   const epoch = ++devPaneEpoch;
-  refreshDevTools();
+  refreshDevTools().then(() => {
+    if (epoch !== devPaneEpoch || checkedWindowsGit || !window.chimera.dev?.ensureWindowsGit ||
+        $('devGitSetupRow').classList.contains('hidden') || devActiveRunId || devOrderBusy || devSwitching) return;
+    checkedWindowsGit = true;
+    return configureWindowsGit(true, true);
+  });
   const ctx = $('devContext');
   if (ctx) ctx.textContent = state.devContext ? uiFmt('dev.fromContext', state.devContext) : '';
   const live = $('devLive');
@@ -3722,7 +3728,7 @@ async function editDevWorkspace(action) {
     $('devRootMsg').textContent = ui('dev.openFail') + (e.message || e);
   } finally { devSwitching = false; }
 }
-async function configureWindowsGit(enable) {
+async function configureWindowsGit(enable, automatic = false) {
   if (devActiveRunId || devOrderBusy || devSwitching) return;
   const msg = $('devGitSetupMsg');
   devSwitching = true;
@@ -3734,10 +3740,12 @@ async function configureWindowsGit(enable) {
   }
   msg.textContent = ui('et.loading');
   try {
-    const r = await window.chimera.dev.configureGit(enable);
+    $('devGitCancel').classList.toggle('hidden', !enable);
+    const r = automatic ? await window.chimera.dev.ensureWindowsGit() : await window.chimera.dev.configureGit(enable);
+    if (r.skipped) { msg.textContent = ''; return; }
     msg.textContent = ui(r.cancelled ? 'dev.runCancelled' : enable ? 'dev.gitConfigured'
       : r.status === 'unchanged' ? 'dev.gitNoChange' : 'dev.gitRemoved');
-    if (!r.cancelled) await devGit();
+    if (devProject && !r.cancelled && r.status !== 'present') await devGit();
   } catch (e) { msg.textContent = e.message || String(e); }
   finally {
     devSwitching = false;
@@ -3745,6 +3753,7 @@ async function configureWindowsGit(enable) {
       devActiveRunId = devActiveRunOut = null;
       devRunControls();
     }
+    $('devGitCancel').classList.add('hidden');
     $('devConfigureGit').disabled = $('devUndoGit').disabled = false;
   }
 }
@@ -4989,7 +4998,7 @@ function devNavigate(name) {
     const button = e.target.closest('button');
     const id = button?.id || e.target.id;
     // Git 配置期间锁定项目切换，但保留取消下载的入口。
-    if (id === 'devRunCancelBtn' || id === 'devTaskCancel') {
+    if (id === 'devRunCancelBtn' || id === 'devGitCancel' || id === 'devTaskCancel') {
       if (devActiveRunId) await window.chimera.dev.runCancel(devActiveRunId).catch(() => {});
       return;
     }

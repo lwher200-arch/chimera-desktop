@@ -53,6 +53,14 @@ no build needed. Full documentation below is in Chinese.
   完整验证器、gossip 换 peer、升档与积分都不在这一版，缺口见
   ARCHITECTURE.md §三。
 
+## Windows PowerShell 的 Git 环境
+
+首次进入 **永汐 → 开发** 时，奇美拉会检查 Windows 保存的系统和用户 PATH。即使工作台可以借用 GitHub Desktop 的 Git，也会独立检查 PowerShell 能否找到 Git。未绑定项目也可以操作。
+
+如果缺少 Git 路径，确认一次即可自动配置。奇美拉优先复用标准目录中的 Git，必要时下载官方 MinGit 并校验 SHA-256。普通启动配置当前用户的 PATH，以管理员身份启动且需要安装时可配置所有用户的系统 PATH。已打开的终端仍保留原环境，请重新打开 PowerShell。若终端宿主未刷新，重新登录即可。
+
+“撤销 Git 路径配置”只移除奇美拉添加的路径，保留文件并停止自动配置。之后可点“自动配置 Windows Git”重新启用。撤销全机配置需要管理员权限。
+
 ## 永汐开发工单
 
 进入 **永汐 → 开发**，绑定可信的本机 Git 项目，打开 **开发工单**。
