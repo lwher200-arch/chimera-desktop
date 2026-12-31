@@ -71,6 +71,40 @@ function temp(t) {
   return dir;
 }
 
+test('Linux 安装包使用社区徽标并沿用现有桌面启动器名称', () => {
+  const pkg = require('../package.json');
+  assert.equal(pkg.desktopName, 'chimera-desktop.desktop');
+  assert.equal(pkg.build.linux.syncDesktopName, true);
+  assert.equal(pkg.build.linux.icon, 'renderer/assets/brand.png');
+  assert.ok(fs.statSync(path.join(__dirname, '..', pkg.build.linux.icon)).isFile());
+});
+
+test('Ubuntu 换版保留桌面启动器、执行权限和独立图标', t => {
+  const home = temp(t);
+  const install = path.join(home, 'Applications', 'chimera-desktop');
+  const appAsarPath = path.join(install, 'resources', 'app.asar');
+  const launcher = path.join(home, '桌面', 'chimera-desktop.desktop');
+  const icon = path.join(home, '.local/share/icons/hicolor/256x256/apps/chimera-community.png');
+  const { updater } = setup(timeout, { userDataDir: path.join(home, '.config/chimera-desktop'), appAsarPath });
+  for (const dir of [path.dirname(appAsarPath), path.dirname(launcher), path.dirname(icon), updater.updatesDir]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const entry = `[Desktop Entry]\nType=Application\nName=奇美拉社区\nExec=${install}/AppRun %U\nIcon=${icon}\n`;
+  const brand = fs.readFileSync(path.join(__dirname, '../renderer/assets/brand.png'));
+  fs.writeFileSync(launcher, entry, { mode: 0o755 });
+  const before = fs.statSync(launcher);
+  fs.writeFileSync(icon, brand);
+  fs.writeFileSync(appAsarPath, 'old');
+  fs.writeFileSync(updater.pendingManifest, JSON.stringify({ ...manifest, sha256: sha256Hex('new') }));
+  fs.writeFileSync(updater.pendingAsar, 'new');
+  assert.equal(updater.applyPendingUpdate({ quitting: true }), true);
+  assert.equal(fs.readFileSync(appAsarPath, 'utf8'), 'new');
+  assert.equal(fs.readFileSync(launcher, 'utf8'), entry);
+  assert.equal(fs.statSync(launcher).mode, before.mode);
+  assert.equal(fs.statSync(launcher).ino, before.ino);
+  assert.deepEqual(fs.readFileSync(icon), brand);
+});
+
 function lockedUpdate(t, code = 'EPERM') {
   const userDataDir = temp(t), jobs = [];
   const appAsarPath = path.join(userDataDir, 'app.asar');

@@ -1,6 +1,7 @@
 {
   "name": "chimera-desktop",
-  "version": "0.3.89",
+  "desktopName": "chimera-desktop.desktop",
+  "version": "0.3.90",
   "description": "奇美拉社区桌面端（终端）：实时会话 / 群聊 / 好友客户端，对接 forum.coldhao.win",
   "author": "Chimera community",
   "license": "MIT",
@@ -40,6 +41,7 @@
       "package.json"
     ],
     "win": {
+      "icon": "lib/chimera.ico",
       "target": [
         {
           "arch": [
@@ -52,9 +54,12 @@
     },
     "nsis": {
       "allowToChangeInstallationDirectory": true,
-      "oneClick": false
+      "oneClick": false,
+      "createDesktopShortcut": true
     },
     "linux": {
+      "icon": "renderer/assets/brand.png",
+      "syncDesktopName": true,
       "target": [
         {
           "arch": [

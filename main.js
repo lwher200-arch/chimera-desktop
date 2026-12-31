@@ -14,8 +14,9 @@
  * 渲染进程只能走 preload 暴露的 window.chimera，不能直接 require。
  */
 const fs = require('fs');
+const desktopShortcut = require('./lib/desktopShortcut');
 const path = require('path');
-const { app, BrowserWindow, ipcMain, safeStorage, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, dialog, shell } = require('electron');
 const { Store } = require('./lib/store');
 const { ForumClient, ForumApiError } = require('./lib/forumClient');
 const { Outbox, isNetworkError } = require('./lib/outbox');
@@ -340,6 +341,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 560,
     title: 'Chimera 桌面端',
+    ...(process.platform !== 'darwin' ? { icon: desktopShortcut.PNG } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -1654,6 +1656,18 @@ if (!gotSingleInstanceLock) {
   if (!updater.enabled && updater.hasPendingUpdate()) {
     updater.discardPendingUpdate();
     try { store.update((s) => { s.updater.stagedVersion = null; }); } catch { /* 存失败不挡启动 */ }
+  }
+  if (app.isPackaged) {
+    try {
+      if (process.platform === 'win32') {
+        app.setAppUserModelId(desktopShortcut.APP_ID);
+        desktopShortcut.syncWindows({ shell, desktop: app.getPath('desktop'), userData: app.getPath('userData'), exe: process.execPath });
+      } else if (process.platform === 'linux') {
+        desktopShortcut.syncLinux({ desktop: app.getPath('desktop'), home: app.getPath('home') });
+      }
+    } catch (err) {
+      bugLog.error('shortcut', '更新桌面图标失败', { message: err.message });
+    }
   }
   createWindow();
   // macOS 原生菜单（v0.3.17 修复轮）：先按默认中文建一份，渲染进程启动后
