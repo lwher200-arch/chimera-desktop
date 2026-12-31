@@ -57,8 +57,16 @@ if (!process.versions.electron) {
     const handlers = {
       'dev:root': () => ({ root: '/project', hasCli: true, orderProtocol: 2 }),
       'dev:list': () => ({ root: '/project', rel: '.', entries: [] }),
-      'dev:git-status': () => ({ code: 0, files: [] }),
-      'dev:git-diff': () => ({ code: 0, stdout: '' }),
+      'dev:tasks': () => ({ root: '/project', presets: [{ label: 'npm test', command: 'npm test' }] }),
+      'dev:read': ({ rel }) => ({ rel, content: 'example', sha256: 'aa' }),
+      'dev:git-status': () => ({ code: 0, branch: 'main', files: [
+        { xy: ' M', file: 'src/demo.js' }, { xy: '??', file: 'new.js' },
+      ] }),
+      'dev:git-diff': ({ rel }) => ({ code: 0, diff: rel ? '<test-diff>' : '' }),
+      'dev:git-log': () => ({ entries: [{ short: 'ca73cb4', hash: 'ca73cb4', subject: 'Initial' }] }),
+      'dev:git-show': ({ hash }) => ({ code: 0, diff: 'commit ' + hash }),
+      'dev:run': ({ command }) => ({ code: 0, command, stdout: 'all passed', ms: 2 }),
+      'dev:history': () => [],
       'dev:file-index': () => ({ root: '/project', files: ['src/demo.js', 'test/a.test.js', 'test/b.test.js', 'test_hello.py'] }),
       'dev:call-log': () => orderLog,
       'dev:order': (p) => {
@@ -253,7 +261,64 @@ if (!process.versions.electron) {
     await wait("state.community?.id === 't' && $('syncTeamEventDesc')?.value === 'draft for t'");
     await click('.nav-btn[data-view="dev"]');
     await click('[data-et-nav="et-sec-dev"]');
-    await click('[data-dev-tab="order"]');
+    await wait("devProject && $('deskCount').textContent === '2' && document.querySelector('#deskTasks [data-task-run]')");
+    assert.equal(await js("devTab"), 'desk');
+    assert.equal(await js("$('devBranch').textContent"), 'main');
+    assert.equal(await js("document.querySelectorAll('[data-desk-diff]').length"), 1);
+    for (const id of ['devProbeToggle', 'devSwitchProject']) {
+      assert.equal(await js("$('" + id + "').ariaExpanded"), 'false');
+      await click('#' + id);
+      assert.equal(await js("$('" + id + "').ariaExpanded"), 'true');
+      await click('#' + id);
+    }
+    await click('[data-desk-diff]');
+    await wait("$('deskDiff').textContent === '<test-diff>'");
+    await click('#deskDismiss');
+    assert.equal(await js("$('deskDiff').textContent"), '');
+    await click('[data-desk-commit]');
+    await wait("$('deskDiff').textContent === 'commit ca73cb4'");
+    await click('#deskDismiss');
+    await click('#deskOpen');
+    await wait("!$('devPaletteModal').classList.contains('hidden') && devPaletteMode === 'files'");
+    await click('#devPaletteBackdrop');
+    await click('[data-desk-file]');
+    await wait("devTab === 'files' && devEditRel === 'src/demo.js'");
+    await fill('devEditor', 'draft');
+    await click('[data-dev-tab="desk"]');
+    await wait("document.querySelector('#deskFiles .edited')");
+    await click('#deskFiles [data-desk-file]');
+    assert.equal(await js("$('devEditor').value"), 'draft');
+    await fill('devEditor', 'example');
+    await click('[data-dev-tab="desk"]');
+    await click('#deskTasks [data-task-run]');
+    await wait("devTab === 'tasks' && $('devTaskOut').textContent.includes('all passed')");
+    await click('[data-dev-tab="desk"]');
+    assert.match(await js("$('deskRunState').textContent"), /npm test.*0/);
+    let pendingRun, cancelId;
+    handlers['dev:run'] = ({ command, runId }) => new Promise(resolve => {
+      pendingRun = { command, runId, resolve };
+    });
+    handlers['dev:run-cancel'] = ({ runId }) => {
+      cancelId = runId;
+      pendingRun.resolve({ command: pendingRun.command, cancelled: true, started: true, code: -1, ms: 20 });
+      return { cancelled: true };
+    };
+    await click('#deskTasks [data-task-run]');
+    await wait("devTab === 'tasks' && !$('devTaskCancel').classList.contains('hidden')");
+    await click('[data-dev-tab="desk"]');
+    await wait("document.querySelector('#deskTasks [data-task-run]').disabled");
+    wc.send('dev:run-data', { runId: pendingRun.runId, text: 'still working' });
+    await wait("$('devTaskOut').textContent.includes('still working')");
+    assert.equal(await js("$('devCmdOut').textContent"), '');
+    await click('#deskRunState');
+    await click('#devTaskCancel');
+    await wait("!devActiveRunId && $('devTaskCancel').classList.contains('hidden')");
+    assert.equal(cancelId, pendingRun.runId);
+    await click('[data-dev-tab="desk"]');
+    await click('#deskCheck');
+    assert.equal(await js("$('devChanged').checked"), true);
+    assert.equal(orderCalls.length, 0);
+    await click('#devChanged');
     await wait("!$('devOrderFields').disabled");
     assert.ok(await js("$('devSubmit').getClientRects().length > 0"));
     await fill('devGoal', 'Check the project');
@@ -269,7 +334,9 @@ if (!process.versions.electron) {
     assert.deepEqual(orderCalls[0].files, ['test/a.test.js', 'test/b.test.js']);
     assert.equal(orderCalls[0].minPass, 2);
     assert.equal(await js("$('devClose').disabled"), true);
-    await click('[data-dev-order]');
+    await click('[data-dev-tab="desk"]');
+    await wait("document.querySelector('[data-desk-order]')");
+    await click('[data-desk-order]');
     await wait("!$('devClose').disabled");
     assert.equal(await js("$('devOrderStats').children.length"), 6);
     assert.equal(await js("$('devOrderOut').textContent"), '<test-output>');

@@ -212,6 +212,66 @@ test('project switch drops old results, clears editor, reports Git errors and di
   assert.equal($('devOrderFields').disabled, true);
 });
 
+test('workbench keeps drafts across tab eviction and prioritizes common tasks without duplicates', () => {
+  const { ctx, $ } = renderer();
+  ctx.resetDevProject('/work');
+  ctx.devSetFile('draft.js', 'initial', 'hash');
+  $('devEditor').value = 'unsaved';
+  for (let i = 1; i <= 12; i++) ctx.devSetFile(i + '.js', '', 'hash');
+  ctx.deskOpenFiles();
+  assert.match($('deskFiles').innerHTML, /draft.js.*dev.unsaved/);
+  assert.doesNotMatch($('deskFiles').innerHTML, /data-desk-file="1.js"/);
+  ctx.devActivateTab('draft.js');
+  assert.equal($('devEditor').value, 'unsaved');
+  const presets = ['a', 'b', 'c', 'd', 'e', 'build', 'lint'].map(n => ({ label: n, command: 'npm run ' + n }));
+  presets.push({ label: 'test', command: 'npm test' });
+  ctx.deskTasks([{ name: 'custom', command: 'npm test' }], presets);
+  const html = $('deskTasks').innerHTML;
+  assert.equal(html.match(/data-task-run=/g).length, 5);
+  assert.equal(html.match(/data-task-run="npm test"/g).length, 1);
+  assert.match(html, /custom.*npm run lint.*npm run build/);
+});
+
+test('a late Git refresh keeps newer previews open and respects file states', async () => {
+  const { ctx, dev, $ } = renderer();
+  ctx.resetDevProject('/work');
+  let finish;
+  dev.gitStatus = () => new Promise(resolve => { finish = resolve; });
+  dev.gitDiff = async rel => ({ code: 0, diff: rel + ' patch' });
+  $('deskDiff').focus = () => {};
+  const refresh = ctx.devGit();
+  await ctx.deskPreview('a.js');
+  finish({ branch: 'main', code: 0, files: [
+    { xy: ' M', file: 'a.js' }, { xy: ' D', file: 'gone.js' }, { xy: '??', file: 'new.js' },
+  ] });
+  await refresh;
+  assert.equal($('deskDiff').textContent, 'a.js patch');
+  assert.match($('deskChanges').innerHTML, /data-desk-file="gone.js" disabled/);
+  assert.match($('deskChanges').innerHTML, /data-desk-diff="gone.js"/);
+  assert.doesNotMatch($('deskChanges').innerHTML, /data-desk-diff="new.js"/);
+});
+
+test('workbench discards delayed previews and tasks when switching projects', async () => {
+  const { ctx, dev, $ } = renderer();
+  ctx.resetDevProject('/old');
+  let finishDiff, finishTasks;
+  $('deskDiff').focus = () => {};
+  dev.gitDiff = () => new Promise(resolve => { finishDiff = resolve; });
+  dev.tasks = () => new Promise(resolve => { finishTasks = resolve; });
+  const preview = ctx.deskPreview('a.js');
+  const tasks = ctx.devLoadTasks();
+  ctx.resetDevProject('/new');
+  dev.tasks = async () => ({ root: '/new', presets: [{ command: 'new', label: 'new' }] });
+  await ctx.devLoadTasks();
+  finishDiff({ code: 0, diff: 'old patch' });
+  finishTasks({ root: '/old', presets: [{ command: 'old', label: 'old' }] });
+  await Promise.all([preview, tasks]);
+  assert.equal($('deskDiff').textContent, '');
+  assert.equal($('deskPreviewName').textContent, '');
+  assert.match($('deskTasks').innerHTML, /new/);
+  assert.doesNotMatch($('deskTasks').innerHTML, /old/);
+});
+
 test('PTY controls follow the session and keep input on failed or delayed delivery', async () => {
   const { ctx, dev, $ } = renderer();
   const input = $('devPtyInput');
@@ -432,6 +492,8 @@ test('picker ignores stale projects and history isolates each project, transport
     { ...row, order: 'ignored', decision: 'cancelled' }, { ...row, order: 'other', wslDistro: 'Ubuntu' },
     { ...row, order: 'typo', known: false }]);
   assert.match($('devOrderHistory').innerHTML, /dev.done/);
+  assert.match($('deskOrders').innerHTML, /data-desk-order="latest".*dev.done/);
+  assert.doesNotMatch($('deskOrders').innerHTML, /dev.pendingReview|old|ignored|other|typo/);
   assert.doesNotMatch($('devOrderHistory').innerHTML, /dev.pendingReview|old|ignored|other|typo/);
   ctx.devChooseTests(Array.from({ length: 33 }, (_, i) => i + '.test.js'));
   assert.equal($('devTests').value, '');

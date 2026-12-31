@@ -275,9 +275,8 @@
 
         <div id="pane-dev" class="pane hidden">
           <div class="posts-wrap">
-            <div class="list-head"><b data-i18n="dev.title">永汐</b><span id="devContext" class="muted small"></span><span class="spacer"></span><button id="devProbeBtn" class="btn ghost" data-i18n="dev.probe">只读测试调用</button><button id="devRefreshBtn" class="btn ghost" data-i18n="dev.refresh">↻ 刷新</button></div>
-            <p class="muted small" data-i18n="dev.boundary">开发工具在当前电脑的项目目录中运行。绑定设备只供只读探测，切换设备不会更改项目。</p>
-            <!-- 页顶分区导航（v0.3.45）：开发/设置一键进，不埋页底。 -->
+            <div class="dev-mast">
+              <strong data-i18n="dev.title">永汐</strong>
             <nav class="et-nav" id="etNav">
               <button type="button" class="hl-filter active" aria-pressed="true" data-et-nav="et-sec-dev" data-i18n="et.devSection">开发</button>
               <button type="button" class="hl-filter" data-et-nav="et-sec-settings" data-i18n="et.settings">设置</button>
@@ -288,6 +287,21 @@
               <button type="button" class="hl-filter" data-et-nav="et-sec-relay" data-i18n="et.relay">中继</button>
               <button type="button" class="hl-filter" data-et-nav="et-sec-personal" data-i18n="et.personal">个人服务</button>
             </nav>
+              <button type="button" class="desk-link" id="devProbeToggle" aria-expanded="false" aria-controls="devProbeDetails" data-i18n="dev.diagnostics">设备诊断</button>
+              <button id="devRefreshBtn" class="desk-link" data-i18n="dev.refresh">↻ 刷新</button>
+            </div>
+            <div class="hidden" id="devProbeDetails">
+              <div class="dev-tool-row">
+                <span id="devContext" class="muted small"></span>
+                <span id="devLive" class="muted small"></span>
+                <button id="devProbeBtn" class="btn ghost" data-i18n="dev.probe">只读测试调用</button>
+              </div>
+              <p class="muted small" data-i18n="dev.boundary">开发工具在当前电脑的项目目录中运行。绑定设备只供只读探测，切换设备不会更改项目。</p>
+              <div class="dev-status-bar">
+                <span class="dev-status-item"><b data-i18n="dev.workspace">探测设备</b> <span id="devWsBar"></span></span>
+              </div>
+              <div id="devCards"></div>
+            </div>
             <div id="etStagedBanner" class="et-staged-banner hidden"></div>
             <section class="et-section hidden" id="et-sec-overview">
               <h3><span data-i18n="et.overview">总览</span><span class="et-badge real" data-i18n="et.real">实接</span></h3>
@@ -350,25 +364,31 @@
               <p class="muted small" data-i18n="et.updateNote">每 30 分钟自动检查更新；新版暂存后顶部横幅提示，重启换版。</p>
             </section>
             <section class="et-section" id="et-sec-dev">
-              <h3><span data-i18n="et.devSection">开发</span><span class="et-badge real" data-i18n="dev.realATier">实接 · A 档确认</span></h3>
-              <div class="dev-status-bar">
-                <span class="dev-status-item"><b data-i18n="dev.workspace">探测设备</b> <span id="devWsBar"></span></span>
-                <span class="dev-status-item"><b data-i18n="dev.branch">分支</b> <span id="devBranch" class="muted"></span></span>
-                <span class="dev-status-item"><b>live</b> <span id="devLive" class="muted"></span></span>
-              </div>
-              <div id="devCards"></div>
               <div class="dev-tools">
-                <div class="dev-tool-row">
-                  <b data-i18n="dev.rootLabel">本地项目根</b>
-                  <input id="devRootInput" class="dev-input" spellcheck="false">
+                <div class="desk-project">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/></svg>
+                  <div class="desk-project-name">
+                    <div><h2 id="devProjectName"></h2>
+                      <span class="desk-branch"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 8v8c0-6 12 0 12-7"/></svg><code id="devBranch"></code></span>
+                    </div>
+                    <code id="devCurrentRoot"></code>
+                  </div>
+                  <button type="button" class="desk-link" id="deskConnection" data-desk-go="order"></button>
+                  <button type="button" class="btn ghost" id="devSwitchProject" aria-controls="devBinding" aria-expanded="true" data-i18n="dev.switchProject">切换项目</button>
                   <button type="button" class="btn ghost" id="devRootPick" data-i18n="dev.pick">选择目录</button>
-                  <button id="devRootSet" class="btn ghost" data-i18n="dev.rootSet">绑定</button>
-                  <span id="devRootMsg" class="muted small"></span>
                 </div>
-                <p class="muted small" data-i18n="dev.aTier">读取文件无需确认。保存、执行命令、启动终端、提交 Git 及提交和关闭工单都需确认。交互终端启动后不再逐条询问。</p>
-                <div class="dev-tool-row"><b data-i18n="dev.current">当前项目</b><code id="devCurrentRoot"></code></div>
+                <div id="devBinding">
+                  <div class="dev-tool-row">
+                    <label for="devRootInput" data-i18n="dev.rootLabel">本地项目根</label>
+                    <input id="devRootInput" class="dev-input" spellcheck="false">
+                    <button id="devRootSet" class="btn ghost" data-i18n="dev.rootSet">绑定</button>
+                  </div>
+                  <p class="muted small" data-i18n="dev.aTier">读取文件无需确认。保存、执行命令、启动终端、提交 Git 及提交和关闭工单都需确认。交互终端启动后不再逐条询问。</p>
+                </div>
+                <div id="devRootMsg" class="small" role="status"></div>
                 <nav class="dev-tool-row" id="devTabs">
-                  <button type="button" class="hl-filter active" aria-pressed="true" data-dev-tab="files" data-i18n="dev.files">文件</button>
+                  <button type="button" class="hl-filter active" aria-pressed="true" data-dev-tab="desk" data-i18n="dev.desk">项目概览</button>
+                  <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="files" data-i18n="dev.files">文件</button>
                   <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="order" data-i18n="dev.order">开发工单</button>
                   <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="git">Git</button>
                   <button type="button" class="hl-filter" aria-pressed="false" data-dev-tab="terminal" data-i18n="dev.terminal">终端</button>
@@ -381,6 +401,53 @@
                   <button type="button" class="btn ghost" id="devShortcutsBtn" data-i18n="dev.shortcuts">快捷键</button>
                 </nav>
                 <p id="devNeedRoot" class="muted dev-empty-guide" data-i18n="dev.needRootGuide">还没有绑定项目。选一个本机项目目录后，文件、Git、终端、任务都在这里；只读自动，写和跑命令每次确认。</p>
+                <div class="dev-panel hidden" data-dev-panel="desk">
+                  <div class="desk-grid">
+                    <div>
+                      <section>
+                        <div class="desk-heading">
+                          <h3 data-i18n="dev.changes">工作区改动</h3><span id="deskCount"></span>
+                          <button type="button" class="desk-action" id="deskCheck" data-i18n="dev.checkChanges">按改动检查</button>
+                          <button type="button" class="desk-link" data-desk-go="git" data-i18n="dev.allChanges">查看 Git</button>
+                        </div>
+                        <div id="deskChanges" class="desk-list"></div>
+                      </section>
+                      <section>
+                        <div class="desk-heading">
+                          <h3 data-i18n="dev.openFiles">已打开的文件</h3>
+                          <button type="button" class="desk-link" id="deskOpen"><span data-i18n="dev.quickOpen">快速打开</span> <kbd>Ctrl P</kbd></button>
+                        </div>
+                        <div id="deskFiles" class="desk-list"></div>
+                      </section>
+                      <section id="deskCommitsSection" class="hidden">
+                        <div class="desk-heading"><h3 data-i18n="dev.gitLog">提交记录</h3></div>
+                        <div id="deskCommits" class="desk-list"></div>
+                      </section>
+                      <section id="deskPreview" class="hidden">
+                        <div class="desk-heading"><h3 id="deskPreviewName"></h3><button class="desk-link" type="button" id="deskDismiss" data-i18n="dev.hideDiff">收起差异</button></div>
+                        <pre class="dev-out" tabindex="0" id="deskDiff"></pre>
+                      </section>
+                    </div>
+                    <div>
+                      <section>
+                        <div class="desk-heading">
+                          <h3 data-i18n="dev.order">开发工单</h3>
+                          <button type="button" id="deskCompose" class="btn primary">填写工单</button>
+                        </div>
+                        <button type="button" class="desk-link hidden" id="deskProgress" data-desk-go="order" role="status"></button>
+                        <div class="desk-list" id="deskOrders"></div>
+                      </section>
+                      <section>
+                        <div class="desk-heading">
+                          <h3 data-i18n="dev.projectTasks">项目任务</h3>
+                          <button type="button" class="desk-link" data-desk-go="tasks" data-i18n="dev.manageTasks">管理任务</button>
+                        </div>
+                        <div id="deskTasks" class="desk-list"></div>
+                        <button type="button" class="desk-link hidden" id="deskRunState" data-desk-go="tasks"></button>
+                      </section>
+                    </div>
+                  </div>
+                </div>
                 <div class="dev-panel hidden" data-dev-panel="files">
                   <div class="dev-tool-grid">
                     <div class="dev-tool-col">
@@ -584,6 +651,7 @@
                     <button type="button" class="btn ghost" id="devTaskAdd" data-i18n="dev.taskAdd">添加</button>
                     <span id="devTaskMsg" class="muted small"></span>
                   </div>
+                  <button type="button" class="btn ghost hidden" id="devTaskCancel" data-i18n="dev.termCancelRun">取消运行</button>
                   <pre id="devTaskOut" class="dev-out"></pre>
                   <div class="dev-tool-head"><b data-i18n="dev.taskLocations">输出定位（点开文件行）</b></div>
                   <div id="devTaskLocations" class="dev-locations"></div>

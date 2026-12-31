@@ -3374,7 +3374,7 @@ async function refreshEternaSections(epoch) {
 // Device probes never select a local execution directory.
 let devTreeRel = '.', devEditRel = null, devEditSha = null, devOriginal = '';
 let devOrderV2 = false, devWslDistro = '', devTestIndex = null, devLogRequest = 0;
-let devProject = null, devTab = 'files', devHasCli = false;
+let devProject = null, devTab = 'desk', devHasCli = false;
 let devEpoch = 0, rootRequest = 0, fileRequest = 0, listRequest = 0, gitRequest = 0;
 let devSaving = false, devSwitching = false, devOrderBusy = false;
 // 2026-12-25 完善状态：编辑器多标签、树折叠、终端多会话、运行取消。
@@ -3382,7 +3382,7 @@ let devTabs = []; // {rel, original, sha, value}
 let devTreeCollapsed = new Set();
 let devPtySessions = new Map(); // id -> {out, shell}
 let devPtyActive = null;
-let devRunSeq = 0, devActiveRunId = null;
+let devRunSeq = 0, devActiveRunId = null, devActiveRunOut = null;
 let devCmdHistory = [], devCmdHistIdx = -1;
 let devFindHits = [], devFindIdx = -1;
 function etDev() { return (typeof window !== 'undefined' && window.ChimeraEtDev) || null; }
@@ -3405,6 +3405,102 @@ function showEtSection(id) {
   pane.querySelector('.posts-wrap').scrollTop = 0;
   if (id === 'et-sec-personal') loadPersonalServices();
 }
+// The workbench reuses the editor, Git, task and order operations below.
+let deskPreviewRequest = 0, devTaskRequest = 0;
+let deskNeedsSetup = false, deskHasChanges = false;
+function devBindingOpen(open) {
+  $('devBinding').classList.toggle('hidden', !open);
+  $('devRootPick').classList.toggle('hidden', !open);
+  $('devSwitchProject').classList.toggle('hidden', !devProject);
+  $('devSwitchProject').setAttribute?.('aria-expanded', String(open));
+}
+function deskOrderActions() {
+  $('deskCheck').classList.toggle('hidden', !deskHasChanges || !devHasCli || !devOrderV2 || deskNeedsSetup);
+  $('deskCheck').disabled = devOrderBusy;
+  $('deskCompose').disabled = devOrderBusy || (!deskNeedsSetup && !devHasCli);
+  $('deskCompose').textContent = deskNeedsSetup ? $('devOrderSetup').textContent : ui('dev.compose');
+  const progress = $('deskProgress');
+  progress.textContent = devOrderBusy ? ui('dev.orderBusy') : '';
+  progress.classList.toggle('hidden', !devOrderBusy);
+}
+function deskFileRow(file, xy, dirty) {
+  const slash = file.lastIndexOf('/');
+  const path = esc(file);
+  const deleted = xy.includes('D') && !xy.includes('U');
+  const kind = deleted ? 'deleted' : /[A?]/.test(xy) ? 'added' : 'edited';
+  return '<div class="desk-file">'
+    + (xy ? '<code class="desk-status ' + kind + '">' + esc(xy.trim()) + '</code>' : '')
+    + '<button type="button" class="desk-row" title="' + path + '" data-desk-file="' + path + '"'
+    + (deleted ? ' disabled' : '') + '><span>' + esc(file.slice(slash + 1)) + '</span>'
+    + (slash > 0 ? '<small>' + esc(file.slice(0, slash)) + '</small>' : '')
+    + (dirty ? '<small class="edited">' + esc(ui('dev.unsaved')) + '</small>' : '') + '</button>'
+    + (xy && xy !== '??' ? '<button type="button" class="desk-link" data-desk-diff="' + path
+      + '">' + esc(ui('dev.showDiff')) + '</button>' : '') + '</div>';
+}
+function deskOpenFiles() {
+  const tabs = devTabs.slice().reverse().sort((a, b) => Number(b.rel === devEditRel) - Number(a.rel === devEditRel));
+  $('deskFiles').innerHTML = tabs.map(t => deskFileRow(t.rel, '', devTabDirty(t))).join('')
+    || '<button type="button" class="desk-row desk-empty" data-desk-open>' + esc(ui('dev.openPrompt')) + '</button>';
+}
+function deskClosePreview() {
+  ++deskPreviewRequest;
+  $('deskPreview').classList.add('hidden');
+  $('deskPreviewName').textContent = $('deskDiff').textContent = '';
+}
+function deskGit(st, commits = []) {
+  const files = st?.files || [];
+  deskHasChanges = files.length > 0;
+  deskOrderActions();
+  $('deskCount').textContent = st ? String(files.length) : '';
+  $('deskChanges').innerHTML = (files.slice(0, 5).map(f => deskFileRow(f.file, f.xy, false)).join('')
+    || '<div class="desk-empty">' + esc(ui(st ? 'dev.gitClean' : 'dev.noGit')) + '</div>')
+    + (files.length > 5 ? '<button type="button" class="desk-link" data-desk-go="git">'
+      + esc(uiFmt('dev.moreFiles', files.length - 5)) + '</button>' : '')
+    + (st?.hiddenSecrets ? '<div class="desk-empty">' + esc(uiFmt('dev.hiddenSecrets', st.hiddenSecrets)) + '</div>' : '');
+  $('deskCommitsSection').classList.toggle('hidden', !commits.length);
+  $('deskCommits').innerHTML = commits.slice(0, 3).map(c =>
+    '<button type="button" class="desk-row" data-desk-commit="' + esc(c.hash) + '"><code>'
+    + esc(c.short) + '</code><span>' + esc(c.subject) + '</span></button>').join('');
+}
+async function deskPreview(file, hash) {
+  const request = ++deskPreviewRequest, epoch = devEpoch;
+  const out = $('deskDiff');
+  $('deskPreviewName').textContent = file || hash;
+  $('deskPreview').classList.remove('hidden');
+  out.textContent = ui('et.loading');
+  out.scrollTop = 0;
+  out.focus();
+  try {
+    const dev = window.chimera.dev;
+    const r = await (file ? dev.gitDiff(file) : dev.gitShow(hash));
+    if (request !== deskPreviewRequest || epoch !== devEpoch) return;
+    out.textContent = r.code ? r.stderr || ui('dev.noGit') : r.diff || ui('dev.emptyDiff');
+  } catch (err) {
+    if (request === deskPreviewRequest && epoch === devEpoch) out.textContent = devErr(err);
+  }
+}
+function deskTasks(custom, presets, error) {
+  const commands = new Map();
+  const priorities = ['test', 'lint', 'build', 'check', 'dev', 'start'];
+  const rank = t => {
+    const index = priorities.indexOf(t.command.replace(/^(?:npm (?:run )?|make )/, ''));
+    return index < 0 ? priorities.length : index;
+  };
+  for (const t of [...custom, ...presets.slice().sort((a, b) => rank(a) - rank(b))]) {
+    if (!commands.has(t.command)) commands.set(t.command, t.name || t.label);
+  }
+  $('deskTasks').innerHTML = (error ? '<div class="desk-empty">' + esc(error) + '</div>' : '')
+    + [...commands].slice(0, 5).map(([command, label]) =>
+      '<button type="button" class="desk-row" title="' + esc(command) + '" data-task-run="' + esc(command)
+      + '"><span>' + esc(label) + '</span>' + (label === command ? '' : '<code>' + esc(command) + '</code>')
+      + '<span class="desk-play">' + esc(ui('dev.taskRun')) + '</span></button>').join('')
+    + (commands.size ? '' : '<button type="button" class="desk-link" data-desk-go="tasks">' + esc(ui('dev.addTask')) + '</button>');
+}
+function deskTaskState(command, status) {
+  const btn = $('deskRunState');
+  btn.textContent = command ? command + ' · ' + status : '';
+  btn.classList.toggle('hidden', !command);
+}
 function showDevTab(name) {
   devTab = name;
   toggleDevTabs('[data-dev-tab]', 'devTab', name);
@@ -3414,7 +3510,8 @@ function showDevTab(name) {
     panel.classList.toggle('hidden', !visible);
   }
   $('devNeedRoot').classList.toggle('hidden', !!devProject || name === 'log' || name === 'ai' || name === 'chain');
-  if (name === 'tasks' && devProject) devLoadTasks();
+  if (name === 'desk' && devProject) deskOpenFiles();
+  if ((name === 'tasks' || name === 'desk') && devProject) devLoadTasks();
   if (name === 'ai') devLoadAi();
   if (name === 'chain') devLoadDataChain();
   if (name === 'terminal' && devProject) devLoadHistory();
@@ -3510,7 +3607,11 @@ function devSetFile(rel, content, sha) {
     existing.original = content; existing.sha = sha; existing.value = content;
   } else {
     devTabs.push({ rel, original: content, sha, value: content });
-    if (devTabs.length > 12) devTabs.shift();
+    if (devTabs.length > 12) {
+      // The soft limit must never evict a draft.
+      const clean = devTabs.findIndex(t => t.rel !== rel && !devTabDirty(t));
+      if (clean >= 0) devTabs.splice(clean, 1);
+    }
   }
   devActivateTab(rel);
 }
@@ -3546,6 +3647,14 @@ function devGotoLine(line, col) {
 function resetDevProject(root) {
   devProject = root;
   devEpoch++;
+  devActiveRunOut = null;
+  deskClosePreview();
+  deskHasChanges = false;
+  deskTaskState('', '');
+  for (const id of ['deskChanges', 'deskTasks', 'deskOrders']) $(id).textContent = ui('et.loading');
+  $('deskCommitsSection').classList.add('hidden');
+  $('deskCount').textContent = $('deskCommits').textContent = $('deskFiles').textContent = '';
+  devFileIndexCache = null;
   devTreeRel = '.';
   devSetFile(null, '', null);
   for (const id of ['NewPath', 'SearchInput', 'CommitMsg', 'CmdInput', 'PtyInput', 'Goal', 'Tests',
@@ -3592,7 +3701,9 @@ async function refreshDevTools() {
       $(prefix + 'RootInput').value = devProject || '';
       $(prefix + 'RootMsg').textContent = r.error || '';
     }
-    $('devCurrentRoot').textContent = devProject || '—';
+    $('devCurrentRoot').textContent = devProject || '';
+    $('devProjectName').textContent = devProject ? devProject.split(/[\\/]/).filter(Boolean).pop() || devProject : ui('dev.openProject');
+    devBindingOpen(!devProject);
     showDevTab(devTab);
     await Promise.all([devLog(), ...(devProject ? [devList(devTreeRel), devGit()] : [])]);
   } catch (err) {
@@ -3600,7 +3711,7 @@ async function refreshDevTools() {
   }
 }
 async function bindDevRoot(prefix, pick) {
-  if (devSwitching || devSaving || devOrderBusy) return;
+  if (devSwitching || devSaving || devOrderBusy || devActiveRunId) return;
   devSwitching = true;
   try {
     const root = pick ? await window.chimera.dev.pickRoot() : $(prefix + 'RootInput').value.trim();
@@ -3710,19 +3821,24 @@ async function devList(rel) {
   }
 }
 async function devGit() {
+  deskClosePreview();
   const request = ++gitRequest, epoch = devEpoch;
   const out = $('devGitOut'); if (!out) return;
   try {
+    // The desk needs paths and three subjects. Load patches on demand.
+    const desk = devTab === 'desk';
     const [st, d, br, log] = await Promise.all([
       window.chimera.dev.gitStatus(),
-      window.chimera.dev.gitDiff(),
-      window.chimera.dev.gitBranches ? window.chimera.dev.gitBranches() : Promise.resolve(null),
-      window.chimera.dev.gitLog ? window.chimera.dev.gitLog(30) : Promise.resolve(null),
+      desk ? null : window.chimera.dev.gitDiff(),
+      !desk && window.chimera.dev.gitBranches ? window.chimera.dev.gitBranches() : null,
+      window.chimera.dev.gitLog ? window.chimera.dev.gitLog(desk ? 3 : 30) : null,
     ]);
     if (request !== gitRequest || epoch !== devEpoch) return;
-    if (st.code || d.code) throw new Error(st.stderr || d.stderr || ui('dev.noGit'));
+    if (st.code || d?.code) throw new Error(st.stderr || d?.stderr || ui('dev.noGit'));
     const branch = $('devBranch');
     if (branch) branch.textContent = st.branch || 'HEAD';
+    deskGit(st, log?.entries);
+    if (desk) return;
     const secretNote = st.hiddenSecrets
       ? '\n(' + uiFmt('dev.hiddenSecrets', st.hiddenSecrets) + ')' : '';
     out.textContent = 'branch: ' + st.branch + '\n' + (st.status || '(clean)') + secretNote
@@ -3760,6 +3876,7 @@ async function devGit() {
     if (request !== gitRequest || epoch !== devEpoch) return;
     $('devCommitFiles').textContent = '';
     $('devBranch').textContent = ui('dev.noGit');
+    deskGit(null);
     out.innerHTML = esc(devErr(err))
       + ' <button type="button" class="btn ghost" id="devGitRetry">' + esc(ui('dev.retry')) + '</button>';
   }
@@ -3778,11 +3895,12 @@ function devRenderLocations(boxId, output) {
 }
 async function devLog() {
   const box = $('devCallLog'); if (!box) return;
+  const request = ++devLogRequest, epoch = devEpoch;
+  const orders = devTab === 'order' || devTab === 'desk';
   try {
-    const request = ++devLogRequest, epoch = devEpoch;
-    const rows = await window.chimera.dev.callLog(devTab === 'order' ? 500 : 50);
+    const rows = await window.chimera.dev.callLog(orders ? 500 : 50);
     if (request !== devLogRequest || epoch !== devEpoch) return;
-    if (devTab === 'order') devOrderHistory(rows);
+    if (orders) devOrderHistory(rows);
     const html = rows.slice(0, 50).map((r) =>
       '<div>' + esc(r.ts || '') + ' <b>' + esc(r.kind || '') + '</b> '
       + esc(r.rel || r.order || r.command || r.query || '') + ' '
@@ -3792,7 +3910,11 @@ async function devLog() {
     box.innerHTML = html;
     const aiBox = $('devAiLog');
     if (aiBox) aiBox.innerHTML = html;
-  } catch (err) { box.textContent = devErr(err); }
+  } catch (err) {
+    if (request !== devLogRequest || epoch !== devEpoch) return;
+    box.textContent = devErr(err);
+    if (orders) $('deskOrders').textContent = $('devOrderHistory').textContent = devErr(err);
+  }
 }
 async function devLoadHistory() {
   try {
@@ -3805,15 +3927,31 @@ async function devLoadHistory() {
     }
   } catch { /* 历史取不到不挡终端 */ }
 }
+function devRunControls() {
+  const running = !!devActiveRunId;
+  $('devRunBtn').disabled = running;
+  for (const btn of $('pane-dev').querySelectorAll('[data-task-run],[data-dev-quick],[data-dev-retry-run],#devRootSet,#devRootPick,#etRootSet,#etRootPick')) {
+    btn.disabled = running;
+  }
+  $('devRunCancelBtn').classList.toggle('hidden', devActiveRunOut !== $('devCmdOut'));
+  $('devTaskCancel').classList.toggle('hidden', devActiveRunOut !== $('devTaskOut'));
+}
 async function devRun(command, outId, locId) {
+  if (devActiveRunId || devSwitching) return null;
   const out = $(outId || 'devCmdOut'); if (!out) return null;
   const runId = 'run-' + (++devRunSeq) + '-' + Date.now();
+  const epoch = devEpoch, task = outId === 'devTaskOut';
   devActiveRunId = runId;
-  const cancelBtn = $('devRunCancelBtn');
-  if (cancelBtn) cancelBtn.classList.remove('hidden');
+  if (task) deskTaskState(command, ui('dev.runningTask'));
+  devActiveRunOut = out;
+  devRunControls();
+  $(locId || 'devCmdLocations').textContent = '';
   out.textContent = '$ ' + command + '\n…';
   try {
     const r = await window.chimera.dev.run(command, runId);
+    if (epoch !== devEpoch || devActiveRunId !== runId) return r;
+    if (task) deskTaskState(command, r.blocked ? uiFmt('dev.runBlocked', r.why) :
+      r.cancelled ? ui('dev.runCancelled') : ui('dev.exitTask') + ' ' + r.code);
     if (r.blocked) out.textContent = uiFmt('dev.runBlocked', r.why);
     else if (r.cancelled && !r.started) out.textContent = ui('dev.runCancelled');
     else {
@@ -3825,12 +3963,17 @@ async function devRun(command, outId, locId) {
     }
     return r;
   } catch (err) {
+    if (epoch !== devEpoch || devActiveRunId !== runId) return null;
+    if (task) deskTaskState(command, ui('dev.errGeneric'));
     out.innerHTML = esc(devErr(err))
       + ' <button type="button" class="btn ghost" data-dev-retry-run="' + esc(command) + '">' + esc(ui('dev.retry')) + '</button>';
     return null;
   } finally {
-    if (devActiveRunId === runId) devActiveRunId = null;
-    if (cancelBtn) cancelBtn.classList.add('hidden');
+    if (devActiveRunId === runId) {
+      devActiveRunId = null;
+      devActiveRunOut = null;
+      devRunControls();
+    }
     devLog(); devGit(); devLoadHistory();
   }
 }
@@ -3873,7 +4016,8 @@ function devRestoreOrder() {
   devClearReceipt();
   $('devOrderId').value = '';
   try { $('devOrderId').value = localStorage.getItem(devOrderStorageKey()) || ''; } catch {}
-  $('devOrderHistory').textContent = '';
+  ++devLogRequest;
+  $('devOrderHistory').textContent = $('deskOrders').textContent = '';
 }
 function devClearReceipt() {
   $('devClose').disabled = true;
@@ -3894,6 +4038,10 @@ function devOrderConnection(r) {
   $('devOrderLink').textContent = (devWslDistro ? 'WSL · ' + devWslDistro : 'et-dev')
     + ' · ' + ui(r.projectAuthorized ? 'dev.authorized' : devHasCli ? 'dev.cliReady' : 'dev.cliOffline');
   $('devOrderLink').classList.toggle('real', devHasCli);
+  $('deskConnection').textContent = $('devOrderLink').textContent;
+  $('deskConnection').classList.toggle('real', devHasCli);
+  deskNeedsSetup = !!r.canSetupEt && !r.projectAuthorized;
+  deskOrderActions();
   $('devOrderFields').disabled = !devHasCli || devOrderBusy;
   if (!devHasCli) {
     devClearReceipt();
@@ -3974,12 +4122,19 @@ function devOrderHistory(rows) {
     orders.set(r.order, r);
     if (orders.size === 12) break;
   }
-  $('devOrderHistory').innerHTML = [...orders.values()].map(r => {
+  const recent = [...orders.values()].map(r => {
     const label = r.result === 'closed' ? 'done' : r.result === 'candidate' ? 'pendingPatch'
       : ['checks_passed', 'submitted'].includes(r.result) ? 'pendingReview' : 'hold';
-    return '<button type="button" class="dev-order-item" data-dev-order="' + esc(r.order) + '"><code>'
-      + esc(r.order) + '</code><span>' + esc(ui('dev.' + label)) + '</span></button>';
-  }).join('') || '<span class="muted small">' + esc(ui('dev.noOrders')) + '</span>';
+    return { id: esc(r.order), label, status: esc(ui('dev.' + label)) };
+  });
+  $('devOrderHistory').innerHTML = recent.map(r =>
+    '<button type="button" class="dev-order-item" data-dev-order="' + r.id + '"><code>'
+      + r.id + '</code><span>' + r.status + '</span></button>'
+  ).join('') || '<span class="muted small">' + esc(ui('dev.noOrders')) + '</span>';
+  $('deskOrders').innerHTML = recent.slice(0, 4).map(r =>
+    '<button type="button" class="desk-row" data-desk-order="' + r.id + '"><code>'
+      + r.id + '</code><span class="' + r.label + '">' + r.status + '</span></button>'
+  ).join('') || '<div class="desk-empty">' + esc(ui('dev.noOrders')) + '</div>';
 }
 function devOrderStats(stats) {
   const box = $('devOrderStats');
@@ -4030,6 +4185,7 @@ async function runDevOrder(action) {
     }
   }
   devOrderBusy = true;
+  deskOrderActions();
   $('devOrderFields').disabled = $('devClose').disabled = true;
   $('devOrderSetup').disabled = $('devOrderWsl').disabled = $('devOrderRefresh').disabled = true;
   const started = Date.now();
@@ -4077,6 +4233,7 @@ async function runDevOrder(action) {
     unsubscribe?.();
     window.clearInterval?.(clock);
     devOrderBusy = false;
+    deskOrderActions();
     $('devOrderFields').disabled = !devHasCli;
     $('devOrderSetup').disabled = $('devOrderWsl').disabled = $('devOrderRefresh').disabled = false;
     devLog();
@@ -4124,18 +4281,25 @@ async function devLoadTasks() {
   const presetBox = $('devTaskPresets');
   const customBox = $('devTaskCustom');
   if (!presetBox || !devProject) return;
+  const request = ++devTaskRequest, epoch = devEpoch;
+  let presets = [], error = '';
   try {
     const r = await window.chimera.dev.tasks();
+    if (request !== devTaskRequest || epoch !== devEpoch || (r.root && r.root !== devProject)) return;
+    presets = r.presets || [];
     presetBox.innerHTML = (r.presets || []).length
       ? r.presets.map((t) => '<span class="dev-task-item"><b>' + esc(t.label) + '</b><code>'
           + esc(t.command) + '</code><button type="button" class="btn ghost" data-task-run="'
           + esc(t.command) + '">' + esc(ui('dev.taskRun')) + '</button></span>').join('')
       : '<span class="muted small">' + esc(ui('dev.tasksEmpty')) + '</span>';
   } catch (err) {
+    if (request !== devTaskRequest || epoch !== devEpoch) return;
+    error = devErr(err);
     presetBox.innerHTML = '<span class="muted small">' + esc(devErr(err)) + '</span>'
       + ' <button type="button" class="btn ghost" id="devTasksRetry">' + esc(ui('dev.retry')) + '</button>';
   }
   const custom = devCustomTasks();
+  deskTasks(custom, presets, error);
   if (customBox) {
     customBox.innerHTML = custom.length
       ? custom.map((t, i) => '<span class="dev-task-item"><b>' + esc(t.name) + '</b><code>'
@@ -4144,6 +4308,7 @@ async function devLoadTasks() {
           + '<button type="button" class="btn ghost" data-task-remove="' + i + '">' + esc(ui('dev.taskRemove')) + '</button></span>').join('')
       : '<span class="muted small">—</span>';
   }
+  if (devActiveRunId) devRunControls();
 }
 
 // 个人数据链视图（P0）：列表筛选 + 校验状态 + 空状态；锚定导出
@@ -4607,6 +4772,7 @@ let devPaletteIdx = 0;
 let devFileIndexCache = null;
 function devCommands() {
   return [
+    { id: 'desk', title: ui('dev.desk'), hint: '', keywords: 'workbench 项目概览' },
     { id: 'files', title: ui('dev.cmdFiles'), hint: 'Alt+1', keywords: 'files 文件' },
     { id: 'order', title: ui('dev.cmdOrder'), hint: 'Alt+2', keywords: 'order 工单' },
     { id: 'git', title: ui('dev.cmdGit'), hint: 'Alt+3', keywords: 'git branch log' },
@@ -4624,11 +4790,9 @@ function devCommands() {
 }
 async function devRunPaletteCommand(id) {
   closeDevPalette();
-  if (['files', 'order', 'git', 'terminal', 'tasks', 'ai', 'log'].includes(id)) {
+  if (['desk', 'files', 'order', 'git', 'terminal', 'tasks', 'ai', 'log'].includes(id)) {
     showEtSection('et-sec-dev');
-    showDevTab(id);
-    if (id === 'git' && devProject) devGit();
-    if (id === 'log') devLog();
+    devNavigate(id);
   } else if (id === 'save') devSave();
   else if (id === 'quick') openDevPalette('files');
   else if (id === 'nodes') showEtSection('et-sec-nodes');
@@ -4729,6 +4893,12 @@ function renderLocalNodeCard(local) {
       ? '<button type="button" class="btn ghost" id="etNodeEnable">' + esc(ui('dev.nodeEnable')) + '</button> ' : '')
     + '<span class="muted small" id="etNodeMsg"></span></div>';
 }
+function devNavigate(name) {
+  showDevTab(name);
+  if ((name === 'desk' || name === 'git') && devProject) devGit();
+  if (name === 'desk' || name === 'order' || name === 'log') devLog();
+  $('pane-dev').querySelector('.posts-wrap').scrollTop = 0;
+}
 (function wireDevTools() {
   const pane = $('pane-dev'); if (!pane) return;
   $('devOrderId').addEventListener('input', devClearReceipt);
@@ -4738,12 +4908,47 @@ function renderLocalNodeCard(local) {
     if (e.target.id === 'devTests') devRenderTestPicker();
   });
   pane.addEventListener('click', async (e) => {
+    const button = e.target.closest('button');
+    const id = button?.id || e.target.id;
+    if (id === 'devProbeToggle' || id === 'devSwitchProject') {
+      const open = button.getAttribute('aria-expanded') !== 'true';
+      if (id === 'devSwitchProject') {
+        devBindingOpen(open);
+        if (open) $('devRootInput').select();
+      } else {
+        $('devProbeDetails').classList.toggle('hidden', !open);
+        button.setAttribute('aria-expanded', String(open));
+      }
+      return;
+    }
+    if (devSwitching) return;
+    const action = button?.dataset;
+    if (action?.deskGo) {
+      devNavigate(action.deskGo);
+      if (id === 'deskRunState') $('devTaskOut').scrollIntoView({ block: 'nearest' });
+      if (id === 'deskProgress') $('devOrderMsg').scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (id === 'deskOpen' || action?.deskOpen != null) { openDevPalette('files'); return; }
+    if (id === 'deskDismiss') { deskClosePreview(); return; }
+    if (action?.deskDiff || action?.deskCommit) { deskPreview(action.deskDiff, action.deskCommit); return; }
+    if (action?.deskFile) { devNavigate('files'); devOpen(action.deskFile); return; }
+    if (id === 'deskCheck' || id === 'deskCompose') {
+      devNavigate('order');
+      if (deskNeedsSetup) { $('devOrderSetup').click(); return; }
+      if (id === 'deskCheck') { $('devChanged').checked = true; devOrderPlan(); }
+      $('devGoal').focus();
+      return;
+    }
     const test = e.target.closest('[data-dev-test]');
     if (test) { devChooseTests([test.dataset.devTest], true); return; }
-    const order = e.target.closest('[data-dev-order]');
+    const order = e.target.closest('[data-dev-order],[data-desk-order]');
     if (order && !devOrderBusy) {
       devClearReceipt();
-      $('devOrderId').value = order.dataset.devOrder;
+      if (action.deskOrder) showDevTab('order');
+      $('devOrderId').value = action.deskOrder || order.dataset.devOrder;
+      if (action.deskOrder && !devHasCli) { $('devOrderMsg').textContent = ui('dev.cliMissing'); return; }
+      if (action.deskOrder) $('devOrderMsg').scrollIntoView({ block: 'center' });
       await runDevOrder('explain');
       return;
     }
@@ -4751,15 +4956,11 @@ function renderLocalNodeCard(local) {
     if (nav) { showEtSection(nav.dataset.etNav); return; }
     const tab = e.target.closest('[data-dev-tab]');
     if (tab) {
-      showDevTab(tab.dataset.devTab);
-      if (devTab === 'git' && devProject) devGit();
-      if (devTab === 'log' || devTab === 'order') devLog();
+      devNavigate(tab.dataset.devTab);
       return;
     }
-    const id = e.target.id;
     const binding = /^(dev|et)Root(Set|Pick)$/.exec(id);
     if (binding) { await bindDevRoot(binding[1], binding[2] === 'Pick'); return; }
-    if (devSwitching) return;
     // 2026-12-25 完善按钮组
     if (id === 'devPaletteBtn') { openDevPalette('commands'); return; }
     if (id === 'devShortcutsBtn') { openDevShortcuts(); return; }
@@ -4772,7 +4973,7 @@ function renderLocalNodeCard(local) {
     if (id === 'devSearchRetry') { $('devSearchBtn').click(); return; }
     if (id === 'devTasksRetry' || id === 'devTasksRefresh') { devLoadTasks(); return; }
     if (id === 'devAiRefresh') { devLoadAi(); return; }
-    if (id === 'devRunCancelBtn') {
+    if (id === 'devRunCancelBtn' || id === 'devTaskCancel') {
       if (devActiveRunId) await window.chimera.dev.runCancel(devActiveRunId).catch(() => {});
       return;
     }
@@ -4790,11 +4991,20 @@ function renderLocalNodeCard(local) {
     const retryOpen = e.target.closest('[data-dev-retry-open]');
     if (retryOpen) { devOpen(retryOpen.dataset.devRetryOpen); return; }
     const retryRun = e.target.closest('[data-dev-retry-run]');
-    if (retryRun) { devRun(retryRun.dataset.devRetryRun); return; }
+    if (retryRun) {
+      if ($('devTaskOut').contains(retryRun)) devRun(retryRun.dataset.devRetryRun, 'devTaskOut', 'devTaskLocations');
+      else devRun(retryRun.dataset.devRetryRun);
+      return;
+    }
     const ptyTab = e.target.closest('[data-pty-tab]');
     if (ptyTab) { devPtyActive = ptyTab.dataset.ptyTab; devRenderPtyTabs(); return; }
     const taskRun = e.target.closest('[data-task-run]');
-    if (taskRun) { devRun(taskRun.dataset.taskRun, 'devTaskOut', 'devTaskLocations'); return; }
+    if (taskRun) {
+      if (devTab === 'desk') devNavigate('tasks');
+      devRun(taskRun.dataset.taskRun, 'devTaskOut', 'devTaskLocations');
+      $('devTaskOut').scrollIntoView({ block: 'nearest' });
+      return;
+    }
     const taskRemove = e.target.closest('[data-task-remove]');
     if (taskRemove) {
       const list = devCustomTasks();
@@ -5208,8 +5418,7 @@ function renderLocalNodeCard(local) {
   if (window.chimera.dev.onRunData) {
     window.chimera.dev.onRunData((chunk) => {
       if (!chunk || chunk.runId !== devActiveRunId) return;
-      const out = document.querySelector('[data-dev-panel="tasks"]:not(.hidden) #devTaskOut')
-        || $('devCmdOut');
+      const out = devActiveRunOut;
       if (out && out.textContent.endsWith('…')) out.textContent = out.textContent.slice(0, -1);
       if (out) { out.textContent = (out.textContent + chunk.text).slice(-200000); out.scrollTop = out.scrollHeight; }
     });
@@ -5326,7 +5535,7 @@ function renderLocalNodeCard(local) {
     else if (e.altKey && /^[1-7]$/.test(e.key)) {
       e.preventDefault();
       const tabs = ['files', 'order', 'git', 'terminal', 'tasks', 'ai', 'log'];
-      showDevTab(tabs[Number(e.key) - 1]);
+      devNavigate(tabs[Number(e.key) - 1]);
     } else if (e.key === '?' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
       openDevShortcuts();
     } else if (e.key === 'Escape') {
@@ -8877,6 +9086,8 @@ async function setUiLang(next, opts) {
   if (!$('pane-personal').classList.contains('hidden')) renderPersonal();
   if (!$('pane-ai').classList.contains('hidden')) renderAi();
   if (!$('pane-tide').classList.contains('hidden')) renderTide();
+  if (!$('pane-dev').classList.contains('hidden') && devTab === 'desk' && !devSwitching && !devOrderBusy
+    && $('devBinding').classList.contains('hidden')) refreshDevTools();
   if (state.searchResults) renderSearchResults();
   if (!$('pane-home').classList.contains('hidden')) renderHomeStats();
   refreshDataTranslations();
