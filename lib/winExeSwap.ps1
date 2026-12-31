@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $exe = $job.exe
 $tmp = $job.tmp
-$backup = $exe + '.pre-icon.bak'
+$backup = $exe + $job.suffix
 $installed = $false
 $info = [Diagnostics.ProcessStartInfo]::new($exe, $job.args)
 $info.UseShellExecute = $false

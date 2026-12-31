@@ -8,7 +8,7 @@ $parent = Get-Process -Id $job.parent
 $exe = $job.exe
 if ($parent.Path -ne $exe) { throw 'Unexpected executable' }
 $tmp = $job.tmp
-$backup = $exe + '.pre-icon.bak'
+$backup = $exe + $job.suffix
 $copied = $false
 $ready = $false
 

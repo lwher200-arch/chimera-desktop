@@ -5,7 +5,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { identify, quote, swapArgs } = require('../lib/winExeIcon');
+const { identify, quote, swapArgs, backupSuffix } = require('../lib/winExeIcon');
+
+test('a second icon migration retains the first executable backup', () => {
+  assert.equal(backupSuffix('9bf503491d691d46e9ed82f4c7618bbce0fb890adbe5a317d16343d66431d5fa'), '.pre-icon.bak');
+  assert.equal(backupSuffix('fafb7bbea2a85c382ac02527505bc83044f31a4c827597dd524340bc12045e72'), '.pre-icon-0.3.92.bak');
+  for (const hash of [
+    '1f1d3894a62583eb2ba0e5a717b9235c537175899b094f84e81ab11a73022a53',
+    'b4862aa3b02ced394e7284bef4c7bc8a6fdece6fba2adb7ceff2217695f8f1a6',
+  ]) assert.equal(backupSuffix(hash), '.pre-icon-0.3.91.bak');
+});
 
 test('only an exact official executable is eligible', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icon-'));
@@ -13,6 +22,8 @@ test('only an exact official executable is eligible', async t => {
   assert.equal(await identify(path.join(dir, 'other.exe')), undefined);
   const exe = path.join(dir, 'Chimera 桌面端.exe');
   fs.writeFileSync(exe, 'custom');
+  assert.equal(await identify(exe), undefined);
+  fs.writeFileSync(exe + '.pre-icon.bak', 'custom backup');
   assert.equal(await identify(exe), undefined);
   fs.truncateSync(exe, 204521984);
   assert.equal(await identify(exe), undefined);
